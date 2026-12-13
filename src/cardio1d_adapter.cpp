@@ -116,7 +116,7 @@ Vector Cardio1DAdapter::advance(double t,double h,const Vector& p) {
             tangent.assign(p.size(),Vector(p.size()));
             for(std::size_t j=0;j<p.size();++j){
                 const double d=r.ports[j].fluxState.dPressureDOutflow;
-                const double value=-h/d;
+                const double value=-(r.endTime-r.startTime)/d;
                 if(!(d<0.)||!std::isfinite(d)||!std::isfinite(value)||!(value>0.)){
                     tangent.clear();break;
                 }
