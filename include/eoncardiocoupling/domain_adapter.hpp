@@ -14,6 +14,8 @@ class DomainBackend {
 public:
     virtual ~DomainBackend()=default;
     virtual std::unique_ptr<DomainBackend> clone()const=0;
+    // External backends are serial by default; opt in only after qualification.
+    virtual bool supports_parallel_trials()const noexcept{return false;}
     virtual NativeExchange advance(double t,double h,const PressureWaveform&)=0;
     virtual std::string checkpoint()const{throw std::logic_error("Backend checkpoint unsupported");}
     virtual void restore_checkpoint(const std::string&){throw std::logic_error("Backend checkpoint unsupported");}
@@ -26,6 +28,7 @@ public:
         for(const auto& p:ports_)if(p.name.empty()||!names.insert(p.name).second||(p.inward_sign!=1&&p.inward_sign!=-1))throw std::invalid_argument("Invalid native port orientation");
     }
     std::size_t port_count()const noexcept override{return ports_.size();}
+    bool supports_parallel_trials()const noexcept override{return backend_->supports_parallel_trials();}
     std::unique_ptr<Model> clone()const override{
         auto m=std::make_unique<DomainAdapter>(backend_->clone(),ports_);m->last_=last_;return m;
     }

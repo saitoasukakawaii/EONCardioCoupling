@@ -5,7 +5,36 @@
 #include <sstream>
 using namespace eon::cardio::coupling;
 using namespace eon::cardio;
+void indexed_substep_regression(){
+    Config cfg;
+    Node port;port.name="port";port.activation=Activation::pressure;port.pext=80;
+    Node storage;storage.name="storage";storage.ep=2;storage.vinit=40;storage.v0=5;
+    Node reservoir;reservoir.name="reservoir";reservoir.activation=Activation::pressure;reservoir.pext=20;
+    cfg.nodes={port,storage,reservoir};
+    Branch a;a.name="proximal";a.from="port";a.to="storage";a.r=1;
+    Branch b;b.name="distal";b.from="storage";b.to="reservoir";b.r=4;cfg.branches={a,b};
+    Cardio0DAdapter adapter(cfg,{"port"},.0002);
+    auto state=Network(cfg).initial();
+    double time=0.;
+    for(int k=0;k<1600;++k){
+        const double target=.001*(k+1),h=target-time;
+        const double p=(80.+2.*std::sin(5.*target))*pa_per_mmhg;
+        cfg.nodes[0].pext=p/pa_per_mmhg;
+        Network reference(cfg);double prev=time,volume=0.;
+        for(int j=1;j<=5;++j){
+            const double next=j==5?target:time+(target-time)*(static_cast<double>(j)/5.);
+            state=reference.step(next,next-prev,state);
+            volume+=(next-prev)*m3_per_ml*state.q[0];prev=next;
+        }
+        auto result=adapter.advance(time,h,{p});
+        if(adapter.state().p!=state.p||adapter.state().q!=state.q||result.at(0)!=volume)
+            throw std::runtime_error("0D nominal substep count differs from five indexed steps");
+        time=target;
+    }
+    std::cout<<"0D five-substep long-clock replay passed\n";
+}
 int main(){try{
+    indexed_substep_regression();
     for(bool rk4:{false,true}){
         Config cfg;cfg.rk4=rk4;
         Node port;port.name="port";port.activation=Activation::pressure;port.pext=80;

@@ -24,6 +24,8 @@ class Model {
 public:
     virtual ~Model() = default;
     virtual std::size_t port_count() const noexcept = 0;
+    // Collective or thread-affine backends must reject asynchronous model trials.
+    virtual bool supports_parallel_trials() const noexcept { return true; }
     // Deep clone: no mutable state may be shared with the original.
     virtual std::unique_ptr<Model> clone() const = 0;
     // Advance this clone from t to t+h using constant port pressures (Pa).

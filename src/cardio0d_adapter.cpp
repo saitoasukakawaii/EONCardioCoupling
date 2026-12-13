@@ -83,7 +83,13 @@ Vector Cardio0DAdapter::advance_waveform(double t,double h,const PressureWavefor
     const double end=t+h;
     if(!std::isfinite(t)||t!=time_||!std::isfinite(h)||h<=0||!std::isfinite(end)||end<=t||p.size()!=ports_.size())
         throw std::invalid_argument("Invalid 0D adapter interval or port count; start time must match state");
-    const double count=std::ceil((end-t)/max_h_);
+    // At large absolute times a nominal integral ratio (e.g. five .0002 s
+    // substeps per .001 s macrostep) can straddle an integer in binary64.
+    // Snap only within clock roundoff, never by changing the physics tolerance.
+    const double span=end-t;
+    const double slack=8*std::numeric_limits<double>::epsilon()*std::max({std::abs(t),std::abs(end),max_h_});
+    if(slack>1e-6*max_h_)throw TrialFailure("0D clock resolution inadequate for substep");
+    const double count=std::max(1.,std::ceil((span-slack)/max_h_));
     if(!std::isfinite(count)||count<1||count>1000000) throw TrialFailure("0D substep limit");
     const auto n=static_cast<std::size_t>(count);
     // Local copies also protect the adapter when advanced outside Coupler.
@@ -105,7 +111,7 @@ Vector Cardio0DAdapter::advance_waveform(double t,double h,const PressureWavefor
         for(std::size_t k=0;k<n;++k) {
             const double time=(k+1==n)?end:t+(end-t)*(static_cast<double>(k+1)/static_cast<double>(n));
             const double dt=time-previous;
-            if(!(dt>0)) throw TrialFailure("Unrepresentable 0D substep");
+            if(!(dt>0)||dt>max_h_+slack) throw TrialFailure("Unrepresentable 0D substep or step above limit");
             if(linear&&!cfg.rk4){
                 const double a=static_cast<double>(k+1)/static_cast<double>(n);
                 for(std::size_t i=0;i<p.size();++i)cfg.nodes[ports_[i]].pext=((1-a)*wave.start_pa[i]+a*p[i])/pa_per_mmhg;

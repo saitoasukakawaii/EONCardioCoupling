@@ -16,6 +16,7 @@ public:
     EonSimFsiAdapter(MPI_Comm comm,std::shared_ptr<const eonsim::MeshPartition> mesh,
                      eonsim::Config config,int port_tag,std::filesystem::path workspace);
     std::size_t port_count() const noexcept override {return 1;}
+    bool supports_parallel_trials() const noexcept override {return false;}
     std::unique_ptr<Model> clone() const override;
     Vector advance(double t,double h,const Vector& pressure_pa) override;
     // Native generation is retained for diagnostics; no full Coupler-level

@@ -115,6 +115,8 @@ Coupler::Coupler(std::vector<std::unique_ptr<Model>> models,
 
 StepReport Coupler::step(double h, const Options& o) {
     validate(o);
+    if(o.parallel_models>1)for(const auto& m:models_)
+        if(!m->supports_parallel_trials())throw std::invalid_argument("Model requires serial trial dispatch");
     const double end = time_ + h;
     if (!positive(h) || !finite(end) || end <= time_)
         throw std::invalid_argument("Unrepresentable coupling interval");

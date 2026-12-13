@@ -42,4 +42,15 @@ void adaptive(){auto a=rc();AdaptiveOptions tol;tol.pressure_abs_pa=.01;tol.pres
 class Mock final:public DomainBackend{
 public: std::unique_ptr<DomainBackend> clone()const override{return std::make_unique<Mock>(*this);}NativeExchange advance(double,double h,const PressureWaveform& p)override{++calls;Vector q{h*p.end_pa[0]/1e8,h*p.end_pa[1]/1e8};return {q,Vector{p.end_pa[0]*q[0],p.end_pa[1]*q[1]}};}int calls=0;};
 void adapter(){DomainAdapter a(std::make_unique<Mock>(),{{"proximal",1},{"distal",-1}});auto q=a.advance(0,.01,{10000,5000});near(q[0],1e-6,1e-20,"proximal sign");near(q[1],-5e-7,1e-20,"distal sign");near(a.last_exchange().pressure_work_j->at(1),-.0025,1e-17,"native work sign");auto traction=pressure_traction(5000,{0,1,0});near(traction[1],-5000,0,"outward pressure traction");}
-int main()try{waveform();sparse();restart();adaptive();adapter();std::cout<<"5 extended test groups passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+void serial_backend(){
+    std::vector<std::unique_ptr<Model>> m;
+    m.push_back(std::make_unique<DomainAdapter>(std::make_unique<Mock>(),std::vector<NativePort>{{"a",1},{"b",1}}));
+    m.push_back(std::make_unique<Resistor>(1e8,10000.));
+    m.push_back(std::make_unique<Resistor>(1e8,5000.));
+    Coupler c(std::move(m),{{"a",{{0,0},{1,0}},6000.},{"b",{{0,1},{2,0}},3000.}});
+    Options o;o.parallel_models=2;bool refused=false;
+    try{c.step(.01,o);}catch(const std::invalid_argument&){refused=true;}
+    req(refused&&c.time_s()==0.,"collective/thread-affine model must reject async dispatch");
+    o.parallel_models=1;c.step(.01,o);req(c.time_s()==.01,"serial backend still usable");
+}
+int main()try{waveform();sparse();restart();adaptive();adapter();serial_backend();std::cout<<"6 extended test groups passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

@@ -6,6 +6,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: coupling-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   core:
     strategy:
@@ -65,6 +68,7 @@ jobs:
       - run: python3 tools/verify_native_closed_loop.py build-native/native_closed_loop.csv build-native/native_closed_loop.json
       - run: python3 tools/verify_native_periodic.py build-native/periodic_previous.csv build-native/periodic_next.csv build-native/periodic_metadata.json build-native/periodic_audit.json
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: native-closed-loop-evidence
           path: |
@@ -74,7 +78,8 @@ jobs:
             build-native/periodic_next.csv
             build-native/periodic_metadata.json
             build-native/periodic_audit.json
-          if-no-files-found: error
+            build-native/Testing/Temporary/LastTest.log
+          if-no-files-found: warn
 
   petsc:
     runs-on: ubuntu-24.04

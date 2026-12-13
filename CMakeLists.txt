@@ -37,8 +37,20 @@ endif()
 
 option(EON_CARDIO0D_STAGE_WAVEFORM "Use patched upstream RK4 stage pressure waveform API" OFF)
 set(EON_CARDIO0D_SOURCE_DIR "" CACHE PATH "Optional EONCardio0D checkout")
+option(EON_CARDIO0D_NUMERIC_ONLY "Link the pinned upstream numerical kernels without case-file parsers" OFF)
 if(EON_CARDIO0D_SOURCE_DIR AND NOT TARGET EON::Cardio0D)
-  add_subdirectory("${EON_CARDIO0D_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/cardio0d" EXCLUDE_FROM_ALL)
+  if(EON_CARDIO0D_NUMERIC_ONLY)
+    add_library(eoncardio0d_numeric STATIC
+      "${EON_CARDIO0D_SOURCE_DIR}/src/network.cpp"
+      "${EON_CARDIO0D_SOURCE_DIR}/src/rk4.cpp"
+      "${EON_CARDIO0D_SOURCE_DIR}/src/mynard.cpp"
+      "${EON_CARDIO0D_SOURCE_DIR}/src/coronary.cpp")
+    target_include_directories(eoncardio0d_numeric PUBLIC "${EON_CARDIO0D_SOURCE_DIR}/include")
+    target_compile_features(eoncardio0d_numeric PUBLIC cxx_std_17)
+    add_library(EON::Cardio0D ALIAS eoncardio0d_numeric)
+  else()
+    add_subdirectory("${EON_CARDIO0D_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/cardio0d" EXCLUDE_FROM_ALL)
+  endif()
 endif()
 if(TARGET EON::Cardio0D)
   add_library(eoncardiocoupling_cardio0d STATIC src/cardio0d_adapter.cpp)
@@ -90,6 +102,7 @@ endif()
 # without EONSim/PETSc. The checkout must carry the pinned external-port overlay.
 set(EON_COUPLING_EONSIM_SOURCE_DIR "" CACHE PATH "Patched EONSim-new source checkout")
 if(EON_COUPLING_EONSIM_SOURCE_DIR AND NOT TARGET EONSim::core)
+  enable_language(C)
   function(eon_coupling_add_eonsim)
     set(BUILD_TESTING OFF)
     add_subdirectory("${EON_COUPLING_EONSIM_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/eonsim-native" EXCLUDE_FROM_ALL)
