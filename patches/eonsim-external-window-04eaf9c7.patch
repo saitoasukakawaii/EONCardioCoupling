@@ -19,7 +19,7 @@ diff --git a/include/eonsim/config.hpp b/include/eonsim/config.hpp
 diff --git a/include/eonsim/fsi.hpp b/include/eonsim/fsi.hpp
 --- a/include/eonsim/fsi.hpp
 +++ b/include/eonsim/fsi.hpp
-@@ -31,7 +31,14 @@
+@@ -31,11 +31,26 @@
      double capacitor_rate(double outlet_pressure) const { return static_cast<double>(rate_offset+rate_impedance*flow(outlet_pressure)); }
  };
  
@@ -35,6 +35,18 @@ diff --git a/include/eonsim/fsi.hpp b/include/eonsim/fsi.hpp
  /// Pressure at absolute evaluation time; no trial-state dependence.
  double fsi_pressure(const FsiConfig& config,double time);
  /// Collective local-piece write followed by index publication; fatal errors synchronize.
+ void write_fsi_fields(MPI_Comm comm,const std::filesystem::path& path,const FsiResult& result);
+ /// collective；界面速度/位移被消元，网格界面测试行被丢弃；仅整体收敛后提交。
+ FsiResult solve_fsi(MPI_Comm comm,const MeshPartition& mesh,const Config& config);
++/// Same native checkpoint signature used by an external pressure window.
++/// Caller supplies the immutable base case and fixed tag, not a trial command.
++std::uint64_t fsi_external_checkpoint_signature(const MeshPartition& mesh,const Config& config,int tag);
++/// Collective read-only validation of a concrete BE checkpoint generation.
++/// Checks native rank-local field shapes, physics/layout signature and clock;
++/// does not advance or publish any state.
++void validate_fsi_external_checkpoint(MPI_Comm comm,const MeshPartition& mesh,const Config& config,
++    int tag,const std::filesystem::path& generation,int step,double time);
+ }
 diff --git a/src/physics/fsi/state.cpp b/src/physics/fsi/state.cpp
 --- a/src/physics/fsi/state.cpp
 +++ b/src/physics/fsi/state.cpp
@@ -70,7 +82,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
 +        const auto& w=*f.external_window;
 +        output_stage(comm,"external FSI window configuration",[&] {
 +            const double end=w.start_s+w.dt_s;
-+            if(!dual||mesh.reference_projection||bdf2||alpha||config.inspect||
++            if(!Elastic||!dual||mesh.reference_projection||bdf2||alpha||config.inspect||
 +               f.domains.mesh_interface_overrides_constraints||f.inlet||f.inlet_flow||
 +               f.pressure_time||!outlets.empty()||domains.pressure_tags!=std::vector<int>{w.tag}||
 +               w.tag<=0||w.tag==domains.fluid_interface||
@@ -192,3 +204,34 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
      if(snapshot_step!=clock.step) output_stage(comm,"final snapshot",snapshot);
      return result;
  }
+@@ -942,4 +1039,30 @@
+ {
+     return config.fsi.elastic?solve_fsi_impl<true>(comm,mesh,config):solve_fsi_impl<false>(comm,mesh,config);
+ }
++std::uint64_t fsi_external_checkpoint_signature(const MeshPartition& mesh,const Config& config,int tag) {
++    auto tagged=config;
++    tagged.fsi.external_window=FsiExternalWindow{tag,0,0.,1.,0.};
++    return fsi_detail::fsi_state_signature(mesh,tagged,true);
+ }
++void validate_fsi_external_checkpoint(MPI_Comm comm,const MeshPartition& mesh,const Config& config,
++    int tag,const std::filesystem::path& generation,int step,double time) {
++    const auto& f=config.fsi;
++    output_stage(comm,"external FSI restart configuration",[&] {
++        if(!f.elastic||f.domains.solid_mesh.empty()||mesh.reference_projection||
++           config.time_integration.scheme!=TimeScheme::backward_euler||
++           f.inlet||f.inlet_flow||f.pressure_time||!f.domains.rcr_outlets.empty()||
++           f.domains.pressure_tags!=std::vector<int>{tag}||tag<=0||
++           generation.empty()||step<=0||!std::isfinite(time)||time<=0||time>f.dt*f.steps)
++            throw std::invalid_argument("Unsupported external FSI restart");
++    });
++    const auto layout=make_dual_fsi_layout(comm,mesh,f.domains,false,false,f.mesh_elasticity_poisson.has_value());
++    const FsiAcceptedState shape(mesh,layout,f,true,false,false);
++    output_stage(comm,"external FSI accepted generation validation",[&] {
++        const std::map<std::string,std::size_t> sizes{{"reduced",shape.accepted.size()},
++            {"physical",shape.physical.size()},{"solid_displacement",shape.solid_d.size()},{"rigid",2}};
++        const auto saved=read_checkpoint(generation,mesh,fsi_external_checkpoint_signature(mesh,config,tag),sizes);
++        if(saved.step!=step||saved.time!=time)
++            throw std::invalid_argument("External FSI generation clock mismatch");
++    });
++}
++}

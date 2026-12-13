@@ -19,8 +19,12 @@ public:
     bool supports_parallel_trials() const noexcept override {return false;}
     std::unique_ptr<Model> clone() const override;
     Vector advance(double t,double h,const Vector& pressure_pa) override;
-    // Native generation is retained for diagnostics; no full Coupler-level
-    // persistence claim until a portable generation manifest is implemented.
+    // A same-workspace checkpoint references a concrete immutable native
+    // generation. It is not portable across partitions or MPI rank counts.
+    // All ranks must load the same complete Coupler checkpoint.
+    std::string checkpoint() const override;
+    void restore_checkpoint(const std::string&) override;
+    void validate_checkpoint_time(double t) const override;
     double time_s() const noexcept{return time_;}
     int accepted_step() const noexcept{return step_;}
     const std::filesystem::path& checkpoint_directory()const noexcept{return checkpoint_;}
