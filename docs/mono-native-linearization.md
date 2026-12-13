@@ -1,0 +1,5 @@
+# MONO-01–03: domain residual and tangent contract
+
+The new public linearization.hpp exposes internal residual F, signed inward integrated volume V, and A=F_x, B=F_p, C=V_x, D=V_p. Port pressures and increments are SI Pa; internal state/residual units are explicitly domain-defined. Accepted histories are frozen at each linearization. Exact local elimination gives dx=-A^{-1}F-A^{-1}B dp, g=V-C A^{-1}F and J=D-C A^{-1}B. The dense reference assembly sums all contributions using the explicit port-to-junction map, including multiple ports on one junction; it recovers internal increments and rejects invalid or singular factors. It supports stateless domains. No physical commit, nonlinear solver, or full-field native monolithic implementation is implied.
+
+The independent test constructs the full nonsymmetric matrix and solves it by Gauss-Jordan (nonzero internal residual, repeated ports, stateless domain), then compares every recovered correction. This is an algebraic prerequisite for native domain interfaces, not a full CFD/FSI result.
