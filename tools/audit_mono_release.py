@@ -98,8 +98,6 @@ def git(root, *args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("evidence", type=pathlib.Path, help="directory of independent standardized audits and raw data")
-    parser.add_argument("--registry", type=pathlib.Path,
-        default=pathlib.Path(__file__).resolve().parents[1] / "validation" / "mono_release_gate.json")
     parser.add_argument("--report", type=pathlib.Path)
     args = parser.parse_args()
     root = pathlib.Path(__file__).resolve().parents[1]
@@ -107,7 +105,7 @@ def main():
         commit = git(root, "rev-parse", "HEAD")
         if git(root, "status", "--porcelain", "--untracked-files=no"):
             raise ValueError("tracked candidate worktree is dirty")
-        result = evaluate(load(args.registry), args.evidence, commit)
+        result = evaluate(load(root / "validation" / "mono_release_gate.json"), args.evidence, commit)
     except (OSError, subprocess.CalledProcessError, ValueError, TypeError, AttributeError) as error:
         result = {"status": "blocked", "error": str(error)}
     output = json.dumps(result, indent=2, ensure_ascii=False) + "\n"
