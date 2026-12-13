@@ -6,7 +6,8 @@
 #include <optional>
 
 namespace eon::cardio::coupling {
-// Native MPI-collective, ordered fixed/fixed-normal ALE pressure ports, BE only.
+// Native MPI-collective, ordered fixed/fixed-normal ALE pressure ports.
+// BE, variable-step BDF2 and generalized-alpha discrete transport histories.
 // Optional moving-plane axes are immutable runtime config fields, and native
 // checkpoint signatures bind them. Normal translation is not supported.
 // Every clone owns an independent accepted-generation descriptor. Existing
@@ -24,6 +25,7 @@ public:
     bool supports_parallel_trials() const noexcept override {return false;}
     std::unique_ptr<Model> clone() const override;
     Vector advance(double t,double h,const Vector& pressure_pa) override;
+    Vector advance_waveform(double t,double h,const PressureWaveform&) override;
     // A same-workspace checkpoint references a concrete immutable native
     // generation. It is not portable across partitions or MPI rank counts.
     // All ranks must load the same complete Coupler checkpoint.

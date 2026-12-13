@@ -1,5 +1,7 @@
 #include <eoncardiocoupling/eonsim_fsi_adapter.hpp>
 #include <eonsim/time_step.hpp>
+#include <eonsim/time_integration.hpp>
+#include <eoncardiocoupling/time_exchange.hpp>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -121,12 +123,15 @@ EonSimFsiAdapter::EonSimFsiAdapter(MPI_Comm comm,std::shared_ptr<const eonsim::M
         c.cfg.is(eonsim::PhysicsModel::fsi)&&c.cfg.restart.empty()&&c.cfg.checkpoint.empty()&&
         !c.cfg.fsi.external_window&&!root.empty()&&c.cfg.fsi.elastic&&
         !c.cfg.fsi.domains.solid_mesh.empty()&&c.cfg.fsi.domains.pressure_tags==c.tags&&
-        !c.mesh->reference_projection&&c.cfg.time_integration.scheme==eonsim::TimeScheme::backward_euler&&
+        !c.mesh->reference_projection&&
+        (c.cfg.time_integration.scheme==eonsim::TimeScheme::backward_euler||
+         c.cfg.time_integration.scheme==eonsim::TimeScheme::bdf2||
+         (c.cfg.time_integration.scheme==eonsim::TimeScheme::generalized_alpha&&!c.cfg.fsi.svfsi_time_integration))&&
         std::all_of(c.cfg.fsi.external_normal_axes.begin(),c.cfg.fsi.external_normal_axes.end(),[&](const auto& item){
             return unique.count(item.first)&&item.second>=0&&item.second<3;
         }),
         "Invalid initial FSI adapter context");
-    Vector parameters{c.cfg.fsi.dt,double(c.cfg.fsi.steps)};
+    Vector parameters{c.cfg.fsi.dt,double(c.cfg.fsi.steps),double(c.cfg.time_integration.scheme),c.cfg.time_integration.rho_infinity};
     for(int tag:c.tags){
         const auto it=c.cfg.fsi.external_normal_axes.find(tag);
         parameters.insert(parameters.end(),{double(tag),it==c.cfg.fsi.external_normal_axes.end()?-1.:double(it->second)});
@@ -150,17 +155,31 @@ std::unique_ptr<Model> EonSimFsiAdapter::clone() const{
     return std::make_unique<EonSimFsiAdapter>(*this);
 }
 Vector EonSimFsiAdapter::advance(double t,double h,const Vector& p){
-    auto& c=*ctx_;
-    require_all(c.comm,p.size()==port_count()&&std::isfinite(t)&&t==time_&&
+    return advance_waveform(t,h,{p,p,Waveform::held});
+}
+Vector EonSimFsiAdapter::advance_waveform(double t,double h,const PressureWaveform& wave){
+    auto& c=*ctx_;const auto& p=wave.end_pa;
+    require_all(c.comm,p.size()==port_count()&&wave.start_pa.size()==p.size()&&
+        (wave.kind==Waveform::held||wave.kind==Waveform::linear)&&
+        (wave.kind!=Waveform::held||wave.start_pa==p)&&std::isfinite(t)&&t==time_&&
         std::isfinite(h)&&h>0&&std::isfinite(t+h)&&t+h>t&&
         std::all_of(p.begin(),p.end(),[](double x){return std::isfinite(x);})&&
+        std::all_of(wave.start_pa.begin(),wave.start_pa.end(),[](double x){return std::isfinite(x);})&&
         step_<1000000000,"Invalid external FSI interval or pressure");
-    Vector command{t,h,double(step_)};
-    command.insert(command.end(),p.begin(),p.end());agree(c.comm,command);
+    Vector command{t,h,double(step_),double(wave.kind)};
+    command.insert(command.end(),p.begin(),p.end());
+    command.insert(command.end(),wave.start_pa.begin(),wave.start_pa.end());agree(c.comm,command);
+    const auto scheme=c.cfg.time_integration.scheme;
+    const bool second=step_>0&&scheme!=eonsim::TimeScheme::backward_euler;
+    const bool alpha=second&&scheme==eonsim::TimeScheme::generalized_alpha;
+    const auto map=eonsim::alpha_parameters(c.cfg.time_integration.rho_infinity,false);
+    const double af=alpha?map.alpha_f:1.;
+    if(second&&exchanges_.size()!=p.size())throw std::logic_error("Missing accepted FSI integration history");
+    if(second&&!alpha&&h>2*exchanges_.front().dt_s)throw TrialFailure("External BDF2 port step ratio exceeds 2");
     const auto candidate=c.candidate();
     auto cfg=c.cfg;
     eonsim::FsiExternalWindow window{0,step_,t,h,0.,{}};
-    for(std::size_t i=0;i<p.size();++i)window.ports.push_back({c.tags[i],p[i]});
+    for(std::size_t i=0;i<p.size();++i)window.ports.push_back({c.tags[i],p[i],wave.start_pa[i]});
     cfg.fsi.external_window=std::move(window);
     cfg.fsi.output_interval=0;cfg.fsi.pressure_face_history=false;cfg.fsi.checkpoint_interval=1;
     cfg.output=candidate/"field.vtu";cfg.restart=checkpoint_;
@@ -176,15 +195,35 @@ Vector EonSimFsiAdapter::advance(double t,double h,const Vector& p){
         valid=x.step==step_+1&&x.tag==c.tags[i]&&x.start_s==t&&x.end_s==t+h&&x.dt_s==h&&
               x.pressure_pa==p[i]&&x.area_m2>0&&x.volume_before_m3>0&&x.volume_after_m3>0&&
               x.volume_before_m3==next.front().volume_before_m3&&
-              x.volume_after_m3==next.front().volume_after_m3&&
-              x.outward_volume_m3==h*x.outward_flow_m3_s&&
-              x.outward_pressure_work_j==p[i]*x.outward_volume_m3;
+              x.volume_after_m3==next.front().volume_after_m3&&x.time_order==(second?2:1)&&
+              x.evaluation_s==t+af*h&&x.stage_pressure_pa==(af==1.?p[i]:(1.-af)*wave.start_pa[i]+af*p[i]);
         for(double value:{x.area_m2,x.outward_flow_m3_s,x.outward_volume_m3,
-                          x.outward_pressure_work_j,x.volume_before_m3,x.volume_after_m3})
+                          x.outward_pressure_work_j,x.volume_before_m3,x.volume_after_m3,
+                          x.evaluation_s,x.stage_pressure_pa,x.stage_outward_flow_m3_s,x.integral_rate_m3_s,x.integral_power_w})
             if(!std::isfinite(value))valid=false;
+        if(valid)try{
+            namespace ti=temporal;
+            const double q=x.stage_outward_flow_m3_s,power=x.stage_pressure_pa*q;
+            ti::IntegralStep dv=ti::be(h,q),work=ti::be(h,power);
+            if(second){
+                const auto& old=exchanges_[i];
+                const ti::IntegralHistory hv{old.outward_volume_m3,old.integral_rate_m3_s},
+                                          hw{old.outward_pressure_work_j,old.integral_power_w};
+                if(alpha){
+                    dv=ti::generalized_alpha(h,q,map.alpha_m,map.gamma,hv);
+                    work=ti::generalized_alpha(h,power,map.alpha_m,map.gamma,hw);
+                }else{
+                    dv=ti::bdf2(h,old.dt_s,q,hv);work=ti::bdf2(h,old.dt_s,power,hw);
+                }
+            }else work.increment=x.stage_pressure_pa*dv.increment;
+            valid=dv.increment==x.outward_volume_m3&&work.increment==x.outward_pressure_work_j&&
+                  dv.rate==x.integral_rate_m3_s&&work.rate==x.integral_power_w&&
+                  (alpha||q==x.outward_flow_m3_s);
+        }catch(const std::exception&){valid=false;}
         if(valid){v.push_back(-x.outward_volume_m3);receipt.insert(receipt.end(),
             {x.area_m2,x.outward_flow_m3_s,x.outward_volume_m3,x.outward_pressure_work_j,
-             x.volume_before_m3,x.volume_after_m3});}
+             x.volume_before_m3,x.volume_after_m3,double(x.time_order),x.evaluation_s,x.stage_pressure_pa,
+             x.stage_outward_flow_m3_s,x.integral_rate_m3_s,x.integral_power_w});}
     }
     require_all(c.comm,valid,"Native FSI exchange receipt mismatch");agree(c.comm,receipt);
     // Allocation/validation precedes publishing the local accepted descriptor.
@@ -198,10 +237,12 @@ std::string EonSimFsiAdapter::checkpoint() const{
     const auto& c=*ctx_;
     std::ostringstream out;out.imbue(std::locale::classic());
     out<<std::setprecision(std::numeric_limits<double>::max_digits10);
-    // Preserve the v1 single-port wire format; v2 binds an ordered port list.
-    if(c.tags.size()==1)out<<"EONFSI 1 "<<c.ranks<<' '<<c.tags.front()<<' ';
+    // Preserve legacy BE descriptors. v3 adds the ordered temporal receipt,
+    // which must match the native accepted HDF5 transport history.
+    const bool high=c.cfg.time_integration.scheme!=eonsim::TimeScheme::backward_euler;
+    if(c.tags.size()==1&&!high)out<<"EONFSI 1 "<<c.ranks<<' '<<c.tags.front()<<' ';
     else{
-        out<<"EONFSI 2 "<<c.ranks<<' '<<c.tags.size()<<' ';
+        out<<"EONFSI "<<(high?3:2)<<' '<<c.ranks<<' '<<c.tags.size()<<' ';
         for(int tag:c.tags)out<<tag<<' ';
     }
     out<<step_<<' '<<time_<<' '<<c.cfg.fsi.dt<<' '<<c.cfg.fsi.steps<<' '<<c.signatures.size()<<' ';
@@ -216,6 +257,8 @@ std::string EonSimFsiAdapter::checkpoint() const{
         for(double v:{x.start_s,x.end_s,x.dt_s,x.pressure_pa,x.area_m2,x.outward_flow_m3_s,
                       x.outward_volume_m3,x.outward_pressure_work_j,x.volume_before_m3,x.volume_after_m3})
             out<<v<<' ';
+        if(high)out<<x.time_order<<' '<<x.evaluation_s<<' '<<x.stage_pressure_pa<<' '
+                   <<x.stage_outward_flow_m3_s<<' '<<x.integral_rate_m3_s<<' '<<x.integral_power_w<<' ';
     }
     return out.str();
 }
@@ -226,13 +269,16 @@ void EonSimFsiAdapter::restore_checkpoint(const std::string& payload){
     std::istringstream in(payload);in.imbue(std::locale::classic());
     std::string magic,path;int version=0,ranks=0,step=-1,horizon=0;
     double time=0,dt=0;std::size_t n=0,present=0;
+    const auto scheme=c.cfg.time_integration.scheme;
+    const bool high=scheme!=eonsim::TimeScheme::backward_euler;
     if(!(in>>magic>>version>>ranks)||magic!="EONFSI"||ranks!=c.ranks||
-       (version!=1&&version!=2))throw std::invalid_argument("Incompatible FSI checkpoint");
+       (version!=1&&version!=2&&version!=3)||high!=(version==3))
+        throw std::invalid_argument("Incompatible FSI checkpoint");
     if(version==1){
         int tag=0;
         if(!(in>>tag)||c.tags!=std::vector<int>{tag})throw std::invalid_argument("FSI checkpoint port mismatch");
     }else{
-        if(!(in>>n)||n!=port_count()||n<2)throw std::invalid_argument("FSI checkpoint port count mismatch");
+        if(!(in>>n)||n!=port_count()||(version==2&&n<2))throw std::invalid_argument("FSI checkpoint port count mismatch");
         for(int expected:c.tags){int tag=0;if(!(in>>tag)||tag!=expected)
             throw std::invalid_argument("FSI checkpoint port order mismatch");}
     }
@@ -257,8 +303,25 @@ void EonSimFsiAdapter::restore_checkpoint(const std::string& payload){
         for(double v:{x.start_s,x.end_s,x.dt_s,x.pressure_pa,x.area_m2,x.outward_flow_m3_s,
                       x.outward_volume_m3,x.outward_pressure_work_j,x.volume_before_m3,x.volume_after_m3})
             if(!std::isfinite(v))throw std::invalid_argument("Nonfinite FSI checkpoint exchange");
-        if(x.outward_volume_m3!=x.dt_s*x.outward_flow_m3_s||
-           x.outward_pressure_work_j!=x.pressure_pa*x.outward_volume_m3||
+        if(high){
+            if(!(in>>x.time_order>>x.evaluation_s>>x.stage_pressure_pa>>x.stage_outward_flow_m3_s
+                  >>x.integral_rate_m3_s>>x.integral_power_w)||x.time_order!=(step==1?1:2))
+                throw std::invalid_argument("Invalid FSI checkpoint temporal receipt");
+        }else{
+            x.time_order=1;x.evaluation_s=x.end_s;x.stage_pressure_pa=x.pressure_pa;
+            x.stage_outward_flow_m3_s=x.outward_flow_m3_s;
+            x.integral_rate_m3_s=x.outward_flow_m3_s;x.integral_power_w=x.pressure_pa*x.outward_flow_m3_s;
+        }
+        for(double q:{x.evaluation_s,x.stage_pressure_pa,x.stage_outward_flow_m3_s,
+                      x.integral_rate_m3_s,x.integral_power_w})
+            if(!std::isfinite(q))throw std::invalid_argument("Nonfinite FSI temporal receipt");
+        const bool alpha=x.time_order==2&&scheme==eonsim::TimeScheme::generalized_alpha;
+        const double af=alpha?eonsim::alpha_parameters(c.cfg.time_integration.rho_infinity,false).alpha_f:1.;
+        if(x.evaluation_s!=x.start_s+af*x.dt_s||
+           (!alpha&&(x.stage_pressure_pa!=x.pressure_pa||x.stage_outward_flow_m3_s!=x.outward_flow_m3_s||
+                     x.integral_rate_m3_s!=x.outward_flow_m3_s||x.integral_power_w!=x.pressure_pa*x.outward_flow_m3_s))||
+           (x.time_order==1&&(x.outward_volume_m3!=x.dt_s*x.outward_flow_m3_s||
+                            x.outward_pressure_work_j!=x.pressure_pa*x.outward_volume_m3))||
            (!next.empty()&&(x.start_s!=next.front().start_s||x.dt_s!=next.front().dt_s||
              x.volume_before_m3!=next.front().volume_before_m3||x.volume_after_m3!=next.front().volume_after_m3)))
             throw std::invalid_argument("Inconsistent FSI checkpoint exchange");
@@ -267,7 +330,11 @@ void EonSimFsiAdapter::restore_checkpoint(const std::string& payload){
     in>>std::ws;if(!in.eof())throw std::invalid_argument("Trailing FSI checkpoint data");
     if(present){
         generation=c.resolve(fs::path(path));
-        eonsim::validate_fsi_external_checkpoint(c.comm,*c.mesh,c.cfg,c.tags,generation,step,time);
+        const auto native=eonsim::validate_fsi_external_checkpoint(c.comm,*c.mesh,c.cfg,c.tags,generation,step,time);
+        Vector expected;
+        if(high)for(const auto& x:next)expected.insert(expected.end(),
+            {x.outward_volume_m3,x.integral_rate_m3_s,x.outward_pressure_work_j,x.integral_power_w});
+        require_all(c.comm,native==expected,"FSI descriptor does not match accepted HDF5 transport history");
     }
     std::optional<eonsim::FsiExternalExchange> single;
     if(next.size()==1)single=next.front();
