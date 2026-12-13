@@ -119,7 +119,7 @@ public:
         blocks_.reserve(groups.size());
         for(std::size_t g=0;g<groups.size();++g){
             const auto& nodes=groups[g];const auto b=nodes.size();
-            Matrix D(b,Vector(b,0.));std::map<std::size_t,Vector> B,C;
+            Matrix D(b,Vector(b,0.));std::map<std::size_t,Vector> B;
             for(std::size_t k=0;k<b;++k)for(auto [j,a]:A[nodes[k]]){
                 if(a==0.)continue;
                 if(coarse_position[j]!=none)B.try_emplace(coarse_position[j],b,0.).first->second[k]=a;

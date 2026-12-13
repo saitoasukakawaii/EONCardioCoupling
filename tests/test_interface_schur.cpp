@@ -37,7 +37,7 @@ void factors(){
     check(refused,"singular Schur complement rejected");
     // Exercise row permutations and an unsymmetric factor.
     SmallLU lu({{0,2,1},{1,1,0},{4,0,2}});
-    auto l=lu.solve({5,3,10});near(l[0],2,1e-14,"pivot x0");near(l[1],1,1e-14,"pivot x1");near(l[2],3,1e-14,"pivot x2");
+    auto l=lu.solve({5,3,14});near(l[0],2,1e-14,"pivot x0");near(l[1],1,1e-14,"pivot x1");near(l[2],3,1e-14,"pivot x2");
     std::cout<<"approximate Schur original-matrix GMRES iterations="<<it<<'\n';
 }
 // Full monolithic algebra for a passive network, independently assembled
