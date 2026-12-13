@@ -133,8 +133,8 @@ EonSimFsiAdapter::EonSimFsiAdapter(MPI_Comm comm,std::shared_ptr<const eonsim::M
         "Invalid initial FSI adapter context");
     require_all(comm,!c.cfg.fsi.external_exact_port_tangent||
         (c.cfg.time_integration.scheme==eonsim::TimeScheme::backward_euler&&
-         c.cfg.fsi.external_normal_axes.empty()&&c.tags.size()<=32),
-        "Exact FSI port tangent supports fixed-face BE only");
+         c.tags.size()<=32),
+        "Exact FSI port tangent supports fixed/fixed-normal BE only");
     Vector parameters{c.cfg.fsi.dt,double(c.cfg.fsi.steps),double(c.cfg.time_integration.scheme),
         c.cfg.time_integration.rho_infinity,double(c.cfg.fsi.external_exact_port_tangent)};
     for(int tag:c.tags){

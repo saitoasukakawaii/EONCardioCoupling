@@ -24,6 +24,16 @@ inline OrientedArea outward_area(const Triangle& x,const Point& interior){
     if(sign<0)for(double& v:a)v=-v;
     return {a,area,sign};
 }
+// Exact directional derivative of the outward area vector. Orientation is
+// locally constant on a nondegenerate, consistently oriented face.
+inline Point outward_area_direction(const Triangle& x,const Point& interior,const Triangle& dx){
+    const auto a=outward_area(x,interior);
+    for(const auto& p:dx)finite(p);
+    auto v=cross(sub(dx[1],dx[0]),sub(x[2],x[0]));
+    const auto w=cross(sub(x[1],x[0]),sub(dx[2],dx[0]));
+    for(int i=0;i<3;++i)v[i]=.5*a.orientation*(v[i]+w[i]);
+    finite(v);return v;
+}
 inline Point mean(const Triangle& v){
     Point result{};for(const auto& p:v){finite(p);for(int i=0;i<3;++i)result[i]+=p[i]/3.;}
     finite(result);return result;
