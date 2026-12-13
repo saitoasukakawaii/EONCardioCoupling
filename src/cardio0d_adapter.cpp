@@ -77,7 +77,9 @@ Vector Cardio0DAdapter::advance_waveform(double t,double h,const PressureWavefor
     const bool linear=wave.kind==Waveform::linear&&wave.start_pa!=p;
     if(wave.start_pa.size()!=p.size())throw std::invalid_argument("0D waveform size mismatch");
     for(double v:wave.start_pa)if(!std::isfinite(v))throw TrialFailure("Nonfinite 0D start pressure");
+#ifndef EON_CARDIO0D_STAGE_WAVEFORM
     if(linear&&cfg_.rk4)throw std::invalid_argument("Variable-pressure RK4 requires upstream stage-aware boundary evaluation");
+#endif
     const double end=t+h;
     if(!std::isfinite(t)||t!=time_||!std::isfinite(h)||h<=0||!std::isfinite(end)||end<=t||p.size()!=ports_.size())
         throw std::invalid_argument("Invalid 0D adapter interval or port count; start time must match state");
@@ -94,17 +96,34 @@ Vector Cardio0DAdapter::advance_waveform(double t,double h,const PressureWavefor
     double previous=t;
     try {
         std::optional<eon::cardio::Network> net;
-        if(!linear)net.emplace(cfg);
+        if(!linear||cfg.rk4)net.emplace(cfg);
+#ifdef EON_CARDIO0D_STAGE_WAVEFORM
+        Vector stage_start(cfg.nodes.size()),stage_end(cfg.nodes.size());
+        for(std::size_t i=0;i<cfg.nodes.size();++i)
+            stage_start[i]=stage_end[i]=cfg.nodes[i].pext;
+#endif
         for(std::size_t k=0;k<n;++k) {
             const double time=(k+1==n)?end:t+(end-t)*(static_cast<double>(k+1)/static_cast<double>(n));
             const double dt=time-previous;
             if(!(dt>0)) throw TrialFailure("Unrepresentable 0D substep");
-            if(linear){
+            if(linear&&!cfg.rk4){
                 const double a=static_cast<double>(k+1)/static_cast<double>(n);
                 for(std::size_t i=0;i<p.size();++i)cfg.nodes[ports_[i]].pext=((1-a)*wave.start_pa[i]+a*p[i])/pa_per_mmhg;
                 net.emplace(cfg);
             }
-            auto next=net->step(time,dt,next_state);
+            eon::cardio::State next;
+#ifdef EON_CARDIO0D_STAGE_WAVEFORM
+            if(linear&&cfg.rk4){
+                const double a=static_cast<double>(k)/static_cast<double>(n);
+                const double b=static_cast<double>(k+1)/static_cast<double>(n);
+                for(std::size_t i=0;i<p.size();++i){
+                    stage_start[ports_[i]]=((1-a)*wave.start_pa[i]+a*p[i])/pa_per_mmhg;
+                    stage_end[ports_[i]]=((1-b)*wave.start_pa[i]+b*p[i])/pa_per_mmhg;
+                }
+                next=net->step_pressure_linear(time,dt,next_state,stage_start,stage_end);
+            }else
+#endif
+                next=net->step(time,dt,next_state);
             // RK4 uses stage-weighted flow; backward Euler uses end-step flow.
             const auto& q=cfg.rk4?next.qmean:next.q;
             if(q.size()!=cfg.branches.size()) throw std::logic_error("Upstream 0D flux quadrature contract changed");

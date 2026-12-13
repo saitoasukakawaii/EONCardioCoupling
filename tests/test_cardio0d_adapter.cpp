@@ -45,8 +45,33 @@ int main(){try{
         Cardio0DAdapter ramp(cfg,{"port"},.001);
         PressureWaveform w{{80*pa_per_mmhg},{100*pa_per_mmhg},Waveform::linear};
         if(rk4){
+#ifdef EON_CARDIO0D_STAGE_WAVEFORM
+            // Independent exact linear R-C forced solution in upstream units.
+            // p' + lambda p = A + B*t, p_in(t)=80+20*t/T.
+            constexpr double T=.4,lambda=2.5,A=170.,B=40./T;
+            const double p0=ramp.state().p[1],one=-std::expm1(-lambda*T);
+            const double exact=p0*std::exp(-lambda*T)+A/lambda*one+B/lambda*(T-one/lambda);
+            const double integral=(A*T+B*T*T/2-(exact-p0))/lambda;
+            const double exact_volume=(90*T-integral)*m3_per_ml;
+            double previous=0;
+            for(double h:{.1,.05,.025,.0125}){
+                Cardio0DAdapter a(cfg,{"port"},h);
+                auto v=a.advance_waveform(0,T,w);
+                const double error=std::abs(a.state().p[1]-exact);
+                const double ve=std::abs(v[0]-exact_volume);
+                if(!(error>0&&std::isfinite(error))||std::abs(a.state().p[0]-100)>1e-10||
+                   std::abs(a.storage_change_m3()-v[0]-a.other_external_inward_m3())>1e-15||
+                   ve>1e-6*error+1e-15||(previous>0&&previous/error<12.))
+                    throw std::runtime_error("Stage RK4 ramp convergence or volume audit failed");
+                std::cout<<"RK4 ramp h="<<h<<" pressure_error_mmHg="<<error
+                         <<" port_volume_error_m3="<<ve<<" order="<<(previous>0?std::log2(previous/error):0.)<<'\n';
+                previous=error;
+            }
+            if(previous>1e-6)throw std::runtime_error("RK4 ramp finest-step accuracy");
+#else
             bool refused=false;try{ramp.advance_waveform(0,.004,w);}catch(const std::invalid_argument&){refused=true;}
             if(!refused)throw std::runtime_error("Unsupported variable-pressure RK4 accepted");
+#endif
         }else{
             double p=ramp.state().p[1],expected=0;
             for(int k=1;k<=4;++k){const double pin=80+5*k;
