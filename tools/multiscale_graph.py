@@ -201,6 +201,25 @@ def compile_graph(doc):
             if s:
                 require(nd[s[0][0]][0] in ("C","Chamber"),"prescribed pressure directly on 1D interface unsupported; connect a physical branch")
                 direct[j]=s[0][0]
+                kind,_,_,params=nd[s[0][0]]
+                if kind=="C":
+                    ep=1/params["C"]
+                else:
+                    hr=settings["hr"]; T=60/hr
+                    tv=.714*(-.33*T*T+.69*T+.029); ta=.6*tv
+                    require(tv>0 and tv<T and 2*ta<T and ta+.05<T,"invalid Liang activation timing")
+                    tau=(30.2*math.exp(-hr/81.2)+31.4)*.001
+                    if params["activation"]=="liang_atrium":
+                        age=ta+.05
+                        activation=.5*(1-math.cos(math.pi*age/ta)) if age<2*ta else 0.
+                    else:
+                        activation=math.exp(-(T-tv)/tau)
+                    ep=params["Ep"]+params["Ea"]*activation
+                physical_pressure=PA_PER_MMHG*ep*(params["Vinit"]-params["V0"])
+                require(math.isfinite(physical_pressure),"invalid initial storage pressure")
+                if j in explicit_initial:
+                    require(abs(pinit[j]-physical_pressure)<1e-6,"explicit initial pressure inconsistent with storage")
+                pinit[j]=physical_pressure
             mixed.add(j)
         elif b:
             ins=sum(p[1]=="in" for p in b); outs=len(b)-ins
