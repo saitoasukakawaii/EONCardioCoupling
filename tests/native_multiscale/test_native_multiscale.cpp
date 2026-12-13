@@ -98,9 +98,10 @@ int main(int argc,char** argv){
             o.inexact_newton=inexact;
         }
         std::size_t linear_iterations=0;
-        std::ofstream raw;
+        std::ofstream raw,forcing;
         if(rank==0){
             raw.open(root/"multiscale.csv");
+            if(inexact){forcing.open(root/"forcing.csv");forcing<<std::setprecision(17)<<"step,iteration,target,achieved,strict_retries,linear_iterations\n";}
             raw<<std::setprecision(17)<<"step,t0,t1,p_A,p_interface,p_V,zero_A,zero_V,one_A,one_B,fsi_1,fsi_7,"
                <<"zero_before,zero_after,one_before,one_after,fsi_before,fsi_after,"
                <<"fsi_work_1,fsi_work_7,one_work_A,one_work_B,iterations,model_trials\n";
@@ -113,8 +114,11 @@ int main(int argc,char** argv){
             linear_iterations+=r.linear_iterations;
             if(inexact){
                 require(!r.forcing_targets.empty()&&r.forcing_targets.size()==r.achieved_linear_relative_residuals.size(),"native forcing receipt");
-                for(std::size_t j=0;j<r.forcing_targets.size();++j)
+                for(std::size_t j=0;j<r.forcing_targets.size();++j){
                     require(r.achieved_linear_relative_residuals[j]<=r.forcing_targets[j],"native forcing true residual");
+                    if(rank==0)forcing<<k+1<<','<<j+1<<','<<r.forcing_targets[j]<<','<<r.achieved_linear_relative_residuals[j]<<','
+                        <<r.inexact_linear_retries<<','<<r.linear_iterations<<'\n';
+                }
             }
             if(dense){
                 const auto d=dense->step(h,dense_options);
@@ -180,6 +184,7 @@ int main(int argc,char** argv){
         require(activity_1d>1e-9&&activity_3d>1e-9,"nontrivial native transport through both spatial models");
         if(use_schur)require(linear_iterations>0,"native PETSc interface Schur was not exercised");
         if(rank==0){
+            if(inexact){forcing.close();require(bool(forcing),"native forcing evidence write");}
             if(use_schur)std::cout<<"native three-domain PETSc Schur vs dense passed, linear_iterations="<<linear_iterations<<'\n';raw.close();require(bool(raw),"raw multiscale evidence write");
             std::cout<<std::setprecision(17)<<"native 0D-1D-3D ring, four windows, ranks="<<size
                 <<" max_inventory_drift_m3="<<max_global<<" activity_1d_m3="<<activity_1d
