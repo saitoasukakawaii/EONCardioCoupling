@@ -72,6 +72,12 @@ if(TARGET EON::Cardio1D)
       add_executable(test_native_closed_loop tests/test_native_closed_loop.cpp)
       target_link_libraries(test_native_closed_loop PRIVATE EON::CardioCoupling0D EON::CardioCoupling1D)
       add_test(NAME coupling_native_closed_loop COMMAND test_native_closed_loop "${CMAKE_CURRENT_BINARY_DIR}/native_closed_loop.csv")
+      add_executable(test_native_periodic tests/test_native_periodic.cpp)
+      target_link_libraries(test_native_periodic PRIVATE EON::CardioCoupling0D EON::CardioCoupling1D)
+      add_test(NAME coupling_native_periodic COMMAND test_native_periodic
+        "${CMAKE_CURRENT_BINARY_DIR}/periodic_previous.csv" "${CMAKE_CURRENT_BINARY_DIR}/periodic_next.csv"
+        "${CMAKE_CURRENT_BINARY_DIR}/periodic_metadata.json")
+      set_tests_properties(coupling_native_periodic PROPERTIES TIMEOUT 600)
     endif()
   endif()
 endif()

@@ -56,15 +56,20 @@ jobs:
           git -C upstream-cardio1d apply "$PWD/patches/cardio1d-state-2515d1f1.patch"
       - run: sudo apt-get update && sudo apt-get install -y gfortran libeigen3-dev libfftw3-dev libyaml-cpp-dev libjsoncpp-dev pkg-config
       - run: cmake -S . -B build-native -DCMAKE_BUILD_TYPE=Release -DEON_CARDIO1D_SOURCE_DIR="$PWD/upstream-cardio1d" -DEON_CARDIO0D_SOURCE_DIR="$PWD/upstream-cardio0d" -DHREATS_NATIVE=OFF -DHREATS_STRICT_FP=ON -DUSE_OpenMP=OFF -DEONCARDIO1D_ALLOW_FETCH_DEPS=OFF
-      - run: cmake --build build-native --target test_cardio1d_adapter test_native_closed_loop --parallel 2
-      - run: ctest --test-dir build-native -R 'coupling_cardio1d_adapter|coupling_native_closed_loop' --output-on-failure
+      - run: cmake --build build-native --target test_cardio1d_adapter test_native_closed_loop test_native_periodic --parallel 2
+      - run: ctest --test-dir build-native -R 'coupling_cardio1d_adapter|coupling_native_closed_loop|coupling_native_periodic' --output-on-failure
       - run: python3 tools/verify_native_closed_loop.py build-native/native_closed_loop.csv build-native/native_closed_loop.json
+      - run: python3 tools/verify_native_periodic.py build-native/periodic_previous.csv build-native/periodic_next.csv build-native/periodic_metadata.json build-native/periodic_audit.json
       - uses: actions/upload-artifact@v4
         with:
           name: native-closed-loop-evidence
           path: |
             build-native/native_closed_loop.csv
             build-native/native_closed_loop.json
+            build-native/periodic_previous.csv
+            build-native/periodic_next.csv
+            build-native/periodic_metadata.json
+            build-native/periodic_audit.json
           if-no-files-found: error
 
   petsc:
