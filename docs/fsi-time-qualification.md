@@ -1,0 +1,5 @@
+# FSI-COUPLE-04 — time-consistent port integration
+
+For a port transport integral z, backward Euler uses dz=h*q_new. Variable-step BDF2 with r=h/h_prev uses dz=h*(1+r)/(1+2*r)*q_new+r*r/(1+2*r)*dz_prev. Generalized-alpha uses rate_new=rate_old+(q_stage-rate_old)/alpha_m and dz=h*((1-gamma)*rate_old+gamma*rate_new). The observed stage flow is evaluated on the native alpha_f stage geometry. The accumulated integral's algorithmic rate need not equal a separately measured endpoint physical flux. Pressure work is integrated by the same temporal map applied to stage power p_stage*q_material; it is not generally p_endpoint*dz. Fixed-normal geometry makes material and relative normal flux coincide. These are discrete interface ledger equations, not a proof of exact nonlinear ALE inventory conservation or global coupled order.
+
+Added dependency-free integration kernel and independent analytic tests for variable-step BDF2 on a quadratic, BE startup, second-order generalized-alpha quadrature of exp(t), and signed history. Native linkage and history persistence are separate qualification gates. The native solver's BE cold start and BDF2 step-ratio limit are retained.
