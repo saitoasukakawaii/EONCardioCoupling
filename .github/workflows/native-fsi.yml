@@ -1,0 +1,85 @@
+name: Native EONSim FSI port qualification
+on:
+  pull_request:
+    paths:
+      - 'CMakeLists.txt'
+      - 'include/eoncardiocoupling/coupling.hpp'
+      - 'src/coupling.cpp'
+      - 'src/cardio0d_adapter.cpp'
+      - 'patches/eonsim-external-window-04eaf9c7.patch'
+      - 'src/eonsim_fsi_adapter.cpp'
+      - 'include/eoncardiocoupling/eonsim_fsi_adapter.hpp'
+      - 'tests/test_eonsim_fsi_adapter.cpp'
+      - 'tools/verify_eonsim_fsi.py'
+      - '.github/workflows/native-fsi.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: native-fsi-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native-fsi:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONSim-new
+          ref: 04eaf9c7c67f3779a50cffded95d22808c7bb5ac
+          path: upstream-eonsim
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONCardio0D
+          ref: 01d285332ca03dda19558f3aeb7b230e3ce13f57
+          path: upstream-cardio0d
+          persist-credentials: false
+      - run: |
+          git -C upstream-eonsim apply --check "$PWD/patches/eonsim-external-window-04eaf9c7.patch"
+          git -C upstream-eonsim apply "$PWD/patches/eonsim-external-window-04eaf9c7.patch"
+      - uses: actions/cache@v4
+        with:
+          path: upstream-eonsim/.cloud/mamba/pkgs
+          key: eonsim-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('upstream-eonsim/environments/petsc-3.23.7-linux-64.lock') }}
+      - name: Restore EONSim-new locked PETSc 3.23.7 runtime
+        run: bash upstream-eonsim/scripts/cloud/restore.sh 3.23.7
+      - name: Configure, build and verify native FSI with the locked MPI ABI
+        shell: bash
+        run: |
+          set -eo pipefail
+          state="$PWD/upstream-eonsim/.cloud"
+          export MAMBA_ROOT_PREFIX="$state/mamba"
+          eval "$("$state/micromamba" shell hook -s bash)"
+          micromamba activate "$state/petsc-3.23.7"
+          export LD_LIBRARY_PATH="$CONDA_PREFIX/lib" LIBRARY_PATH="$CONDA_PREFIX/lib"
+          export PKG_CONFIG_PATH="$CONDA_PREFIX/lib/pkgconfig" PETSC_DIR="$CONDA_PREFIX"
+          export CC="$CONDA_PREFIX/bin/gcc" CXX="$CONDA_PREFIX/bin/g++"
+          unset PETSC_ARCH CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH CMAKE_PREFIX_PATH CFLAGS CXXFLAGS CPPFLAGS LDFLAGS PYTHONOPTIMIZE
+          export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+          export OMPI_MCA_pml=ob1 OMPI_MCA_btl=self,sm,tcp OMPI_MCA_rmaps_base_oversubscribe=1
+          export PRTE_MCA_rmaps_default_mapping_policy=:oversubscribe
+          pkg-config --modversion PETSc
+          test "$(pkg-config --modversion PETSc)" = 3.23.7
+          cmake -S . -B build-fsi -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$CONDA_PREFIX" -DMPIEXEC_EXECUTABLE="$CONDA_PREFIX/bin/mpiexec" \
+            -DEON_COUPLING_EONSIM_SOURCE_DIR="$PWD/upstream-eonsim" \
+            -DEON_CARDIO0D_SOURCE_DIR="$PWD/upstream-cardio0d" -DEON_CARDIO0D_NUMERIC_ONLY=ON \
+            -DEONSIM_VERIFY_LOCKED_RUNTIME=ON -DEONSIM_BLAS_LAPACK_PROVIDER=OPENBLAS \
+            -DEONSIM_ENABLE_OPENMP=OFF -DEONSIM_ENABLE_ELEMENT_SIMD=OFF
+          cmake --build build-fsi --target test_eonsim_fsi_adapter --parallel 2
+          ldd build-fsi/test_eonsim_fsi_adapter | tee build-fsi/runtime-linkage.txt
+          python3 upstream-eonsim/cases/fsi/generate_domains.py --output build-fsi/case
+          mpiexec -n 1 build-fsi/test_eonsim_fsi_adapter build-fsi/case/case.yaml build-fsi/rank1
+          mpiexec -n 2 build-fsi/test_eonsim_fsi_adapter build-fsi/case/case.yaml build-fsi/rank2
+          python3 tools/verify_eonsim_fsi.py build-fsi/rank1/exchange.csv build-fsi/rank2/exchange.csv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-fsi-evidence
+          path: |
+            build-fsi/rank*/exchange.csv
+            build-fsi/CMakeCache.txt
+            build-fsi/runtime-linkage.txt
+          if-no-files-found: warn

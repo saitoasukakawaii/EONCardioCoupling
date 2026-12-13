@@ -1,0 +1,115 @@
+diff --git a/include/eoncardio1d/CoupledNetwork.hpp b/include/eoncardio1d/CoupledNetwork.hpp
+--- a/include/eoncardio1d/CoupledNetwork.hpp
++++ b/include/eoncardio1d/CoupledNetwork.hpp
+@@ -43,6 +43,10 @@
+     bool hasTrial() const noexcept;
+     // Copies physical cell fields and viscoelastic history; never exposes a trial.
+     std::vector<VesselSnapshot> committedFields() const;
++    // Snapshot and persistent replay are valid only at accepted boundaries.
++    std::unique_ptr<CoupledNetwork> cloneCommitted() const;
++    std::string checkpointCommitted() const;
++    void restoreCommitted(const std::string& payload);
+     StepResult trialStep(double dt, std::span<const PortCommand> commands);
+     // Piecewise constant commands over an entire macro-step, with CFL subcycling.
+     StepResult trialWindow(double dt, std::span<const PortCommand> commands,
+diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
+--- a/CoupledNetwork.cpp
++++ b/CoupledNetwork.cpp
+@@ -8,6 +8,9 @@
+ #include <limits>
+ #include <optional>
+ #include <set>
++#include <iomanip>
++#include <locale>
++#include <sstream>
+ 
+ namespace eon::cardio1d {
+ namespace {
+@@ -123,6 +126,8 @@
+ } // namespace
+ 
+ struct CoupledNetwork::Impl {
++    YAML::Node configuration;
++    std::string identity;
+     std::unique_ptr<VesselPlan> plan;
+     std::vector<NetNode> nodes;
+     std::vector<PortInfo> ports;
+@@ -148,7 +153,7 @@
+         if (!std::isfinite(dt) || dt<=0) throw std::runtime_error("invalid committed CFL limit");
+         return dt;
+     }
+-    explicit Impl(const YAML::Node& config) {
++    explicit Impl(const YAML::Node& config) : configuration(YAML::Clone(config)), identity(YAML::Dump(configuration)) {
+ #if defined(USE_TRANSPORT) || defined(USE_ADIOS2)
+         throw std::invalid_argument("transactional adapter requires transport and ADIOS2 disabled");
+ #endif
+@@ -197,6 +202,69 @@
+     }
+     return snapshots;
+ }
++std::unique_ptr<CoupledNetwork> CoupledNetwork::cloneCommitted() const {
++    if(hasTrial())throw std::logic_error("clone requires accepted 1D state");
++    auto result=std::make_unique<CoupledNetwork>(impl->configuration);
++    auto& dst=*result->impl;const auto& src=*impl;
++    if(dst.plan->view().size()!=src.plan->view().size())throw std::logic_error("clone topology mismatch");
++    for(std::size_t k=0;k<src.plan->view().size();++k){
++        SavedVessel saved(*src.plan->view()[k]);saved.restore(*dst.plan->view()[k]);
++    }
++    dst.clock=src.clock;dst.acceptedVolume=src.acceptedVolume;dst.acceptedDt=src.acceptedDt;
++    return result;
++}
++std::string CoupledNetwork::checkpointCommitted() const {
++    if(hasTrial())throw std::logic_error("checkpoint requires accepted 1D state");
++    const auto& i=*impl;
++    std::ostringstream out;out.imbue(std::locale::classic());
++    out<<std::setprecision(std::numeric_limits<double>::max_digits10);
++    out<<"EON1D 1 "<<std::quoted(i.identity)<<' '<<i.clock.tstart<<' '<<i.clock.dt<<' '<<i.clock.step
++       <<' '<<i.acceptedVolume<<' '<<i.acceptedDt<<' '<<i.plan->view().size()<<' ';
++    auto scalar=[&](double v){if(!std::isfinite(v))throw std::runtime_error("nonfinite 1D checkpoint field");out<<v<<' ';};
++    auto vec=[&](const Vector& v){out<<v.size()<<' ';for(double x:v)scalar(x);};
++    for(auto* vessel:i.plan->view()){
++        SavedVessel s(*vessel);out<<std::quoted(vessel->name)<<' ';
++        for(const auto& v:s.fields)vec(v);
++        vec(s.previousArea);
++        for(double x:{s.a0,s.am,s.q0,s.qm,s.maxSpeed,s.c0d})scalar(x);
++        out<<s.badCell<<' ';
++    }
++    return out.str();
++}
++void CoupledNetwork::restoreCommitted(const std::string& payload){
++    if(hasTrial())throw std::logic_error("restore requires accepted 1D state");
++    std::istringstream in(payload);in.imbue(std::locale::classic());
++    auto candidate=std::make_unique<Impl>(impl->configuration);
++    auto& i=*candidate;
++    std::string tag,identity;int version=0;std::size_t count=0;
++    double time=0,dt=0,volume=0,limit=0;std::uint64_t step=0;
++    if(!(in>>tag>>version>>std::quoted(identity)>>time>>dt>>step>>volume>>limit>>count)||
++       tag!="EON1D"||version!=1||identity!=i.identity||count!=i.plan->view().size()||
++       !std::isfinite(time)||time<0||!std::isfinite(dt)||dt<0||dt>time||
++       !std::isfinite(volume)||volume<=0||!std::isfinite(limit)||limit<=0||
++       (step==0&&(time!=0||dt!=0))||(step>0&&(!(time>0)||!(dt>0))))
++        throw std::invalid_argument("incompatible 1D checkpoint");
++    auto scalar=[&](double& v){if(!(in>>v)||!std::isfinite(v))throw std::invalid_argument("invalid checkpoint field");};
++    auto vec=[&](Vector& v){std::size_t n=0;if(!(in>>n)||n!=v.size())throw std::invalid_argument("checkpoint field shape mismatch");for(double& x:v)scalar(x);};
++    for(auto* vessel:i.plan->view()){
++        SavedVessel s(*vessel);std::string label;
++        if(!(in>>std::quoted(label))||label!=vessel->name)throw std::invalid_argument("checkpoint vessel mismatch");
++        for(auto& v:s.fields)vec(v);vec(s.previousArea);
++        for(double* x:{&s.a0,&s.am,&s.q0,&s.qm,&s.maxSpeed,&s.c0d})scalar(*x);
++        if(!(in>>s.badCell)||s.badCell>=0||s.maxSpeed<=0||
++           std::any_of(s.fields[0].begin(),s.fields[0].end(),[](double x){return x<=0;})||
++           std::any_of(s.previousArea.begin(),s.previousArea.end(),[](double x){return x<=0;}))
++            throw std::invalid_argument("invalid accepted 1D state");
++        s.restore(*vessel);
++    }
++    in>>std::ws;if(!in.eof())throw std::invalid_argument("trailing 1D checkpoint data");
++    i.clock.tstart=time;i.clock.dt=dt;i.clock.step=step;
++    const double actualVolume=i.currentVolume(),actualLimit=i.limit();
++    if(volume!=actualVolume||limit!=actualLimit)throw std::invalid_argument("checkpoint inventory or CFL mismatch");
++    i.acceptedVolume=volume;i.acceptedDt=limit;
++    i.plan->validateState(i.clock);
++    impl.swap(candidate);
++}
+ void CoupledNetwork::rollback() noexcept {
+     auto& i=*impl;
+     if (!i.trial) return;

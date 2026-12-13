@@ -1,0 +1,114 @@
+diff --git a/include/eoncardio0d/cardio.hpp b/include/eoncardio0d/cardio.hpp
+--- a/include/eoncardio0d/cardio.hpp
++++ b/include/eoncardio0d/cardio.hpp
+@@ -102,6 +102,11 @@
+     State initial() const;
+     // Implicit Euler or explicit RK4 at the new time. On failure the caller retains the old state.
+     State step(double t_new, double h, const State& previous) const;
++    // RK4 only: start/end prescribed pressure vectors in mmHg, node order.
++    // Non-pressure entries are ignored. Reservoir pressure is evaluated at
++    // all four stages and the accepted endpoint. No config or state mutation.
++    State step_pressure_linear(double t_new,double h,const State& previous,
++                               const std::vector<double>& start,const std::vector<double>& end) const;
+ 
+ private:
+     struct Link { std::size_t from, to; };
+@@ -116,7 +121,10 @@
+     void prepare_coronary();
+     void coronary_flow(State& y) const;
+     void cardiac_pressure(State& y, const std::vector<double>& efw) const;
+-    State rk_step(double time, double h, const State& previous) const;
++    State step_impl(double time,double h,const State& previous,
++                    const std::vector<double>* start,const std::vector<double>* end) const;
++    State rk_step(double time, double h, const State& previous,
++                  const std::vector<double>* start=nullptr,const std::vector<double>* end=nullptr) const;
+     std::vector<double> elastance(double time) const;
+     State solve(double time, double h, const State& previous, bool initializing) const;
+ };
+diff --git a/src/network.cpp b/src/network.cpp
+--- a/src/network.cpp
++++ b/src/network.cpp
+@@ -313,6 +313,19 @@
+ }
+ 
+ State Network::step(double t, double h, const State& old) const {
++    return step_impl(t,h,old,nullptr,nullptr);
++}
++State Network::step_pressure_linear(double t,double h,const State& old,
++                                   const std::vector<double>& start,const std::vector<double>& end) const {
++    if(!cfg_.rk4||start.size()!=cfg_.nodes.size()||end.size()!=start.size())
++        throw std::invalid_argument("RK4 pressure waveform requires complete node vectors");
++    for(std::size_t i=0;i<start.size();++i)
++        if(cfg_.nodes[i].activation==Activation::pressure&&(!finite(start[i])||!finite(end[i])))
++            throw std::invalid_argument("Nonfinite prescribed pressure waveform");
++    return step_impl(t,h,old,&start,&end);
++}
++State Network::step_impl(double t,double h,const State& old,
++                         const std::vector<double>* start,const std::vector<double>* end) const {
+     const auto n = cfg_.nodes.size();
+     if (!(finite(t) && t >= 0 && finite(h) && h > 0))
+         throw std::invalid_argument("Invalid time or step length");
+@@ -331,7 +344,7 @@
+     for (auto i = zeta_offset_; i < n_motion_; ++i)
+         if (old.motion[i] < 0 || old.motion[i] > 1)
+             throw std::invalid_argument("Invalid Mynard valve opening");
+-    if (cfg_.rk4) return rk_step(t, h, old);
++    if (cfg_.rk4) return rk_step(t, h, old,start,end);
+     return solve(t, h, old, false);
+ }
+ 
+diff --git a/src/rk4.cpp b/src/rk4.cpp
+--- a/src/rk4.cpp
++++ b/src/rk4.cpp
+@@ -10,8 +10,9 @@
+ 
+ // Explicit ODE path for elastic storage networks. Inertial branches and Mynard valves carry
+ // flow state. All other flows and all pressures are refreshed at every stage.
+-State Network::rk_step(double time, double h, const State& old) const {
+-    const auto evaluate = [&](double t, State& y) {
++State Network::rk_step(double time, double h, const State& old,
++                       const std::vector<double>* start,const std::vector<double>* end) const {
++    const auto evaluate = [&](double t, State& y,double fraction) {
+         auto E = elastance(t);
+         State dy;
+         dy.v.resize(y.v.size());
+@@ -21,6 +22,9 @@
+             const auto& u = cfg_.nodes[i];
+             const double v=y.v[i]-u.v0;
+             y.p[i] = u.pext + E[i]*v;
++            if(start&&u.activation==Activation::pressure)
++                y.p[i]=(fraction==0)?(*start)[i]:(fraction==1)?(*end)[i]:
++                    (1-fraction)*(*start)[i]+fraction*(*end)[i];
+             if (u.beta>0) {
+                 // Invert the integrated exponential compliance at every stage.
+                 const double z = u.beta*u.ep*v;
+@@ -124,7 +128,7 @@
+     y.qmean.resize(links_.size());
+     y.qforward.resize(links_.size());
+     if (h == 0) {
+-        evaluate(time, y);
++        evaluate(time, y,1.);
+         y.qmean = y.q;
+         for (std::size_t j = 0; j < links_.size(); ++j)
+             y.qforward[j] = std::max(0.0, y.q[j]);
+@@ -135,9 +139,9 @@
+                 for (std::size_t i = 0; i < z.size(); ++i)
+                     z[i] = (old.*member)[i] + dt*(slope.*member)[i];
+             }
+-            return evaluate(time-h+dt, y);
++            return evaluate(time-h+dt, y,dt==h?1.:.5);
+         };
+-        const State k1 = evaluate(time-h, y);
++        const State k1 = evaluate(time-h, y,0.);
+         const State k2 = stage(k1, h/2);
+         const State k3 = stage(k2, h/2);
+         const State k4 = stage(k3, h);
+@@ -176,7 +180,7 @@
+                 y.q[j] = 0;
+             }
+         }
+-        evaluate(time, y);
++        evaluate(time, y,1.);
+     }
+     for (auto member : {&State::v, &State::q, &State::p, &State::motion, &State::qmean, &State::qforward})
+         for (double x : y.*member)

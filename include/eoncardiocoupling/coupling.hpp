@@ -10,7 +10,8 @@ namespace eon::cardio::coupling {
 using Vector = std::vector<double>;
 using Matrix = std::vector<Vector>;
 enum class Waveform { held, linear };
-enum class LinearSolver { dense, sparse_gmres };
+enum class LinearSolver { dense, sparse_gmres, petsc_gmres };
+enum class PetscPreconditioner { jacobi, ilu };
 struct PressureWaveform { Vector start_pa, end_pa; Waveform kind = Waveform::held; };
 // All coupling quantities are SI; positive volume enters the model.
 inline constexpr double pa_per_mmhg = 133.322387415;
@@ -23,6 +24,8 @@ class Model {
 public:
     virtual ~Model() = default;
     virtual std::size_t port_count() const noexcept = 0;
+    // Collective or thread-affine backends must reject asynchronous model trials.
+    virtual bool supports_parallel_trials() const noexcept { return true; }
     // Deep clone: no mutable state may be shared with the original.
     virtual std::unique_ptr<Model> clone() const = 0;
     // Advance this clone from t to t+h using constant port pressures (Pa).
@@ -39,6 +42,8 @@ public:
     // models fail closed, rather than silently writing incomplete checkpoints.
     virtual std::string checkpoint() const;
     virtual void restore_checkpoint(const std::string&);
+    // Clock-aware models reject a mismatched outer checkpoint clock.
+    virtual void validate_checkpoint_time(double) const {}
 
 };
 struct Endpoint { std::size_t model, port; };
@@ -61,6 +66,7 @@ struct Options {
     std::size_t gmres_restart = 30, gmres_max_iterations = 300;
     double gmres_relative_tol = 1e-10;
     bool analytic_jacobian = true;
+    PetscPreconditioner petsc_preconditioner = PetscPreconditioner::jacobi;
 };
 struct StepReport {
     double start_s, end_s;

@@ -28,30 +28,26 @@ ctest --test-dir build-0d -C Release -R coupling_cardio0d --output-on-failure
 
 Link `EON::CardioCoupling0D` to use `Cardio0DAdapter`. It exposes prescribed-pressure nodes as ports, translates Pa to mmHg and mL to m³, preserves the upstream `State` across accepted steps, and integrates RK4 stage-mean flow or backward-Euler end-step flow. Only the standalone core is exported for installation in this release; the 0D adapter is a source-build target.
 
-## Integrate EONCardio1D (optional, not yet runtime-qualified)
+## Integrate native EONCardio1D
 
-The production-source adapter targets the user's complete EONCardio1D v2 source snapshot
-`6e477b82e2cadd73bf8e9661c3116ebfa515a650`, not the README-only main or algebra preview branch.
-The upstream `CoupledNetwork` originally exposes trial/commit/rollback but not an independent clone.
-Apply the small [clone API patch](patches/cardio1d-clone-6e477b82.patch) to a **separate working copy** of that exact source. The patch is not an upstream merged change. Use the upstream CMake dependencies (Linux: Fortran, Eigen3 3.4, yaml-cpp, FFTW3). With the full extracted source in `../EONCardio1D`:
+Use a separate checkout of the imported source at [2515d1f1](https://github.com/saitoasukakawaii/EONCardio1D/commit/2515d1f1d9487499c12ac8f14ae8bebbd9868ba6). The pinned overlay adds independent accepted-state cloning and persistent restart. Do not apply it to unrelated upstream revisions. Linux dependencies include Fortran, Eigen3, yaml-cpp, FFTW3 and pkg-config.
 
 ```sh
-patch -d ../EONCardio1D -p1 --dry-run < patches/cardio1d-clone-6e477b82.patch
-patch -d ../EONCardio1D -p1 < patches/cardio1d-clone-6e477b82.patch
-cmake -S . -B build-1d -DEON_CARDIO1D_SOURCE_DIR="$PWD/../EONCardio1D" \
+git clone https://github.com/saitoasukakawaii/EONCardio1D.git ../EONCardio1D
+git -C ../EONCardio1D checkout 2515d1f1d9487499c12ac8f14ae8bebbd9868ba6
+git -C ../EONCardio1D apply --check "$PWD/patches/cardio1d-state-2515d1f1.patch"
+git -C ../EONCardio1D apply "$PWD/patches/cardio1d-state-2515d1f1.patch"
+cmake -S . -B build-native -DEON_CARDIO1D_SOURCE_DIR="$PWD/../EONCardio1D" \
+  -DEON_CARDIO0D_SOURCE_DIR="$PWD/../EONCardio0D" \
   -DEONCARDIO1D_ALLOW_FETCH_DEPS=OFF -DHREATS_NATIVE=OFF -DHREATS_STRICT_FP=ON \
   -DUSE_OpenMP=OFF -DUSE_TRANSPORT=OFF -DUSE_ADIOS2=OFF -DCMAKE_BUILD_TYPE=Release
-cmake --build build-1d --target test_cardio1d_adapter --parallel
-ctest --test-dir build-1d -R coupling_cardio1d_adapter --output-on-failure
+cmake --build build-native --target test_cardio1d_adapter test_native_closed_loop --parallel
+ctest --test-dir build-native -R 'coupling_cardio1d_adapter|coupling_native_closed_loop' --output-on-failure
 ```
 
-Link `EON::CardioCoupling1D` and construct `Cardio1DAdapter` with an owned `CoupledNetwork`.
-This optional target uses C++20. It supplies held pressure boundary conditions with native CFL
-subcycling, negates native outward integrated volumes and pressure work, and checks per-domain
-volume balance before accepting. Native rollback and independent clone are mandatory. Keep model-level
-parallelism disabled for native integrations until thread safety is qualified. Linear pressure ramps,
-full native persistence and FSI traction are intentionally unsupported. The added arterial/venous
-runtime tests are pending a full upstream build; no native nonlinear 1D validation is claimed.
+The native C++20 adapter uses actual nonlinear finite-volume boundary fluxes, native CFL subcycling, sign conversion, pressure work and storage audits. Linear ramps use midpoint-sampled subwindows. Deep clone and same-build persistent restart are qualified for the tested elastic arteries/veins. The synthetic one-period 0D/1D closed loop passed with an independently audited volume ledger. This is not a whole-human physiological validation. Keep model-level parallelism disabled for native integrations until qualified.
+
+Optional stage-resolved 0D RK4 ramps: apply `patches/cardio0d-rk4-pressure-01d28533.patch` to the exact pinned 0D checkout and set `-DEON_CARDIO0D_STAGE_WAVEFORM=ON`. Without the overlay, variable-pressure RK4 remains rejected. Optional PETSc interface solver: `-DEON_COUPLING_PETSC=ON`; the application owns PETSc initialization/finalization.
 
 ## Architecture
 
@@ -78,7 +74,7 @@ The core and example were compiled and executed locally on Linux with GCC 14.2 i
 - `Options::waveform`: held (default, compatible with the 0D adapter) or linear pressure ramp. R/RCR have analytical ramp integration and interface derivatives. The linear tube evaluates the ramp at each CFL substep midpoint; its interior scheme remains first-order. Unsupported models reject linear mode explicitly.
 - `Options::linear_solver`: dense (default) or sparse GMRES with diagonal preconditioning; model-local derivatives assemble only incident junction rows/columns. `parallel_models` opt-in independent concurrent model trials (callbacks must be thread safe).
 - `step_adaptive`: transactional full versus two half-step comparison of interface pressures and integrated volumes; not a field-wide error estimator. Two half-step state is committed when accepted.
-- `DomainAdapter`: generic backend with explicit native flux orientation, optional pressure-work diagnostics and pressure traction helper. An optional EONCardio1D source adapter is provided but not yet runtime-qualified. Real EONSim-new integration is not claimed.
+- `DomainAdapter`: generic backend with explicit native flux orientation, optional pressure-work diagnostics and pressure traction helper. The native EONCardio1D source adapter is runtime-qualified for the tested cases. Real EONSim-new integration is not claimed.
 - `save_checkpoint` / `load_checkpoint`: versioned model-specific reference states, strict configuration/topology checks, transactional restore. Production adapters without complete state serialization reject persistence. Checkpoints are text streams; callers should use temporary-file/rename for durable atomic publication.
 
 ```sh
@@ -89,3 +85,7 @@ python3 tools/verify_closed_loop.py closed_loop.csv
 ```
 
 The closed-loop example uses a simplified periodic-elastance single pump, a linear arterial tube, compliant resistive bed and linear venous tube. It verifies coupling conservation and is not a calibrated closed-loop human circulation. See the current [acceptance matrix](docs/roadmap.md) and [v0.2 validation](docs/validation-v02.md).
+
+## Current native qualification
+
+See [COUPLE-16–25 qualification](docs/qualification-v03.md) for exact revision receipts and outstanding gates. The independent [waveform comparator](tools/compare_waveforms.py) checks declared phase, SI units, sign, SHA-256, and predeclared error tolerances; its synthetic unit tests are not literature validation. The original paper data must still be acquired and mapped without fitted phase/offset. See [literature protocol](docs/literature-validation.md).

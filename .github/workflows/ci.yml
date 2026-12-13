@@ -1,10 +1,14 @@
 name: Coupling CI
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: coupling-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   core:
     strategy:
@@ -28,6 +32,61 @@ jobs:
           path: upstream-cardio0d
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y libyaml-cpp-dev libjsoncpp-dev pkg-config
-      - run: cmake -S . -B build -DEON_CARDIO0D_SOURCE_DIR="$PWD/upstream-cardio0d" -DCMAKE_BUILD_TYPE=Release
+      - name: Apply pinned RK4 stage-pressure overlay
+        run: |
+          git -C upstream-cardio0d apply --check "$PWD/patches/cardio0d-rk4-pressure-01d28533.patch"
+          git -C upstream-cardio0d apply "$PWD/patches/cardio0d-rk4-pressure-01d28533.patch"
+      - run: cmake -S . -B build -DEON_CARDIO0D_SOURCE_DIR="$PWD/upstream-cardio0d" -DEON_CARDIO0D_STAGE_WAVEFORM=ON -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build --target test_cardio0d_adapter test_cardio0d_closed_loop --config Release --parallel
       - run: ctest --test-dir build -C Release -R coupling_cardio0d --output-on-failure -V
+
+  cardio1d:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONCardio1D
+          ref: 2515d1f1d9487499c12ac8f14ae8bebbd9868ba6
+          path: upstream-cardio1d
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONCardio0D
+          ref: 01d285332ca03dda19558f3aeb7b230e3ce13f57
+          path: upstream-cardio0d
+          persist-credentials: false
+      - name: Apply accepted-state clone and restart overlay
+        run: |
+          git -C upstream-cardio1d apply --check "$PWD/patches/cardio1d-state-2515d1f1.patch"
+          git -C upstream-cardio1d apply "$PWD/patches/cardio1d-state-2515d1f1.patch"
+      - run: sudo apt-get update && sudo apt-get install -y gfortran libeigen3-dev libfftw3-dev libyaml-cpp-dev libjsoncpp-dev pkg-config
+      - run: cmake -S . -B build-native -DCMAKE_BUILD_TYPE=Release -DEON_CARDIO1D_SOURCE_DIR="$PWD/upstream-cardio1d" -DEON_CARDIO0D_SOURCE_DIR="$PWD/upstream-cardio0d" -DHREATS_NATIVE=OFF -DHREATS_STRICT_FP=ON -DUSE_OpenMP=OFF -DEONCARDIO1D_ALLOW_FETCH_DEPS=OFF
+      - run: cmake --build build-native --target test_cardio1d_adapter test_native_closed_loop test_native_periodic --parallel 2
+      - run: ctest --test-dir build-native -R 'coupling_cardio1d_adapter|coupling_native_closed_loop|coupling_native_periodic' --output-on-failure
+      - run: python3 tools/verify_native_closed_loop.py build-native/native_closed_loop.csv build-native/native_closed_loop.json
+      - run: python3 tools/verify_native_periodic.py build-native/periodic_previous.csv build-native/periodic_next.csv build-native/periodic_metadata.json build-native/periodic_audit.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-closed-loop-evidence
+          path: |
+            build-native/native_closed_loop.csv
+            build-native/native_closed_loop.json
+            build-native/periodic_previous.csv
+            build-native/periodic_next.csv
+            build-native/periodic_metadata.json
+            build-native/periodic_audit.json
+            build-native/Testing/Temporary/LastTest.log
+          if-no-files-found: warn
+
+  petsc:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libpetsc-real-dev pkg-config libopenmpi-dev
+      - run: cmake -S . -B build-petsc -DEON_COUPLING_PETSC=ON -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build-petsc --target test_petsc --parallel 2
+      - run: ctest --test-dir build-petsc -R '^coupling_petsc$' --output-on-failure -V

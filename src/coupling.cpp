@@ -1,5 +1,8 @@
 #include <eoncardiocoupling/coupling.hpp>
 #include "sparse.hpp"
+#ifdef EON_COUPLING_HAS_PETSC
+#include "petsc_solver.hpp"
+#endif
 #include <algorithm>
 #include <future>
 #include <iomanip>
@@ -23,8 +26,15 @@ void validate(const Options& o) {
         !o.gmres_restart || !o.gmres_max_iterations || !positive(o.gmres_relative_tol) ||
         o.gmres_relative_tol >= 1 ||
         (o.waveform != Waveform::held && o.waveform != Waveform::linear) ||
-        (o.linear_solver != LinearSolver::dense && o.linear_solver != LinearSolver::sparse_gmres))
+        (o.linear_solver != LinearSolver::dense && o.linear_solver != LinearSolver::sparse_gmres &&
+         o.linear_solver != LinearSolver::petsc_gmres) ||
+        (o.petsc_preconditioner!=PetscPreconditioner::jacobi&&o.petsc_preconditioner!=PetscPreconditioner::ilu))
         throw std::invalid_argument("Invalid coupling Newton options");
+#ifndef EON_COUPLING_HAS_PETSC
+    if(o.linear_solver==LinearSolver::petsc_gmres)throw std::invalid_argument("PETSc backend was not built");
+#else
+    if(o.linear_solver==LinearSolver::petsc_gmres)detail::require_petsc();
+#endif
 }
 struct Evaluation {
     std::vector<std::unique_ptr<Model>> models;
@@ -105,6 +115,8 @@ Coupler::Coupler(std::vector<std::unique_ptr<Model>> models,
 
 StepReport Coupler::step(double h, const Options& o) {
     validate(o);
+    if(o.parallel_models>1)for(const auto& m:models_)
+        if(!m->supports_parallel_trials())throw std::invalid_argument("Model requires serial trial dispatch");
     const double end = time_ + h;
     if (!positive(h) || !finite(end) || end <= time_)
         throw std::invalid_argument("Unrepresentable coupling interval");
@@ -177,17 +189,23 @@ StepReport Coupler::step(double h, const Options& o) {
                 for(std::size_t k=0;k<m;++k){
                     const double dp=o.fd_relative_step*std::max(o.pressure_scale_pa,std::abs(w.end_pa[k]));
                     bool ok=false;
+                    std::string reasons;
                     for(double sign:{1.,-1.}){
                         auto z=w;z.end_pa[k]+=sign*dp;
                         if(z.kind==Waveform::held)z.start_pa[k]=z.end_pa[k];
                         const double delta=z.end_pa[k]-w.end_pa[k];
-                        if(!finite(delta)||delta==0||!finite(z.end_pa[k]))continue;
+                        if(!finite(delta)||delta==0||!finite(z.end_pa[k])){
+                            reasons+=(sign>0?" +: ":" -: ");reasons+="unrepresentable perturbation";continue;
+                        }
                         try{++model_trials;auto q=trial(i,z).second;
                             for(std::size_t l=0;l<m;++l)jac[l][k]=(q[l]-e.volumes[i][l])/delta;
                             ok=true;break;
-                        }catch(const TrialFailure&){}
+                        }catch(const TrialFailure& e){
+                            reasons+=(sign>0?" +: ":" -: ");reasons+=e.what();
+                        }
                     }
-                    if(!ok)throw TrialFailure("Both local finite-difference perturbations failed");
+                    if(!ok)throw TrialFailure("Both local finite-difference perturbations failed at model "+
+                        std::to_string(i)+" port "+std::to_string(k)+":"+reasons);
                 }
             }
             if(jac.size()!=m)throw std::logic_error("Incorrect model Jacobian size");
@@ -203,6 +221,9 @@ StepReport Coupler::step(double h, const Options& o) {
         Vector rhs(n);for(std::size_t i=0;i<n;++i)rhs[i]=-e.residual[i]/o.flow_scale_m3_s;
         Vector dx;
         if(o.linear_solver==LinearSolver::sparse_gmres)dx=detail::gmres(sparse,rhs,o,linear_iterations);
+#ifdef EON_COUPLING_HAS_PETSC
+        else if(o.linear_solver==LinearSolver::petsc_gmres)dx=detail::petsc_gmres(sparse,rhs,o,linear_iterations);
+#endif
         else {Matrix jac(n,Vector(n));for(std::size_t i=0;i<n;++i)for(auto [j,v]:sparse[i])jac[i][j]=v;
             dx=solve(std::move(jac),std::move(rhs));++linear_iterations;}
         const double old_norm = norm(e, o.flow_scale_m3_s);
@@ -282,7 +303,7 @@ void Coupler::load_checkpoint(std::istream& in){
         if(!(in>>std::quoted(name)>>p>>np)||name!=junctions_[j].name||!finite(p)||np!=junctions_[j].ports.size())throw std::invalid_argument("Checkpoint junction mismatch");
         for(auto expected:junctions_[j].ports){Endpoint e{};if(!(in>>e.model>>e.port)||e.model!=expected.model||e.port!=expected.port)throw std::invalid_argument("Checkpoint topology mismatch");}c.pressure_[j]=p;
     }
-    for(auto& m:c.models_){std::string payload;if(!(in>>std::quoted(payload)))throw std::invalid_argument("Truncated checkpoint");m->restore_checkpoint(payload);}
+    for(auto& m:c.models_){std::string payload;if(!(in>>std::quoted(payload)))throw std::invalid_argument("Truncated checkpoint");m->restore_checkpoint(payload);m->validate_checkpoint_time(t);}
     in>>std::ws;if(!in.eof())throw std::invalid_argument("Trailing checkpoint data");
     models_.swap(c.models_);pressure_.swap(c.pressure_);time_=c.time_;
 }

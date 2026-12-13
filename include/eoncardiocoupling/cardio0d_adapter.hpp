@@ -13,6 +13,12 @@ public:
     std::size_t port_count() const noexcept override { return ports_.size(); }
     std::unique_ptr<Model> clone() const override { return std::make_unique<Cardio0DAdapter>(*this); }
     Vector advance(double t, double h, const Vector& pressure_pa) override;
+    // BE uses the ramp at each right endpoint. Stage-aware RK4 requires
+    // the optional pinned upstream overlay; otherwise a variable ramp is rejected.
+    Vector advance_waveform(double t,double h,const PressureWaveform&) override;
+    std::string checkpoint() const override;
+    void restore_checkpoint(const std::string&) override;
+    void validate_checkpoint_time(double t) const override;
     const eon::cardio::State& state() const noexcept { return state_; }
     double storage_change_m3() const;
     // Net inflow from all external sources OTHER than the coupling ports.
@@ -23,6 +29,7 @@ private:
     std::vector<std::size_t> ports_;
     std::vector<std::vector<std::pair<std::size_t,double>>> crossings_;
     std::vector<std::pair<std::size_t,double>> other_crossings_;
+    std::string identity_;
     double max_h_, initial_volume_, supplied_ = 0, external_ = 0, time_ = 0;
 };
 } // namespace eon::cardio::coupling
