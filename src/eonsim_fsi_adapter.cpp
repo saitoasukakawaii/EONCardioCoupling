@@ -132,9 +132,8 @@ EonSimFsiAdapter::EonSimFsiAdapter(MPI_Comm comm,std::shared_ptr<const eonsim::M
         }),
         "Invalid initial FSI adapter context");
     require_all(comm,!c.cfg.fsi.external_exact_port_tangent||
-        (c.cfg.time_integration.scheme==eonsim::TimeScheme::backward_euler&&
-         c.tags.size()<=32),
-        "Exact FSI port tangent supports fixed/fixed-normal BE only");
+        c.tags.size()<=32,
+        "Exact FSI port tangent supports at most 32 ports");
     Vector parameters{c.cfg.fsi.dt,double(c.cfg.fsi.steps),double(c.cfg.time_integration.scheme),
         c.cfg.time_integration.rho_infinity,double(c.cfg.fsi.external_exact_port_tangent)};
     for(int tag:c.tags){
@@ -158,7 +157,7 @@ std::size_t EonSimFsiAdapter::port_count() const noexcept{return ctx_->tags.size
 const std::vector<int>& EonSimFsiAdapter::port_tags()const noexcept{return ctx_->tags;}
 std::unique_ptr<Model> EonSimFsiAdapter::clone() const{
     auto copy=std::make_unique<EonSimFsiAdapter>(*this);
-    copy->trial_jacobian_.clear();copy->trial_tangent_residual_=0.;
+    copy->trial_jacobian_.clear();copy->trial_tangent_residual_=0.;copy->trial_action_calls_=0;
     return copy;
 }
 Vector EonSimFsiAdapter::advance(double t,double h,const Vector& p){
@@ -186,7 +185,7 @@ Vector EonSimFsiAdapter::advance_waveform(double t,double h,const PressureWavefo
     const auto candidate=c.candidate();
     auto cfg=c.cfg;
     eonsim::FsiExternalWindow window{0,step_,t,h,0.,{}};
-    for(std::size_t i=0;i<p.size();++i)window.ports.push_back({c.tags[i],p[i],wave.start_pa[i]});
+    for(std::size_t i=0;i<p.size();++i)window.ports.push_back({c.tags[i],p[i],wave.kind==Waveform::linear?std::optional<double>(wave.start_pa[i]):std::nullopt});
     cfg.fsi.external_window=std::move(window);
     cfg.fsi.output_interval=0;cfg.fsi.pressure_face_history=false;cfg.fsi.checkpoint_interval=1;
     cfg.output=candidate/"field.vtu";cfg.restart=checkpoint_;
@@ -203,7 +202,7 @@ Vector EonSimFsiAdapter::advance_waveform(double t,double h,const PressureWavefo
               x.pressure_pa==p[i]&&x.area_m2>0&&x.volume_before_m3>0&&x.volume_after_m3>0&&
               x.volume_before_m3==next.front().volume_before_m3&&
               x.volume_after_m3==next.front().volume_after_m3&&x.time_order==(second?2:1)&&
-              x.evaluation_s==t+af*h&&x.stage_pressure_pa==(af==1.?p[i]:(1.-af)*wave.start_pa[i]+af*p[i]);
+              x.evaluation_s==t+af*h&&x.stage_pressure_pa==((af==1.||wave.kind==Waveform::held)?p[i]:(1.-af)*wave.start_pa[i]+af*p[i]);
         for(double value:{x.area_m2,x.outward_flow_m3_s,x.outward_volume_m3,
                           x.outward_pressure_work_j,x.volume_before_m3,x.volume_after_m3,
                           x.evaluation_s,x.stage_pressure_pa,x.stage_outward_flow_m3_s,x.integral_rate_m3_s,x.integral_power_w})
@@ -243,13 +242,16 @@ Vector EonSimFsiAdapter::advance_waveform(double t,double h,const PressureWavefo
     if(!std::isfinite(r.external_tangent_max_relative_residual)||r.external_tangent_max_relative_residual<0.)
         tangent_ok=false;
     require_all(c.comm,tangent_ok,"Native FSI exact tangent receipt mismatch");
-    if(!entries.empty())agree(c.comm,entries);
+    entries.push_back(r.external_tangent_max_relative_residual);
+    entries.push_back(double(r.external_tangent_action_calls));
+    agree(c.comm,entries);
     // Allocation/validation precedes publishing the local accepted descriptor.
     auto generation=c.published(candidate);
     std::optional<eonsim::FsiExternalExchange> single;
     if(next.size()==1)single=next.front();
     checkpoint_.swap(generation);exchanges_.swap(next);exchange_=single;time_=t+h;++step_;
     trial_jacobian_.swap(jacobian);trial_tangent_residual_=r.external_tangent_max_relative_residual;
+    trial_action_calls_=r.external_tangent_action_calls;
     return v;
 }
 std::string EonSimFsiAdapter::checkpoint() const{
@@ -358,7 +360,7 @@ void EonSimFsiAdapter::restore_checkpoint(const std::string& payload){
     std::optional<eonsim::FsiExternalExchange> single;
     if(next.size()==1)single=next.front();
     checkpoint_.swap(generation);exchanges_.swap(next);exchange_=single;time_=time;step_=step;
-    trial_jacobian_.clear();trial_tangent_residual_=0.;
+    trial_jacobian_.clear();trial_tangent_residual_=0.;trial_action_calls_=0;
 }
 void EonSimFsiAdapter::validate_checkpoint_time(double t) const{
     if(t!=time_)throw std::invalid_argument("FSI checkpoint clock differs from coupled clock");
