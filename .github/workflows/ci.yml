@@ -29,5 +29,5 @@ jobs:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y libyaml-cpp-dev libjsoncpp-dev pkg-config
       - run: cmake -S . -B build -DEON_CARDIO0D_SOURCE_DIR="$PWD/upstream-cardio0d" -DCMAKE_BUILD_TYPE=Release
-      - run: cmake --build build --target test_cardio0d_adapter --config Release --parallel
-      - run: ctest --test-dir build -C Release -R coupling_cardio0d_adapter --output-on-failure
+      - run: cmake --build build --target test_cardio0d_adapter test_cardio0d_closed_loop --config Release --parallel
+      - run: ctest --test-dir build -C Release -R coupling_cardio0d --output-on-failure -V
