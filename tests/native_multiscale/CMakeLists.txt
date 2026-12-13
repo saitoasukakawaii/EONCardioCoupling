@@ -1,0 +1,13 @@
+cmake_minimum_required(VERSION 3.21)
+project(EONNativeMultiscale LANGUAGES CXX)
+# A targeted test consumer avoids changing or rebuilding unrelated tests.
+set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../.." coupling EXCLUDE_FROM_ALL)
+foreach(target EON::CardioCoupling0D EON::CardioCoupling1D EON::CardioCouplingFSI)
+  if(NOT TARGET "${target}")
+    message(FATAL_ERROR "Missing real native solver adapter: ${target}")
+  endif()
+endforeach()
+add_executable(test_native_multiscale test_native_multiscale.cpp)
+target_link_libraries(test_native_multiscale PRIVATE EON::CardioCoupling0D EON::CardioCoupling1D EON::CardioCouplingFSI)
+target_compile_features(test_native_multiscale PRIVATE cxx_std_20)
