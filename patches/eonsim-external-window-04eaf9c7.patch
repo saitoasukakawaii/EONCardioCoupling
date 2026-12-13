@@ -417,7 +417,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
          const double integration_dt=alpha_step?fluid_map.effective_dt():derivative.effective_dt;
          const double stabilization_dt=f.stabilization_time_scale.value_or(f.regular_tet_stabilization?dt:integration_dt);
          const double solid_dt=alpha_step?solid_map.effective_dt():derivative.effective_dt;
-@@ -833,6 +1038,237 @@
+@@ -833,6 +1038,254 @@
                  for(double value:support_history) if(!std::isfinite(value))
                      throw std::runtime_error("Nonfinite FSI wall support history");
              }
@@ -587,19 +587,36 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
 +                            EONSIM_PETSC(VecCopy(in,ghost.get()));
 +                            EONSIM_PETSC(VecGhostUpdateBegin(ghost.get(),INSERT_VALUES,SCATTER_FORWARD));
 +                            EONSIM_PETSC(VecGhostUpdateEnd(ghost.get(),INSERT_VALUES,SCATTER_FORWARD));
++                            // Native unweighted action deliberately inserts
++                            // negative row IDs for constrained physical slots.
++                            // Match Context::apply_direction; optimized PETSc
++                            // may otherwise access an invalid row.
 +                            EONSIM_PETSC(VecSet(out,0.));
-+                            output_stage(comm,"external FSI exact action",[&]{
-+                                assembly.action_phase(direction,out,nullptr,false);
-+                            });
++                            EONSIM_PETSC(VecSetOption(out,VEC_IGNORE_NEGATIVE_INDICES,PETSC_TRUE));
++                            Vec local=nullptr;const PetscScalar* all=nullptr;
++                            EONSIM_PETSC(VecGhostGetLocalForm(ghost.get(),&local));
++                            EONSIM_PETSC(VecGetArrayRead(local,&all));
++                            if(!direction.empty())std::copy_n(all,direction.size(),direction.data());
++                            EONSIM_PETSC(VecRestoreArrayRead(local,&all));
++                            EONSIM_PETSC(VecGhostRestoreLocalForm(ghost.get(),&local));
++                            // Complete all off-rank insertions even when a
++                            // local action fails, as in the native SNES path.
++                            std::exception_ptr local_error;
++                            try{assembly.action_phase(direction,out,nullptr,false);}
++                            catch(...){local_error=std::current_exception();}
++                            int bad=local_error?1:0,any=0;
++                            collective::check(comm,MPI_Allreduce(&bad,&any,1,MPI_INT,MPI_MAX,comm));
 +                            EONSIM_PETSC(VecAssemblyBegin(out));EONSIM_PETSC(VecAssemblyEnd(out));
++                            if(local_error)std::rethrow_exception(local_error);
++                            if(any)throw std::runtime_error("External FSI peer action failed");
 +                            return 0;
 +                        }catch(...){action_error=std::current_exception();return PETSC_ERR_LIB;}
 +                    };
 +                    if(execution.matrix_free){
 +                        output_stage(comm,"external FSI action freeze",[&]{assembly.prepare_action(solved.values);});
 +                        const auto ng=static_cast<PetscInt>(direction.size())-layout.owned;
-+                        EONSIM_PETSC(VecCreateGhostWithArray(comm,layout.owned,layout.global,ng,
-+                            ng?layout.local_to_global.data()+layout.owned:nullptr,direction.data(),ghost.put()));
++                        EONSIM_PETSC(VecCreateGhost(comm,layout.owned,layout.global,ng,
++                            ng?layout.local_to_global.data()+layout.owned:nullptr,ghost.put()));
 +                        EONSIM_PETSC(MatCreateShell(comm,layout.owned,layout.owned,layout.global,layout.global,&apply,shell.put()));
 +                        using Apply=decltype(apply);
 +                        EONSIM_PETSC(MatShellSetOperation(shell.get(),MATOP_MULT,reinterpret_cast<void(*)(void)>(
@@ -655,7 +672,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
              body_power=Elastic?global[3]:(trial.balance+trial.fluid_force)*solved.values[reduced.body_local];
          } catch(const StepRejected& error) {
              clock.reject(error.what());
-@@ -841,6 +1277,7 @@
+@@ -841,6 +1294,7 @@
          }
          // No retry scope spans a commit, checkpoint or output publication.
          trial.commit(accepted_state,clock,next_reduced,next_physical,rcr_trial.state);
@@ -663,7 +680,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
          result.fluid_force=trial.fluid_force;
          result.balance=trial.balance;
          result.position=trial.position;
-@@ -935,6 +1372,9 @@
+@@ -935,6 +1389,9 @@
          if(history.is_open()) history.close();
          if(pressure_history.is_open()) pressure_history.close();
      });
@@ -673,7 +690,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
      if(snapshot_step!=clock.step) output_stage(comm,"final snapshot",snapshot);
      return result;
  }
-@@ -942,4 +1382,66 @@
+@@ -942,4 +1399,66 @@
  {
      return config.fsi.elastic?solve_fsi_impl<true>(comm,mesh,config):solve_fsi_impl<false>(comm,mesh,config);
  }

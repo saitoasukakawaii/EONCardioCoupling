@@ -28,3 +28,7 @@ CI adds two-step native BDF2, alpha ramp and matrix-free reduced-PC
 two-port checks on 1/2 ranks. All compare independently perturbed
 whole native trajectories; existing assembled BE and moving plane
 tests remain. Qualification pending.
+
+## Native matrix-free qualification failure and correction
+
+Run [49130801307](https://github.com/saitoasukakawaii/EONCardioCoupling/actions/runs/49130801307) built successfully and passed assembled BE, BDF2 and alpha one/two-rank derivative audits. Its matrix-free trial completed nonlinear field convergence then aborted in the port-response solve with PETSc SIGSEGV. Source comparison found the port MatShell did not mirror native Context::apply_direction's VEC_IGNORE_NEGATIVE_INDICES option, while FsiStepAssembly::action_phase deliberately inserts constrained negative row IDs. The corrected callback sets the option on every output, uses an owned PETSc ghost vector and explicit local-form copy, and drains vector assembly even when a local kernel fails. Root-cause hypothesis and fix await native regression; the previous signal is not declared resolved before CI.
