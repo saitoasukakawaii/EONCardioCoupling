@@ -1,0 +1,106 @@
+name: Native three-domain closed-loop qualification
+on:
+  pull_request:
+    paths:
+      - 'tests/native_multiscale/**'
+      - '.github/workflows/native-multiscale.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: native-multiscale-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native-multiscale:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONSim-new
+          ref: 04eaf9c7c67f3779a50cffded95d22808c7bb5ac
+          path: upstream-eonsim
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONCardio0D
+          ref: 01d285332ca03dda19558f3aeb7b230e3ce13f57
+          path: upstream-cardio0d
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONCardio1D
+          ref: 2515d1f1d9487499c12ac8f14ae8bebbd9868ba6
+          path: upstream-cardio1d
+          persist-credentials: false
+      - run: |
+          git -C upstream-eonsim apply --check "$PWD/patches/eonsim-external-window-04eaf9c7.patch"
+          git -C upstream-eonsim apply "$PWD/patches/eonsim-external-window-04eaf9c7.patch"
+          git -C upstream-cardio1d apply --check "$PWD/patches/cardio1d-state-2515d1f1.patch"
+          git -C upstream-cardio1d apply "$PWD/patches/cardio1d-state-2515d1f1.patch"
+      - uses: actions/cache@v4
+        with:
+          path: upstream-eonsim/.cloud/mamba/pkgs
+          key: eonsim-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('upstream-eonsim/environments/petsc-3.23.7-linux-64.lock') }}
+      - run: bash upstream-eonsim/scripts/cloud/restore.sh 3.23.7
+      - name: Fortran compiler and header-only Eigen dependency
+        run: sudo apt-get update && sudo apt-get install -y gfortran libeigen3-dev
+      - name: Build and qualify actual three native kernels in one process
+        shell: bash
+        run: |
+          set -eo pipefail
+          state="$PWD/upstream-eonsim/.cloud"
+          export MAMBA_ROOT_PREFIX="$state/mamba"
+          eval "$("$state/micromamba" shell hook -s bash)"
+          micromamba activate "$state/petsc-3.23.7"
+          export LD_LIBRARY_PATH="$CONDA_PREFIX/lib" LIBRARY_PATH="$CONDA_PREFIX/lib"
+          export PKG_CONFIG_PATH="$CONDA_PREFIX/lib/pkgconfig" PETSC_DIR="$CONDA_PREFIX"
+          export CC="$CONDA_PREFIX/bin/gcc" CXX="$CONDA_PREFIX/bin/g++" FC=/usr/bin/gfortran
+          unset PETSC_ARCH CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH CMAKE_PREFIX_PATH CFLAGS CXXFLAGS CPPFLAGS FFLAGS LDFLAGS PYTHONOPTIMIZE
+          export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+          export OMPI_MCA_pml=ob1 OMPI_MCA_btl=self,sm,tcp OMPI_MCA_rmaps_base_oversubscribe=1
+          export PRTE_MCA_rmaps_default_mapping_policy=:oversubscribe
+          pkg-config --modversion PETSc fftw3
+          test "$(pkg-config --modversion PETSc)" = 3.23.7
+          mkdir -p build-multiscale
+          { "$CC" --version; "$CXX" --version; "$FC" --version; pkg-config --modversion PETSc fftw3; dpkg-query -W libeigen3-dev gfortran; } > build-multiscale/toolchain.txt
+          cmake -S tests/native_multiscale -B build-multiscale -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$CONDA_PREFIX" -DMPIEXEC_EXECUTABLE="$CONDA_PREFIX/bin/mpiexec" \
+            -DEON_COUPLING_EONSIM_SOURCE_DIR="$PWD/upstream-eonsim" \
+            -DEON_CARDIO0D_SOURCE_DIR="$PWD/upstream-cardio0d" -DEON_CARDIO0D_NUMERIC_ONLY=ON \
+            -DEON_CARDIO1D_SOURCE_DIR="$PWD/upstream-cardio1d" \
+            -DEON_MULTISCALE_RUNTIME_ROOT="$CONDA_PREFIX" \
+            -DEONCARDIO1D_EIGEN_INCLUDE_DIR=/usr/include/eigen3 -DEONCARDIO1D_ALLOW_FETCH_DEPS=OFF \
+            -DHREATS_NATIVE=OFF -DHREATS_STRICT_FP=ON -DUSE_OpenMP=OFF -DUSE_TRANSPORT=OFF -DUSE_ADIOS2=OFF \
+            -DEONSIM_VERIFY_LOCKED_RUNTIME=ON -DEONSIM_BLAS_LAPACK_PROVIDER=OPENBLAS \
+            -DEONSIM_ENABLE_OPENMP=OFF -DEONSIM_ENABLE_ELEMENT_SIMD=OFF
+          cmake --build build-multiscale --target test_native_multiscale --parallel 2
+          ldd build-multiscale/test_native_multiscale | tee build-multiscale/runtime-linkage.txt
+          python3 - "$CONDA_PREFIX" build-multiscale/runtime-linkage.txt <<'PY'
+          import pathlib, re, sys
+          root=pathlib.Path(sys.argv[1]).resolve()
+          text=pathlib.Path(sys.argv[2]).read_text()
+          matches=re.findall(r"^\s*libgfortran\.so\.5\s+=>\s+(\S+)",text,re.M)
+          if len(matches)!=1 or not pathlib.Path(matches[0]).resolve().is_relative_to(root/"lib"):
+              raise SystemExit("Expected exactly one GNU Fortran runtime from locked prefix")
+          if "not found" in text:
+              raise SystemExit("Unresolved dynamic dependency")
+          print("Native Fortran runtime identity:",pathlib.Path(matches[0]).resolve())
+          PY
+          python3 upstream-eonsim/cases/fsi/generate_domains.py --output build-multiscale/case
+          python3 tools/generate_fsi_multiport.py build-multiscale/case build-multiscale/case-multi
+          mpiexec -n 1 build-multiscale/test_native_multiscale build-multiscale/case-multi/case.yaml build-multiscale/rank1
+          mpiexec -n 2 build-multiscale/test_native_multiscale build-multiscale/case-multi/case.yaml build-multiscale/rank2
+          python3 tests/native_multiscale/audit.py build-multiscale/rank1/multiscale.csv build-multiscale/rank2/multiscale.csv build-multiscale/audit.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-multiscale-evidence
+          path: |
+            build-multiscale/rank*/multiscale.csv
+            build-multiscale/audit.json
+            build-multiscale/toolchain.txt
+            build-multiscale/runtime-linkage.txt
+            build-multiscale/CMakeCache.txt
+          if-no-files-found: warn
