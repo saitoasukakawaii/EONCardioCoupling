@@ -197,3 +197,9 @@ if(TARGET EON::CardioCoupling0D AND TARGET EON::CardioCoupling1D AND NOT EON_CAR
   add_executable(eon-multiscale apps/multiscale.cpp)
   target_link_libraries(eon-multiscale PRIVATE EON::CardioCoupling0D EON::CardioCoupling1D)
 endif()
+
+if(TARGET EON::CardioCoupling0D AND BUILD_TESTING)
+  add_executable(test_multiscale_storage tests/test_multiscale_storage.cpp)
+  target_link_libraries(test_multiscale_storage PRIVATE EON::CardioCoupling0D)
+  add_test(NAME coupling_multiscale_storage COMMAND test_multiscale_storage)
+endif()

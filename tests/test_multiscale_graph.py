@@ -50,6 +50,15 @@ class GraphTests(unittest.TestCase):
         self.assertEqual(len(one[0]["ports"]),2)
         g["nodes"][2]["params"]["config"]["network"][0]["viscoelastic"]=True
         with self.assertRaises(ValueError):compile_graph(g)
+    def test_direct_storage(self):
+        root=Path(__file__).resolve().parents[1]/"examples/multiscale"
+        g=json.loads((root/"direct_storage.eon").read_text())
+        m=compile_graph(g)
+        self.assertEqual(sum(d["dimension"]=="storage" for d in m["domains"]),1)
+        self.assertEqual(sum("storage_initial" in j for j in m["junctions"]),1)
+        self.assertEqual(sum(d["dimension"]=="0d" for d in m["domains"]),1)
+        g["nodes"][0]={"id":"supply","type":"Chamber","params":{}}
+        self.assertEqual(sum(d["dimension"]=="storage" for d in compile_graph(g)["domains"]),1)
     def test_reject(self):
         for change in (
             lambda g:g["edges"].pop(),

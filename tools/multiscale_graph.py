@@ -187,7 +187,7 @@ def compile_graph(doc):
     for p in endpoints: groups.setdefault(nets.find(p),[]).append(p)
     jnames={j:"EON_J"+str(k+1) for k,j in enumerate(sorted(groups))}
     # Classify physical nodes and explicit pressure initializers.
-    mixed=set(); internal1=set(); pinit={}; stor={}
+    mixed=set(); internal1=set(); pinit={}; stor={}; direct={}; explicit_initial=set()
     for j, ps in groups.items():
         a=[p for p in ps if nd[p[0]][1]=="0d"]
         b=[p for p in ps if nd[p[0]][1]=="1d"]
@@ -196,8 +196,11 @@ def compile_graph(doc):
         require(len(s)<=1 and len(js)<=1 and len(a)+len(b)>=2,"ambiguous or dangling hydraulic node")
         if s: stor[j]=s[0][0]
         pinit[j]=nd[js[0][0]][3]["P_pa"] if js else settings["initial_pressure_pa"]
+        if js:explicit_initial.add(j)
         if a and b:
-            require(not s,"dynamic or prescribed pressure storage directly on 1D interface unsupported; connect an explicit physical branch")
+            if s:
+                require(nd[s[0][0]][0] in ("C","Chamber"),"prescribed pressure directly on 1D interface unsupported; connect a physical branch")
+                direct[j]=s[0][0]
             mixed.add(j)
         elif b:
             ins=sum(p[1]=="in" for p in b); outs=len(b)-ins
@@ -207,12 +210,12 @@ def compile_graph(doc):
             require(settings["integrator"]=="backward_euler","massless internal 0D junction requires BE")
     require(mixed,"mixed workspace requires at least one 0D/1D interface; use original GUI for pure 0D")
     # Merge same-dimension domains only where the native solver owns the junction.
-    physical=[i for i,n in nd.items() if n[1]!="topology"]
+    physical=[i for i,n in nd.items() if n[1]!="topology" and i not in direct.values()]
     domains=Union(physical)
     for j,ps in groups.items():
         for d in ("0d","1d"):
             if d=="1d" and j not in internal1: continue
-            ids=[i for i,p in ps if nd[i][1]==d]
+            ids=[i for i,p in ps if nd[i][1]==d and i in domains.p]
             for i in ids[1:]: domains.join(ids[0],i)
     chunks={}
     for i in physical:
@@ -270,8 +273,20 @@ def compile_graph(doc):
                  "solver":{"Period":60/settings["hr"],"Ccfl":settings["cfl"]},"network":network}
             compiled.append({"dimension":d,"config":cfg,"ports":ports})
     require(total_cells * math.ceil(settings["duration_s"]/settings["macro_dt_s"]/settings["field_stride"])<=2000000,"field output budget")
-    return {"version":1,"settings":settings,"domains":compiled,
-            "junctions":[{"name":jnames[j],"initial_pressure_pa":pinit[j],"ports":jp[j]} for j in sorted(mixed)]}
+    storage_index={}
+    for j,i in sorted(direct.items()):
+        k=len(compiled);storage_index[j]=k;t,_,_,p=nd[i]
+        cfg={"name":i,"type":t,**p,"hr":settings["hr"]}
+        compiled.append({"dimension":"storage","config":cfg,"ports":[0]})
+        jp[j].append({"model":k,"port":0})
+    junctions=[]
+    for j in sorted(mixed):
+        q={"name":jnames[j],"initial_pressure_pa":pinit[j],"ports":jp[j]}
+        if j in direct:
+            q["storage_initial"]=storage_index[j]
+            if j not in explicit_initial:q["initial_pressure_pa"]=None
+        junctions.append(q)
+    return {"version":1,"settings":settings,"domains":compiled,"junctions":junctions}
 
 def main():
     ap=argparse.ArgumentParser()

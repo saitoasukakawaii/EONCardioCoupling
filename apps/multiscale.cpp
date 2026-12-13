@@ -1,6 +1,7 @@
 // Native graph manifest consumer. All output comes from accepted native states.
 #include <eoncardiocoupling/cardio0d_adapter.hpp>
 #include <eoncardiocoupling/cardio1d_adapter.hpp>
+#include <eoncardiocoupling/storage_port.hpp>
 #include <yaml-cpp/yaml.h>
 #include <algorithm>
 #include <cmath>
@@ -30,6 +31,16 @@ int main(int argc,char** argv)try{
             auto cfg=eon::cardio::parse_yaml(YAML::Dump(d["config"]));
             config_index.push_back(zero_configs.size());zero_configs.push_back(cfg);
             models.push_back(std::make_unique<Cardio0DAdapter>(std::move(cfg),d["ports"].as<std::vector<std::string>>(),sub));
+        }else if(kind=="storage"){
+            const auto cfg=d["config"];const auto type=cfg["type"].as<std::string>();
+            const bool passive=type=="C";check(passive||type=="Chamber","unsupported direct storage");
+            auto activation=StorageActivation::passive;
+            if(!passive){const auto act=cfg["activation"].as<std::string>();
+                check(act=="liang_atrium"||act=="liang_ventricle","unsupported storage activation");
+                activation=act=="liang_atrium"?StorageActivation::liang_atrium:StorageActivation::liang_ventricle;}
+            const double ep=passive?1./cfg["C"].as<double>():cfg["Ep"].as<double>();
+            models.push_back(std::make_unique<PressureStorage>(ep,passive?0.:cfg["Ea"].as<double>(),cfg["V0"].as<double>(),cfg["Vinit"].as<double>(),cfg["hr"].as<double>(),activation));
+            config_index.push_back(0);
         }else if(kind=="1d"){
             auto net=std::make_unique<eon::cardio1d::CoupledNetwork>(d["config"]);
             auto ids=d["ports"].as<std::vector<std::size_t>>();
@@ -41,7 +52,16 @@ int main(int argc,char** argv)try{
     }
     std::vector<Junction> junctions;
     for(const auto& j:js){
-        Junction x{j["name"].as<std::string>(),{},j["initial_pressure_pa"].as<double>()};
+        double pressure=0.;
+        if(j["storage_initial"]){
+            const auto i=j["storage_initial"].as<std::size_t>();
+            const auto* storage=dynamic_cast<const PressureStorage*>(models.at(i).get());
+            check(storage!=nullptr,"invalid direct storage initial pressure");
+            pressure=storage->pressure_pa();
+            if(j["initial_pressure_pa"]&&!j["initial_pressure_pa"].IsNull())
+                check(std::abs(j["initial_pressure_pa"].as<double>()-pressure)<1e-6,"explicit initial pressure inconsistent with storage");
+        }else pressure=j["initial_pressure_pa"].as<double>();
+        Junction x{j["name"].as<std::string>(),{},pressure};
         for(const auto& p:j["ports"])x.ports.push_back({p["model"].as<std::size_t>(),p["port"].as<std::size_t>()});
         junctions.push_back(std::move(x));
     }
@@ -61,6 +81,7 @@ int main(int argc,char** argv)try{
         std::vector<double> v;
         for(std::size_t i=0;i<ds.size();++i){
             if(auto* z=dynamic_cast<const Cardio0DAdapter*>(&c.model(i)))v.push_back(z->storage_change_m3());
+            else if(auto* storage=dynamic_cast<const PressureStorage*>(&c.model(i)))v.push_back(storage->storage_change_m3());
             else v.push_back(dynamic_cast<const Cardio1DAdapter&>(c.model(i)).network().volume());
         }return v;
     };
@@ -76,6 +97,10 @@ int main(int argc,char** argv)try{
                     lumped<<c.time_s()<<','<<i<<','<<cfg.nodes[k].name<<",volume_m3,"<<st.v.at(k)*m3_per_ml<<'\n';
                 }
                 for(std::size_t k=0;k<cfg.branches.size();++k)lumped<<c.time_s()<<','<<i<<','<<cfg.branches[k].name<<",flow_m3_s,"<<st.q.at(k)*m3_per_ml<<'\n';
+            }else if(auto* storage=dynamic_cast<const PressureStorage*>(&c.model(i))){
+                const auto name=ds[i]["config"]["name"].as<std::string>();
+                lumped<<c.time_s()<<','<<i<<','<<name<<",pressure_pa,"<<storage->pressure_pa()<<'\n';
+                lumped<<c.time_s()<<','<<i<<','<<name<<",volume_m3,"<<storage->volume_m3()<<'\n';
             }else{
                 const auto& net=dynamic_cast<const Cardio1DAdapter&>(c.model(i)).network();
                 for(const auto& v:net.committedFields())for(std::size_t k=0;k<v.area.size();++k){
