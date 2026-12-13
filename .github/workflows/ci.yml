@@ -88,5 +88,15 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y libpetsc-real-dev pkg-config libopenmpi-dev
       - run: cmake -S . -B build-petsc -DEON_COUPLING_PETSC=ON -DCMAKE_BUILD_TYPE=Release
-      - run: cmake --build build-petsc --target test_petsc --parallel 2
-      - run: ctest --test-dir build-petsc -R '^coupling_petsc$' --output-on-failure -V
+      - run: cmake --build build-petsc --target test_petsc test_distributed_reduced --parallel 2
+      - run: ctest --test-dir build-petsc -R 'coupling_petsc|coupling_distributed_reduced' --output-on-failure -V
+      - name: Audit distributed interface evidence
+        run: python3 tools/audit_distributed_reduced.py build-petsc/distributed-rank1.csv build-petsc/distributed-rank2.csv build-petsc/distributed_audit.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: distributed-interface-evidence
+          path: |
+            build-petsc/distributed-rank*.csv
+            build-petsc/distributed_audit.json
+            build-petsc/Testing/Temporary/LastTest.log
