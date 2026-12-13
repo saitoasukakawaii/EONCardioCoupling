@@ -28,3 +28,5 @@ failure. The native qualification launches four ranks with separate 0D,
 runs on the FSI team with the same mesh partition. Independent audit
 checks all junction pressures and six signed volumes across four windows.
 CI pending.
+
+The linear absolute tolerance is 1% of the physical absolute flow tolerance times the accepted candidate interval, guarding cancellation near equilibrium while preserving the independent nonlinear conservation test.

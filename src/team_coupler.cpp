@@ -249,7 +249,8 @@ struct TeamCoupler::Impl {
                     lin::DomainBlock b;
                     b.volume=e.v;b.C.assign(m,Vector{});b.D=J;
                     opts.jacobi=true;opts.relative_tol=o.linear_relative_tol;
-                    opts.absolute_tol_m3=0.;opts.restart=o.restart;opts.max_iterations=o.max_linear_iterations;
+                    opts.absolute_tol_m3=.01*h*o.abs_flow_tol;opts.restart=o.restart;
+                    if(!std::isfinite(opts.absolute_tol_m3))throw TrialFailure("Nonfinite team absolute tolerance");opts.max_iterations=o.max_linear_iterations;
                     for(std::size_t k=0;k<m;++k)for(std::size_t l=0;l<m;++l)
                         if(map[k]==map[l])opts.diagonal_contributions.push_back({map[k],J[k][l]});
                     actions.push_back(lin::make_dense_actions(std::move(b)));maps.push_back(map);
