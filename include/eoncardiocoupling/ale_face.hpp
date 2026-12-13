@@ -69,4 +69,46 @@ inline FaceExchange be_face_exchange(const Triangle& old_x,const Triangle& new_x
     for(double x:{spatial,mesh,relative,swept,volume})if(!std::isfinite(x))throw std::invalid_argument("Nonfinite ALE exchange");
     return {a1.area,spatial,mesh,relative,volume,swept};
 }
+// Direction of endpoint BE exchange and exact straight-trajectory swept
+// diagnostic. The old and new interior points select orientation only;
+// their directional motion contributes no derivative on a fixed branch.
+struct FaceExchangeDirection {
+    double area_m2,spatial_outward_m3_s,mesh_outward_m3_s,relative_outward_m3_s;
+    double be_outward_volume_m3,swept_mesh_volume_m3;
+};
+inline FaceExchangeDirection be_face_exchange_direction(
+    const Triangle& old_x,const Triangle& new_x,const Point& old_inside,const Point& new_inside,
+    const Triangle& fluid_velocity,double dt,const Triangle& d_old,const Triangle& d_new,
+    const Triangle& d_velocity,double d_dt=0.){
+    const auto primal=be_face_exchange(old_x,new_x,old_inside,new_inside,fluid_velocity,dt);
+    if(!std::isfinite(d_dt))throw std::invalid_argument("Nonfinite ALE interval direction");
+    Triangle mid{},d_mid{},grid{},d_grid{};Point inside{};
+    for(int c=0;c<3;++c){
+        inside[c]=.5*old_inside[c]+.5*new_inside[c];
+        for(int i=0;i<3;++i){
+            mid[i][c]=.5*old_x[i][c]+.5*new_x[i][c];
+            d_mid[i][c]=.5*d_old[i][c]+.5*d_new[i][c];
+            grid[i][c]=(new_x[i][c]-old_x[i][c])/dt;
+            d_grid[i][c]=(d_new[i][c]-d_old[i][c]-grid[i][c]*d_dt)/dt;
+        }
+    }
+    const auto a0=outward_area(old_x,old_inside),am=outward_area(mid,inside),a1=outward_area(new_x,new_inside);
+    const auto da0=outward_area_direction(old_x,old_inside,d_old),
+        dam=outward_area_direction(mid,inside,d_mid),da1=outward_area_direction(new_x,new_inside,d_new);
+    const auto u=mean(fluid_velocity),du=mean(d_velocity),w=mean(grid),dw=mean(d_grid);
+    Point av{},dav{};
+    for(int c=0;c<3;++c){
+        av[c]=(a0.vector[c]+4*am.vector[c]+a1.vector[c])/6.;
+        dav[c]=(da0[c]+4*dam[c]+da1[c])/6.;
+    }
+    const double spatial=dot(da1,u)+dot(a1.vector,du),mesh=dot(da1,w)+dot(a1.vector,dw),
+        relative=dot(da1,sub(u,w))+dot(a1.vector,sub(du,dw));
+    FaceExchangeDirection d{dot(a1.vector,da1)/a1.area,spatial,mesh,relative,
+        d_dt*primal.relative_outward_m3_s+dt*relative,
+        d_dt*dot(av,w)+dt*(dot(dav,w)+dot(av,dw))};
+    for(double v:{d.area_m2,d.spatial_outward_m3_s,d.mesh_outward_m3_s,d.relative_outward_m3_s,
+        d.be_outward_volume_m3,d.swept_mesh_volume_m3})
+        if(!std::isfinite(v))throw std::invalid_argument("Nonfinite ALE exchange direction");
+    return d;
+}
 } // namespace eon::cardio::coupling::ale
