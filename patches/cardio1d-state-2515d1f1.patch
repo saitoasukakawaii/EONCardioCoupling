@@ -1,7 +1,17 @@
 diff --git a/include/eoncardio1d/CoupledNetwork.hpp b/include/eoncardio1d/CoupledNetwork.hpp
 --- a/include/eoncardio1d/CoupledNetwork.hpp
 +++ b/include/eoncardio1d/CoupledNetwork.hpp
-@@ -43,6 +43,10 @@
+@@ -19,6 +19,9 @@
+     double outwardVolume, volumeResidual; // V_after - V_before + outwardVolume
+     std::vector<PortResult> ports;
+     std::size_t substeps=0;
++    // Opt-in candidate-only held pressure tangent. Empty on unsupported or nonsmooth branches.
++    // Port Jacobian rows are outward volumes; state matrices are [pressure column][cell].
++    Matrix outwardVolumeJacobian, areaSensitivity, flowSensitivity;
+     PortWindowExchange exchange(std::size_t k) const {
+         const auto& p=ports.at(k);
+         return {startTime,endTime,p.outwardVolume,p.meanPressure,p.outwardPressureWork};
+@@ -43,10 +46,16 @@
      bool hasTrial() const noexcept;
      // Copies physical cell fields and viscoelastic history; never exposes a trial.
      std::vector<VesselSnapshot> committedFields() const;
@@ -12,10 +22,32 @@ diff --git a/include/eoncardio1d/CoupledNetwork.hpp b/include/eoncardio1d/Couple
      StepResult trialStep(double dt, std::span<const PortCommand> commands);
      // Piecewise constant commands over an entire macro-step, with CFL subcycling.
      StepResult trialWindow(double dt, std::span<const PortCommand> commands,
+                            double cflFraction=0.8, std::size_t maxSubsteps=10000);
++    StepResult trialWindowLinearized(double dt, std::span<const PortCommand> commands,
++                           double cflFraction=0.8, std::size_t maxSubsteps=10000);
+     // Full-window mean static pressure derivatives w.r.t. outward flow.
+     // All ports must be flow-controlled. Leaves no pending trial.
+     Matrix flowResponse(double dt, const Vector& flows, const Vector& scales,
+@@ -57,7 +66,7 @@
+     void commitPrepared() noexcept;
+ private:
+     StepResult trialImpl(double dt, std::span<const PortCommand> commands,
+-                         bool subcycle, double cflFraction, std::size_t maxSubsteps);
++                         bool subcycle, double cflFraction, std::size_t maxSubsteps, bool linearize=false);
+     struct Impl;
+     std::unique_ptr<Impl> impl;
+ };
 diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
 --- a/CoupledNetwork.cpp
 +++ b/CoupledNetwork.cpp
-@@ -8,6 +8,9 @@
+@@ -1,5 +1,6 @@
+ #include "eoncardio1d/CoupledNetwork.hpp"
+ #include "VesselPlan.h"
++#include "ArterialWindowTangent.hpp"
+ #include "eoncardio1d/JunctionAudit.hpp"
+ #include <array>
+ #include <climits>
+@@ -8,6 +9,9 @@
  #include <limits>
  #include <optional>
  #include <set>
@@ -25,7 +57,7 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
  
  namespace eon::cardio1d {
  namespace {
-@@ -123,6 +126,8 @@
+@@ -123,6 +127,8 @@
  } // namespace
  
  struct CoupledNetwork::Impl {
@@ -34,7 +66,7 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
      std::unique_ptr<VesselPlan> plan;
      std::vector<NetNode> nodes;
      std::vector<PortInfo> ports;
-@@ -148,7 +153,7 @@
+@@ -148,7 +154,7 @@
          if (!std::isfinite(dt) || dt<=0) throw std::runtime_error("invalid committed CFL limit");
          return dt;
      }
@@ -43,7 +75,7 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
  #if defined(USE_TRANSPORT) || defined(USE_ADIOS2)
          throw std::invalid_argument("transactional adapter requires transport and ADIOS2 disabled");
  #endif
-@@ -197,6 +202,69 @@
+@@ -197,6 +203,69 @@
      }
      return snapshots;
  }
@@ -113,3 +145,280 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
  void CoupledNetwork::rollback() noexcept {
      auto& i=*impl;
      if (!i.trial) return;
+@@ -220,8 +289,12 @@
+                                        double cflFraction, std::size_t maxSubsteps) {
+     return trialImpl(dt,commands,true,cflFraction,maxSubsteps);
+ }
++StepResult CoupledNetwork::trialWindowLinearized(double dt,std::span<const PortCommand> commands,
++    double cflFraction,std::size_t maxSubsteps){
++    return trialImpl(dt,commands,true,cflFraction,maxSubsteps,true);
++}
+ StepResult CoupledNetwork::trialImpl(double dt, std::span<const PortCommand> commands,
+-    bool subcycle,double cflFraction,std::size_t maxSubsteps) {
++    bool subcycle,double cflFraction,std::size_t maxSubsteps,bool linearize) {
+     rollback(); // all trials start from the same accepted state
+     auto& i=*impl;
+     const double target=time()+dt;
+@@ -246,6 +319,21 @@
+         StepResult result{time(),target,volume(),0,0,0,{}};
+         result.ports.resize(i.ports.size());
+         double limit=i.acceptedDt;
++        namespace ad=arterial_tangent;
++        bool tangent=linearize&&i.plan->view().size()==1&&i.ports.size()==2&&
++            i.ports[0].end==End::inlet&&i.ports[1].end==End::outlet&&
++            ordered[0]->control==Control::pressure&&ordered[1]->control==Control::pressure;
++#if defined(HREATS_HLL_ALGEBRA) || defined(USE_TRANSPORT)
++        tangent=false; // this shadow corresponds to the pinned strict non-transport HLL path
++#endif
++        const auto& vessel=*i.plan->view().front();
++        tangent=tangent&&!vessel.isVein()&&!vessel.visco;
++        std::array<ad::Direction,2> directions;
++        if(tangent){
++            for(auto& d:directions){d.area.resize(vessel.M);d.flow.resize(vessel.M);}
++            result.outwardVolumeJacobian.assign(2,Vector(2));
++        }
++        auto abandon=[&]{tangent=false;result.outwardVolumeJacobian.clear();};
+         while (i.trial->next.tstart<target) {
+             auto& next=i.trial->next;
+             if (result.substeps>=maxSubsteps || next.step==std::numeric_limits<std::uint64_t>::max())
+@@ -255,6 +343,16 @@
+             const double end=(!subcycle || h>=remaining)?target:next.tstart+h;
+             if (!std::isfinite(h) || h<=0 || end<=next.tstart)
+                 throw std::runtime_error("substep time failed to advance");
++            std::array<ad::Step,2> shadow;std::array<double,2> dh{};
++            if(tangent)try{
++                for(std::size_t j=0;j<2;++j){
++                    auto& d=directions[j];
++                    if(remaining==cflFraction*limit&&-d.time!=cflFraction*d.limit)throw ad::Unavailable{};
++                    dh[j]=h>=remaining?-d.time:cflFraction*d.limit;
++                    const std::array<ad::Dual,2> pressures{{{ordered[0]->value,j==0?1.:0.},{ordered[1]->value,j==1?1.:0.}}};
++                    shadow[j]=ad::advance(vessel,d,{h,dh[j]},pressures);
++                }
++            }catch(const ad::Unavailable&){abandon();}
+             next.dt=h; next.tstart=end; ++next.step;
+             auto boundaries=[&] {
+                 for (auto* v : i.plan->view()) {
+@@ -283,7 +381,26 @@
+             else i.plan->advanceOneStepSerial(h,boundaries);
+             i.plan->validateState(next);
+             limit=i.limit(); ++result.substeps;
++            if(tangent)try{
++                for(std::size_t j=0;j<2;++j){
++                    auto& d=directions[j];const auto& s=shadow[j];
++                    ad::accept(vessel,s,d);
++                    for(std::size_t k=0;k<2;++k){
++                        const auto q=result.ports[k].fluxState.outflow;
++                        if(!ad::close(q,s.out[k].v,1e-13))throw ad::Unavailable{};
++                        auto& value=result.outwardVolumeJacobian[k][j];
++                        value+=dh[j]*q+h*s.out[k].d;
++                        if(!std::isfinite(value))throw ad::Unavailable{};
++                    }
++                    d.time=h>=remaining?0.:d.time+dh[j];
++                    if(end<target)d.limit=ad::limit_direction(vessel,d,limit);
++                }
++            }catch(const ad::Unavailable&){abandon();}
+         }
++        if(tangent)for(auto& d:directions){
++            result.areaSensitivity.push_back(std::move(d.area));
++            result.flowSensitivity.push_back(std::move(d.flow));
++        }
+         for (auto& r:result.ports) {
+             result.outwardVolume+=r.outwardVolume; r.meanPressure/=dt;
+             if (!std::isfinite(r.outwardVolume) || !std::isfinite(r.meanPressure) || !std::isfinite(r.outwardPressureWork))
+diff --git a/include/ArterialWindowTangent.hpp b/include/ArterialWindowTangent.hpp
+new file mode 100644
+--- /dev/null
++++ b/include/ArterialWindowTangent.hpp
+@@ -0,0 +1,192 @@
++#pragma once
++// Opt-in shadow differentiation of the native elastic arterial FV step.
++// The authoritative primal remains VesselPlan; every shadow step is
++// checked against the actual reconstructed fields, face flux and update.
++#include "Artery.h"
++#include "limiters.h"
++#include <vector>
++#include <array>
++#include <limits>
++
++namespace eon::cardio1d::arterial_tangent {
++struct Unavailable {};
++struct Dual {
++    double v=0.,d=0.;
++    Dual()=default;
++    Dual(double value,double direction=0.):v(value),d(direction){}
++};
++inline Dual checked(Dual a){if(!std::isfinite(a.v)||!std::isfinite(a.d))throw Unavailable{};return a;}
++inline Dual operator+(Dual a,Dual b){return checked({a.v+b.v,a.d+b.d});}
++inline Dual operator-(Dual a,Dual b){return checked({a.v-b.v,a.d-b.d});}
++inline Dual operator-(Dual a){return {-a.v,-a.d};}
++inline Dual operator*(Dual a,Dual b){return checked({a.v*b.v,a.d*b.v+a.v*b.d});}
++inline Dual operator/(Dual a,Dual b){
++    if(b.v==0.)throw Unavailable{};
++    const double q=a.v/b.v;return checked({q,(a.d-q*b.d)/b.v});
++}
++inline Dual root(Dual a){
++    if(!(a.v>0.))throw Unavailable{};
++    const double r=std::sqrt(a.v);return checked({r,a.d/(2*r)});
++}
++inline Dual power(Dual a,double exponent){
++    if(!(a.v>0.))throw Unavailable{};
++    const double r=std::pow(a.v,exponent);return checked({r,exponent*r*a.d/a.v});
++}
++inline Dual minimum(Dual a,Dual b){
++    if(a.v==b.v&&a.d!=b.d)throw Unavailable{};
++    return a.v<=b.v?a:b;
++}
++inline Dual speed(const Artery& v,Dual a,double a0,double beta){
++    if(!(a.v>0.))throw Unavailable{};
++    const double c=v.getWaveSpeed(a.v,a0,beta,v.rho);
++    return checked({c,.25*c*a.d/a.v});
++}
++inline Dual phi(const Artery& v,Dual a,double a0,double beta){
++    const auto c=speed(v,a,a0,beta);
++    return checked({Artery::arterialPhi(a.v,a0,beta,v.rho),c.v*c.v*a.d});
++}
++inline Dual momentum(const Artery& v,Dual q,Dual a,int face){
++    return q*q/a+phi(v,a,v.A0Interface[face],v.betaInterface[face]);
++}
++inline Dual invariant(const Artery& v,Dual a,int face){
++    return checked({v.characteristic(a.v,face),v.characteristicDerivative(a.v,face)*a.d});
++}
++inline Dual limiter(Dual a,Dual b){
++    // Same denominator threshold and branch order as native superbee.
++    // At a nonsmooth branch use the existing FD fallback, never publish a
++    // single arbitrary directional derivative as a two-sided Jacobian.
++    if(std::abs(b.v)<1e-22){
++        if(b.d!=0.||(a.v==0.&&a.d!=0.))throw Unavailable{};
++        return Dual{superbee(a.v>0.?double(INT_MAX):-double(INT_MAX))};
++    }
++    if(std::abs(b.v)==1e-22&&b.d!=0.)throw Unavailable{};
++    const auto r=a/b;
++    if((r.v==0.||r.v==.5||r.v==1.)&&r.d!=0.)throw Unavailable{};
++    if(r.v<=0.)return 0.;
++    if(r.v<=.5)return 2.*r;
++    if(r.v<=1.)return 1.;
++    return minimum(minimum(r,Dual{2.}),2./(1.-kappaMUSCL+(1.+kappaMUSCL)*r));
++}
++inline void reconstruct(const std::vector<Dual>& x,double dx,std::vector<Dual>& left,
++    std::vector<Dual>& right,std::vector<Dual>& slope){
++    const auto n=x.size();std::vector<Dual> d(n+1);
++    for(std::size_t i=1;i<n;++i)d[i]=x[i]-x[i-1];
++    for(std::size_t i=0;i<n;++i){
++        const auto f=limiter(d[i],d[i+1]);
++        const auto l=.5*f*((1.+kappaMUSCL)*d[i]+(1.-kappaMUSCL)*d[i+1])/dx;
++        const auto r=.5*f*((1.-kappaMUSCL)*d[i]+(1.+kappaMUSCL)*d[i+1])/dx;
++        slope[i]=.5*f*(d[i]+d[i+1])/dx;
++        left[i]=x[i]-.5*dx*l;right[i]=x[i]+.5*dx*r;
++    }
++}
++inline Dual shock_speed(Dual x,Dual y){
++    // Stable factored divided difference of the native arterial potential.
++    return (x/y)*root((2./3.)*(x+y*(y/(x+y))));
++}
++inline std::array<Dual,2> hll(const Artery& v,Dual al,Dual ql,Dual ar,Dual qr,int face){
++    const auto a0=v.A0Interface[face],b=v.betaInterface[face];
++    const auto ul=ql/al,ur=qr/ar,cl=speed(v,al,a0,b),cr=speed(v,ar,a0,b);
++    const auto ch=.5*(cr+cl)-.125*(ur-ul),x=ch*ch;
++    const double ah=Artery::arterialAreaFromSpeed(ch.v,a0,b,v.rho);
++    const auto yl=cl*cl,yr=cr*cr;
++    const bool equal=al.v==ar.v&&ql.v==qr.v;
++    auto wave=[&](Dual area,Dual c,Dual y){
++        if(ah==area.v&&!equal&&x.d!=y.d)throw Unavailable{};
++        if(ah<=area.v)return c;
++        auto result=shock_speed(x,y);
++        // Preserve the native primal wave-speed arithmetic; evaluate its
++        // mathematically equivalent, cancellation-resistant derivative.
++        const double m=std::sqrt(ah*area.v/(ah-area.v)*
++            (Artery::arterialPhi(ah,a0,b,v.rho)-Artery::arterialPhi(area.v,a0,b,v.rho)));
++        result.v=m/area.v;return checked(result);
++    };
++    const auto sl=ul-wave(al,cl,yl),sr=ur+wave(ar,cr,yr);
++    const auto fl=momentum(v,ql,al,face),fr=momentum(v,qr,ar,face);
++    if((sl.v==0.&&sl.d!=0.)||(sr.v==0.&&sr.d!=0.))throw Unavailable{};
++    if(sl.v>=0.)return {ql,fl};
++    if(sr.v<0.)return {qr,fr};
++    return {(sr*ql-sl*qr+sl*sr*(ar-al))/(sr-sl),
++            (sr*fl-sl*fr+sl*sr*(qr-ql))/(sr-sl)};
++}
++struct Direction {
++    Vector area,flow;double time=0.,limit=0.;
++};
++struct Step {
++    std::vector<Dual> area,flow,al,ar,ql,qr;
++    std::array<Dual,2> out{};
++};
++inline Step advance(const Artery& v,const Direction& d,Dual h,const std::array<Dual,2>& p){
++    const auto n=static_cast<std::size_t>(v.M);
++    Step s;for(auto* a:{&s.area,&s.flow,&s.al,&s.ar,&s.ql,&s.qr})a->resize(n);
++    std::vector<Dual> a(n),q(n),da(n),dq(n);
++    for(std::size_t i=0;i<n;++i){a[i]={v.Aold[i],d.area[i]};q[i]={v.Qold[i],d.flow[i]};}
++    reconstruct(a,v.dx,s.al,s.ar,da);reconstruct(q,v.dx,s.ql,s.qr,dq);
++    for(std::size_t i=0;i<n;++i){
++        const auto al=s.al[i],ar=s.ar[i],ql=s.ql[i],qr=s.qr[i];
++        const auto fluxq=momentum(v,qr,ar,int(i+1))-momentum(v,ql,al,int(i));
++        auto source=[&](Dual A,Dual Q,std::size_t j){
++            return v.Cf*Q/A+A/v.rho*(v.dbetadxInterface[j]-
++                (2./3.)*root(A)*v.dbetaDivideSqrtA0dxInterface[j]);
++        };
++        s.al[i]=al-.5*h/v.dx*(qr-ql);s.ar[i]=ar-.5*h/v.dx*(qr-ql);
++        s.ql[i]=ql-.5*h/v.dx*fluxq+.5*h*source(al,ql,i);
++        s.qr[i]=qr-.5*h/v.dx*fluxq+.5*h*source(ar,qr,i+1);
++        if(!(s.al[i].v>0.&&s.ar[i].v>0.))throw Unavailable{};
++    }
++    std::vector<Dual> fa(n+1),fq(n+1);
++    for(std::size_t i=1;i<n;++i){
++        const auto f=hll(v,s.ar[i-1],s.qr[i-1],s.al[i],s.ql[i],int(i));
++        fa[i]=f[0];fq[i]=f[1];
++    }
++    for(int k=0;k<2;++k){
++        const int face=k?v.M:0,cell=k?v.M-1:0;const double sign=k?1.:-1.;
++        const auto ai=k?s.ar[cell]:s.al[cell],qi=k?s.qr[cell]:s.ql[cell];
++        const double ratio=(p[k].v-v.Pext[cell]-v.Pdiastole)/v.betaInterface[face]+1.;
++        if(!(ratio>0.))throw Unavailable{};
++        const double area=std::pow(ratio,2)*v.A0Interface[face];
++        if(!(area>0.))throw Unavailable{};
++        const auto c=speed(v,Dual{area},v.A0Interface[face],v.betaInterface[face]);
++        const Dual ab{area,p[k].d*area/(v.rho*c.v*c.v)};
++        s.out[k]=ab*(sign*qi/ai+invariant(v,ai,face)-invariant(v,ab,face));
++        fa[face]=sign*s.out[k];fq[face]=momentum(v,fa[face],ab,face);
++    }
++    for(std::size_t i=0;i<n;++i){
++        const auto c=speed(v,a[i],v.A0[i],v.beta[i]),u=q[i]/a[i];
++        const auto as=a[i]-.5*h*dq[i];
++        const auto qs=q[i]+.5*h*(-(-u*u+c*c)*da[i]-2*u*dq[i]+v.Cf*u+
++            a[i]/v.rho*(v.dbetadx[i]-root(a[i])*v.dbetaDivideSqrtA0dx[i]));
++        s.area[i]=a[i]-h*(fa[i+1]-fa[i])/v.dx;
++        s.flow[i]=q[i]+h*(-(fq[i+1]-fq[i])/v.dx+v.Cf*qs/as+
++            as/v.rho*(v.dbetadx[i]-(2./3.)*root(as)*v.dbetaDivideSqrtA0dx[i]));
++    }
++    return s;
++}
++inline bool close(double x,double y,double atol){
++    return std::isfinite(x)&&std::isfinite(y)&&std::abs(x-y)<=atol+2e-8*std::max(std::abs(x),std::abs(y));
++}
++inline void accept(const Artery& v,const Step& s,Direction& d){
++    for(std::size_t i=0;i<s.area.size();++i){
++        if(!close(v.Aold[i],s.area[i].v,1e-15)||!close(v.Qold[i],s.flow[i].v,1e-13)||
++           !close(v.cellAl_hat[i],s.al[i].v,1e-15)||!close(v.cellAr_hat[i],s.ar[i].v,1e-15)||
++           !close(v.cellQl_hat[i],s.ql[i].v,1e-13)||!close(v.cellQr_hat[i],s.qr[i].v,1e-13))
++            throw Unavailable{};
++        d.area[i]=s.area[i].d;d.flow[i]=s.flow[i].d;
++    }
++}
++inline double limit_direction(const Artery& v,const Direction& d,double limit){
++    bool found=false;double slope=0.;
++    for(std::size_t i=0;i<d.area.size();++i){
++        const double u=v.Qold[i]/v.Aold[i],c=v.getWaveSpeed(v.Aold[i],v.A0[i],v.beta[i],v.rho);
++        if(std::abs(u)+c!=v.maxCharacteristicSpeed)continue;
++        const double du=(d.flow[i]-u*d.area[i])/v.Aold[i];
++        if(u==0.&&du!=0.)throw Unavailable{};
++        const double ds=(u<0.?-du:du)+.25*c*d.area[i]/v.Aold[i];
++        if(found&&ds!=slope)throw Unavailable{};
++        slope=ds;found=true;
++    }
++    if(!found)throw Unavailable{};
++    const double value=-limit*slope/v.maxCharacteristicSpeed;
++    if(!std::isfinite(value))throw Unavailable{};
++    return value;
++}
++} // namespace eon::cardio1d::arterial_tangent
