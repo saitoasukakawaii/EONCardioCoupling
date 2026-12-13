@@ -28,18 +28,20 @@ void ring(MPI_Comm comm,std::size_t n,bool concentrated,std::ostream* raw){
     MPI_Barrier(comm);const double start=MPI_Wtime();
     const auto r=solve_distributed_reduced_petsc(comm,n,a,map,opts);
     const double elapsed=MPI_Wtime()-start;double wall=0.;MPI_Allreduce(&elapsed,&wall,1,MPI_DOUBLE,MPI_MAX,comm);
-    double error=0.;
+    double error=0.;int local_bad=0,global_bad=0;
     for(std::size_t k=0;k<r.owned_pressure_pa.size();++k)
         error=std::max(error,std::abs(r.owned_pressure_pa[k]-expected(r.first_junction+k)));
     for(std::size_t k=0;k<map.size();++k){
         const double f=.1+.01*(map[k][0]%7);
         const double state=-(f+expected(map[k][0])-expected(map[k][1]))/2.;
         error=std::max(error,std::abs(r.local_state[k][0]-state));
-        require(std::abs(r.local_internal_residual[k][0])<1e-12,"distributed internal residual");
+        if(std::abs(r.local_internal_residual[k][0])>=1e-12)local_bad=1;
     }
     double worst=0.;MPI_Allreduce(&error,&worst,1,MPI_DOUBLE,MPI_MAX,comm);
     require(worst<1e-8&&r.iterations>0&&r.matvecs>0,"distributed correction mismatch");
-    require(r.local_pressure_slots<=std::min(n,end-begin+(end>begin?1:0)),"unexpected replicated port vector");
+    if(r.local_pressure_slots>std::min(n,end-begin+(end>begin?1:0)))local_bad=1;
+    MPI_Allreduce(&local_bad,&global_bad,1,MPI_INT,MPI_MAX,comm);
+    require(!global_bad,"distributed local residual or pressure-slot constraint");
     unsigned long long local=r.local_pressure_slots,max_slots=0,sum_slots=0;
     MPI_Allreduce(&local,&max_slots,1,MPI_UNSIGNED_LONG_LONG,MPI_MAX,comm);
     MPI_Allreduce(&local,&sum_slots,1,MPI_UNSIGNED_LONG_LONG,MPI_SUM,comm);
