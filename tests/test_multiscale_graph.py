@@ -34,6 +34,22 @@ class GraphTests(unittest.TestCase):
         c=compile_graph(json.loads((root/"closed_loop.eon").read_text()))
         self.assertEqual(len(c["junctions"]),4)
         self.assertEqual(sum(d["dimension"]=="1d" for d in c["domains"]),2)
+    def test_encapsulated_native_tree(self):
+        g=self.g
+        g["nodes"][2]={"id":"tree","type":"Network1D","params":{"config":{
+            "blood":{"rho":1060,"mu":.004,"sigma":.5},"solver":{"Period":.8,"Ccfl":.5},
+            "network":[{"label":"root","sn":1,"tn":2,"L":.1,"M":20,"R0":.003,"E":700000,"h0":.0003,"Pd":10000,"inlet":"external"},
+                       {"label":"distal","sn":2,"tn":3,"L":.1,"M":20,"R0":.003,"E":700000,"h0":.0003,"Pd":10000,"outletType":"external"}]
+        }}}
+        g["edges"][1]["b"]={"node":"tree","port":"n1"}
+        g["edges"][2]["a"]={"node":"tree","port":"n3"}
+        m=compile_graph(g)
+        one=[d for d in m["domains"] if d["dimension"]=="1d"]
+        self.assertEqual(len(one),1)
+        self.assertEqual(len(one[0]["config"]["network"]),2)
+        self.assertEqual(len(one[0]["ports"]),2)
+        g["nodes"][2]["params"]["config"]["network"][0]["viscoelastic"]=True
+        with self.assertRaises(ValueError):compile_graph(g)
     def test_reject(self):
         for change in (
             lambda g:g["edges"].pop(),

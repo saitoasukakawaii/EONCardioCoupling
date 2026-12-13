@@ -25,7 +25,8 @@ CATALOG = {
     "Vein1D": ("1d", ["in", "out"], {"L": .1, "M": 20, "R0": .005, "E": 70000., "h0": .0005, "Pinit": 1000.}),
 }
 def catalog():
-    return {k: {"dimension": d, "ports": p, "defaults": v} for k, (d,p,v) in CATALOG.items()}
+    return {**{k: {"dimension": d, "ports": p, "defaults": v} for k, (d,p,v) in CATALOG.items()},
+            "Network1D":{"dimension":"1d","ports":[],"defaults":{},"importOnly":True}}
 
 def require(ok, msg):
     if not ok:
@@ -47,7 +48,95 @@ class Union:
         a,b = self.find(a),self.find(b)
         if a!=b: self.p[max(a,b)] = min(a,b)
 
+def expand_networks(doc):
+    """Expand an explicitly encapsulated native tree into ordinary vessel
+    modules before domain partition. No unsupported native field is dropped."""
+    if not isinstance(doc,dict) or not isinstance(doc.get("nodes"),list):
+        return doc
+    if not any(isinstance(n,dict) and n.get("type")=="Network1D" for n in doc["nodes"]):
+        return doc
+    require(len(doc["nodes"])<=MAX_NODES,"too many graph nodes")
+    result={**doc,"nodes":[],"edges":[]};aliases={};internal=[]
+    settings={**{"rho":1060.,"mu":.004,"hr":75.,"cfl":.5},**doc.get("settings",{})}
+    outer_ids=set()
+    for n in doc["nodes"]:
+        require(isinstance(n,dict),"invalid network module")
+        name=n.get("id")
+        require(isinstance(name,str) and re.fullmatch("[A-Za-z][A-Za-z0-9_]{0,63}",name) and not name.startswith("EON_") and name not in outer_ids,"invalid/duplicate outer module id")
+        outer_ids.add(name)
+        if n.get("type")!="Network1D":
+            result["nodes"].append(n);continue
+        require(set(n)<= {"id","type","params","x","y"},"unknown Network1D field")
+        p=n.get("params")
+        require(isinstance(p,dict) and set(p)=={"config"} and isinstance(p["config"],dict),"Network1D requires native config")
+        c=p["config"]
+        require(set(c)<= {"project_name","blood","solver","network"},"unsupported native network configuration field")
+        blood=c.get("blood",{});solver=c.get("solver",{})
+        require(isinstance(blood,dict) and set(blood)<= {"rho","mu","sigma"} and isinstance(solver,dict) and set(solver)<= {"Period","Ccfl"},"unsupported native solver or blood field")
+        for key in ("rho","mu"):
+            require(math.isclose(number(blood.get(key,settings[key]),key,True),settings[key],rel_tol=1e-12),"imported "+key+" differs from graph settings")
+        require(number(blood.get("sigma",.5),"sigma")==.5,"import supports sigma=.5")
+        require(math.isclose(number(solver.get("Period",60/settings["hr"]),"Period",True),60/settings["hr"],rel_tol=1e-12),"imported Period differs from graph")
+        require(math.isclose(number(solver.get("Ccfl",settings["cfl"]),"Ccfl",True),settings["cfl"],rel_tol=1e-12),"imported CFL differs from graph")
+        vessels=c.get("network")
+        require(isinstance(vessels,list) and 1<=len(vessels)<=MAX_NODES,"invalid imported vessel list")
+        endpoints={};labels=set();native=[]
+        for v in vessels:
+            require(isinstance(v,dict),"invalid native vessel")
+            label=v.get("label")
+            require(isinstance(label,str) and re.fullmatch("[A-Za-z][A-Za-z0-9_]{0,63}",label) and label not in labels,"invalid/duplicate native label")
+            labels.add(label);ident=name+"__"+label
+            require(len(ident)<=64,"expanded vessel ID too long")
+            sn,tn=v.get("sn"),v.get("tn")
+            require(type(sn) is int and type(tn) is int and 1<=sn<=2*len(vessels) and 1<=tn<=2*len(vessels) and sn!=tn,"invalid native node IDs")
+            if v.get("vesselType")=="vein":
+                kind="Vein1D";require(v.get("Pd",0)==0,"vein Pd must be zero")
+            elif "Rp" in v or "Rd" in v:
+                kind="TaperedVessel1D";require(v.get("wellBalancedArtery") is True,"imported taper requires explicit balanced reconstruction")
+            else:
+                kind="Vessel1D";require(not v.get("wellBalancedArtery",False),"unsupported reconstruction setting")
+            defaults=CATALOG[kind][2]
+            metadata={"label","sn","tn","inlet","outletType"}
+            if kind=="Vein1D":metadata.update(("vesselType","Pd"))
+            elif kind=="TaperedVessel1D":metadata.add("wellBalancedArtery")
+            require(set(v)<=set(defaults)|metadata,"unsupported native field for "+label)
+            require(set(defaults)<=set(v),"missing explicit native vessel parameter for "+label)
+            params={k:v[k] for k in defaults}
+            result["nodes"].append({"id":ident,"type":kind,"params":params})
+            native.append((v,sn,tn,ident))
+            for j,port in ((sn,"in"),(tn,"out")):endpoints.setdefault(j,[]).append((ident,port))
+        require(set(endpoints)==set(range(1,max(endpoints)+1)),"native node IDs must be contiguous")
+        terminal_ids=set()
+        for j,ps in sorted(endpoints.items()):
+            ins=sum(p=="in" for _,p in ps);outs=len(ps)-ins
+            if len(ps)==1:
+                terminal_ids.add(j);aliases[name,"n"+str(j)]=ps[0]
+            else:
+                require((outs==1 and 1<=ins<=3) or (outs==2 and ins==1),"unsupported native branch topology")
+                for other in ps[1:]:
+                    internal.append({"a":{"node":ps[0][0],"port":ps[0][1]},"b":{"node":other[0],"port":other[1]}})
+        require(terminal_ids,"imported tree has no external ports")
+        for v,sn,tn,ident in native:
+            for key,j in (("inlet",sn),("outletType",tn)):
+                if j in terminal_ids:require(v.get(key)=="external","native terminal must be explicitly external")
+                else:require(key not in v,"unexpected native internal boundary")
+    require(len(result["nodes"])<=MAX_NODES,"expanded network exceeds module budget")
+    require(isinstance(doc.get("edges"),list),"invalid graph edges")
+    for e in doc["edges"]:
+        require(isinstance(e,dict) and set(e)=={"a","b"},"invalid edge")
+        new={}
+        for key in ("a","b"):
+            x=e[key];require(isinstance(x,dict) and set(x)=={"node","port"},"invalid edge endpoint")
+            node,port=x["node"],x["port"]
+            require(isinstance(node,str) and isinstance(port,str) and node in outer_ids,"unknown outer endpoint")
+            mapped=aliases.get((node,port),(node,port))
+            new[key]={"node":mapped[0],"port":mapped[1]}
+        result["edges"].append(new)
+    result["edges"]+=internal
+    return result
+
 def compile_graph(doc):
+    doc=expand_networks(doc)
     require(isinstance(doc,dict) and doc.get("version")==2 and type(doc.get("version")) is int, "expected .eon version 2")
     require(set(doc)<= {"version","nodes","edges","settings"}, "unknown graph field")
     nodes, edges, settings = doc.get("nodes"),doc.get("edges"),doc.get("settings",{})

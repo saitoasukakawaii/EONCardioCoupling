@@ -46,7 +46,9 @@ int main(int argc,char** argv)try{
         junctions.push_back(std::move(x));
     }
     Coupler c(std::move(models),junctions);
-    fs::path out(argv[2]);fs::create_directories(out);
+    fs::path out(argv[2]);
+    check(!fs::exists(out)||fs::is_empty(out),"output directory must be new or empty");
+    fs::create_directories(out);
     std::ofstream interfaces(out/"interfaces.csv"), fields(out/"fields.csv"), lumped(out/"lumped.csv"), ledger(out/"ledger.csv"), exchanges(out/"exchanges.csv");
     check(interfaces&&fields&&lumped&&ledger&&exchanges,"cannot open output");
     for(auto* f:{&interfaces,&fields,&lumped,&ledger,&exchanges})*f<<std::setprecision(17);
