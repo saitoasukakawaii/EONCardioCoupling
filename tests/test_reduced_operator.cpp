@@ -1,4 +1,4 @@
-#include <eoncardiocoupling/reduced_operator.hpp>
+#include <eoncardiocoupling/reduced_petsc.hpp>
 #include <iostream>
 using namespace eon::cardio::coupling;
 using namespace eon::cardio::coupling::linearization;
@@ -24,6 +24,8 @@ int main()try{
     std::vector<DomainActions> actions;
     for(const auto& block:blocks)actions.push_back(make_dense_actions(block));
     ReducedOperator op(actions,map,2);
+    // In a non-PETSc build the public API exists and fails closed.
+    if(!reduced_petsc_available())reject<std::invalid_argument>([&]{solve_reduced_petsc(op);});
     // Explicit condensation is the previously qualified independent path.
     Matrix J(2,Vector(2));Vector rhs(2);
     for(std::size_t k=0;k<blocks.size();++k){
