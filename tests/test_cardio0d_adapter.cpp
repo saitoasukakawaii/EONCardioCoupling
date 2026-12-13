@@ -1,4 +1,5 @@
 #include <eoncardiocoupling/cardio0d_adapter.hpp>
+#include "fsi_0d_fixture.hpp"
 #include <eoncardiocoupling/reference_models.hpp>
 #include <cmath>
 #include <iostream>
@@ -35,6 +36,8 @@ void indexed_substep_regression(){
 }
 int main(){try{
     indexed_substep_regression();
+    fsi_fixture::verify_pressure_perturbations();
+    std::cout<<"FSI synthetic 0D pressure perturbation analytic test passed\n";
     for(bool rk4:{false,true}){
         Config cfg;cfg.rk4=rk4;
         Node port;port.name="port";port.activation=Activation::pressure;port.pext=80;

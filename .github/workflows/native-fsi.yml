@@ -10,6 +10,7 @@ on:
       - 'src/eonsim_fsi_adapter.cpp'
       - 'include/eoncardiocoupling/eonsim_fsi_adapter.hpp'
       - 'tests/test_eonsim_fsi_adapter.cpp'
+      - 'tests/fsi_0d_fixture.hpp'
       - 'tests/test_fsi_face_pressures.cpp'
       - 'tests/test_eonsim_fsi_multiport.cpp'
       - 'tools/generate_fsi_multiport.py'
@@ -73,7 +74,7 @@ jobs:
             -DEONSIM_VERIFY_LOCKED_RUNTIME=ON -DEONSIM_BLAS_LAPACK_PROVIDER=OPENBLAS \
             -DEONSIM_ENABLE_OPENMP=OFF -DEONSIM_ENABLE_ELEMENT_SIMD=OFF
           cmake --build build-fsi --target test_eonsim_fsi_adapter test_fsi_face_pressures test_eonsim_fsi_multiport --parallel 2
-          ctest --test-dir build-fsi -R '^coupling_fsi_face_pressures
+          ctest --test-dir build-fsi -R '^coupling_fsi_face_pressures$' --output-on-failure
           ldd build-fsi/test_eonsim_fsi_adapter | tee build-fsi/runtime-linkage.txt
           python3 upstream-eonsim/cases/fsi/generate_domains.py --output build-fsi/case
           mpiexec -n 1 build-fsi/test_eonsim_fsi_adapter build-fsi/case/case.yaml build-fsi/rank1
@@ -91,21 +92,6 @@ jobs:
             build-fsi/rank*/exchange.csv
             build-fsi/multi*/multiport.csv
             build-fsi/Testing/Temporary/LastTest.log
-            build-fsi/CMakeCache.txt
-            build-fsi/runtime-linkage.txt
-          if-no-files-found: warn
- --output-on-failure
-          ldd build-fsi/test_eonsim_fsi_adapter | tee build-fsi/runtime-linkage.txt
-          python3 upstream-eonsim/cases/fsi/generate_domains.py --output build-fsi/case
-          mpiexec -n 1 build-fsi/test_eonsim_fsi_adapter build-fsi/case/case.yaml build-fsi/rank1
-          mpiexec -n 2 build-fsi/test_eonsim_fsi_adapter build-fsi/case/case.yaml build-fsi/rank2
-          python3 tools/verify_eonsim_fsi.py build-fsi/rank1/exchange.csv build-fsi/rank2/exchange.csv
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: native-fsi-evidence
-          path: |
-            build-fsi/rank*/exchange.csv
             build-fsi/CMakeCache.txt
             build-fsi/runtime-linkage.txt
           if-no-files-found: warn
