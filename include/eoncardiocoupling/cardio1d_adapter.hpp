@@ -8,6 +8,19 @@ namespace eon::cardio::coupling {
 // The native port ordering is exposed unchanged; only signs are converted.
 // Held static pressure or midpoint-sampled subwindow ramp. No claim of
 // high-order temporal convergence or unsupported viscoelastic traction.
+// A finite-difference qualification receipt, not an analytic Jacobian.
+struct Cardio1DWindowSensitivity {
+    struct Column {
+        Vector inward_volume, pressure_work;
+        std::vector<eon::cardio1d::VesselSnapshot> fields;
+        double inventory=0.;
+        // Largest observed discrepancy between h_p and h_p/2 differences.
+        double exchange_difference=0., inventory_difference=0.;
+        double area_difference=0., flow_difference=0., previous_area_difference=0., work_difference=0.;
+    };
+    std::vector<Column> columns;
+    std::size_t primal_substeps=0;
+};
 class Cardio1DAdapter final : public Model {
 public:
     explicit Cardio1DAdapter(std::unique_ptr<eon::cardio1d::CoupledNetwork>,
@@ -20,6 +33,13 @@ public:
     // subwindow). Multiple substeps require full history differentiation;
     // this receipt is empty in that case and the coupler uses FD.
     Matrix trial_volume_jacobian() const override {return trial_jacobian_;}
+    // Independent centered full-window replay at two perturbation sizes.
+    // Starts every evaluation from the same accepted network, including
+    // viscoelastic history; does not populate the production trial Jacobian.
+    // Rejects changes in accepted substep count (not a limiter smoothness proof).
+    Cardio1DWindowSensitivity window_sensitivity_reference(double t,double h,
+        const PressureWaveform&,const Vector& pressure_steps_pa) const;
+    std::size_t last_native_substeps() const noexcept {return last_substeps_;}
     std::string checkpoint() const override;
     void restore_checkpoint(const std::string&) override;
     void validate_checkpoint_time(double t) const override;
@@ -30,5 +50,6 @@ private:
     double cfl_; std::size_t max_substeps_;
     Vector last_work_;
     Matrix trial_jacobian_;
+    std::size_t last_substeps_=0;
 };
 }

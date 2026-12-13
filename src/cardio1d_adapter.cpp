@@ -38,7 +38,7 @@ void Cardio1DAdapter::restore_checkpoint(const std::string& data) {
     in>>std::ws;if(!in.eof())throw std::invalid_argument("Trailing adapter checkpoint data");
     auto next=net_->cloneCommitted();next->restoreCommitted(payload);
     if((next->time()==0&&n!=0)||(next->time()>0&&n!=port_count()))throw std::invalid_argument("Checkpoint port history mismatch");
-    net_.swap(next);last_work_.swap(work);trial_jacobian_.clear();
+    net_.swap(next);last_work_.swap(work);trial_jacobian_.clear();last_substeps_=0;
 }
 void Cardio1DAdapter::validate_checkpoint_time(double t) const {
     if(net_->time()!=t)throw std::invalid_argument("1D checkpoint clock differs from coupling clock");
@@ -56,7 +56,7 @@ Vector Cardio1DAdapter::advance_waveform(double t,double h,const PressureWavefor
     // collapsing a flat ramp to held would change the derivative/schedule
     // discontinuously under an arbitrarily small endpoint perturbation.
     auto candidate=std::make_unique<Cardio1DAdapter>(net_->cloneCommitted(),cfl_,max_substeps_);
-    Vector volume(port_count()),work(port_count());Matrix tangent;
+    Vector volume(port_count()),work(port_count());Matrix tangent;std::size_t native_steps=0;
     for(std::size_t k=0;candidate->network().time()<end;++k){
         if(k>=max_substeps_)throw TrialFailure("1D waveform subwindow limit");
         const double start=candidate->network().time(),limit=.9*cfl_*candidate->network().maxDt();
@@ -67,6 +67,8 @@ Vector Cardio1DAdapter::advance_waveform(double t,double h,const PressureWavefor
         Vector p(port_count());
         for(std::size_t j=0;j<p.size();++j)p[j]=std::lerp(w.start_pa[j],w.end_pa[j],a);
         auto v=candidate->advance(start,dt,p);
+        if(candidate->last_substeps_>max_substeps_-native_steps)throw TrialFailure("1D total waveform native substep limit");
+        native_steps+=candidate->last_substeps_;
         if(k==0&&target==end){
             tangent=candidate->trial_volume_jacobian();
             for(auto& row:tangent)for(double& x:row)x*=a;
@@ -77,7 +79,7 @@ Vector Cardio1DAdapter::advance_waveform(double t,double h,const PressureWavefor
         }
         if(candidate->network().time()!=target)throw TrialFailure("1D waveform clock mismatch");
     }
-    net_.swap(candidate->net_);last_work_.swap(work);trial_jacobian_.swap(tangent);return volume;
+    net_.swap(candidate->net_);last_work_.swap(work);trial_jacobian_.swap(tangent);last_substeps_=native_steps;return volume;
 }
 Vector Cardio1DAdapter::advance(double t,double h,const Vector& p) {
     if(!std::isfinite(t)||t!=net_->time()||!std::isfinite(h)||h<=0||!std::isfinite(t+h)||t+h<=t||p.size()!=port_count())
@@ -123,9 +125,88 @@ Vector Cardio1DAdapter::advance(double t,double h,const Vector& p) {
                 tangent[j][j]=value;
             }
         }
-        net_->commit();last_work_.swap(work);trial_jacobian_.swap(tangent);return v;
+        net_->commit();last_work_.swap(work);trial_jacobian_.swap(tangent);last_substeps_=r.substeps;return v;
     } catch(const TrialFailure&) {net_->rollback();throw;}
       catch(const std::runtime_error& e) {net_->rollback();throw TrialFailure(std::string("1D integration failed: ")+e.what());}
       catch(...) {net_->rollback();throw;}
+}
+Cardio1DWindowSensitivity Cardio1DAdapter::window_sensitivity_reference(double t,double h,
+    const PressureWaveform& w,const Vector& steps)const{
+    if(steps.size()!=port_count()||w.start_pa.size()!=port_count()||w.end_pa.size()!=port_count())
+        throw std::invalid_argument("1D reference pressure shape");
+    for(double d:steps)if(!std::isfinite(d)||!(d>0.))
+        throw std::invalid_argument("Invalid 1D reference pressure step");
+    struct Sample {
+        Vector v,work;
+        std::vector<eon::cardio1d::VesselSnapshot> fields;
+        double inventory;
+        std::size_t count;
+    };
+    auto evaluate=[&](const PressureWaveform& command){
+        auto copy=clone();auto& a=dynamic_cast<Cardio1DAdapter&>(*copy);
+        auto v=a.advance_waveform(t,h,command);
+        return Sample{std::move(v),a.last_work_,a.network().committedFields(),a.network().volume(),a.last_substeps_};
+    };
+    const auto primal=evaluate(w);
+    Cardio1DWindowSensitivity out;out.primal_substeps=primal.count;
+    using Column=Cardio1DWindowSensitivity::Column;
+    auto difference=[](const Vector& lo,const Vector& hi,double span){
+        if(lo.size()!=hi.size())throw std::logic_error("1D field sensitivity shape changed");
+        Vector result(lo.size());
+        for(std::size_t i=0;i<result.size();++i){
+            result[i]=(hi[i]-lo[i])/span;
+            if(!std::isfinite(result[i]))throw TrialFailure("Nonfinite 1D reference derivative");
+        }
+        return result;
+    };
+    auto derivative=[&](std::size_t j,double d){
+        auto lo=w,hi=w;
+        lo.end_pa[j]-=d;hi.end_pa[j]+=d;
+        if(w.kind==Waveform::held){lo.start_pa=lo.end_pa;hi.start_pa=hi.end_pa;}
+        const double span=hi.end_pa[j]-lo.end_pa[j];
+        if(!std::isfinite(span)||!(lo.end_pa[j]<w.end_pa[j]&&hi.end_pa[j]>w.end_pa[j]))
+            throw std::invalid_argument("Unrepresentable 1D reference pressure perturbation");
+        const auto a=evaluate(lo),b=evaluate(hi);
+        if(a.count!=primal.count||b.count!=primal.count)
+            throw TrialFailure("1D reference perturbation changes native substep count");
+        if(a.fields.size()!=b.fields.size()||a.fields.size()!=primal.fields.size())
+            throw std::logic_error("1D reference vessel topology changed");
+        Column c;c.inward_volume=difference(a.v,b.v,span);c.pressure_work=difference(a.work,b.work,span);
+        c.inventory=(b.inventory-a.inventory)/span;
+        if(!std::isfinite(c.inventory))throw TrialFailure("Nonfinite inventory derivative");
+        for(std::size_t i=0;i<a.fields.size();++i){
+            const auto& x=a.fields[i];const auto& y=b.fields[i];
+            if(x.label!=y.label||x.label!=primal.fields[i].label)
+                throw std::logic_error("1D reference vessel order changed");
+            c.fields.push_back({x.label,difference(x.area,y.area,span),
+                difference(x.flow,y.flow,span),difference(x.previousArea,y.previousArea,span)});
+        }
+        return c;
+    };
+    auto discrepancy=[](const Vector& a,const Vector& b){
+        if(a.size()!=b.size())throw std::logic_error("1D reference resolution shape changed");
+        double max=0.;
+        for(std::size_t i=0;i<a.size();++i){
+            const double e=std::abs(a[i]-b[i]);
+            if(!std::isfinite(e))throw TrialFailure("Nonfinite 1D reference discrepancy");
+            max=std::max(max,e);
+        }
+        return max;
+    };
+    for(std::size_t j=0;j<steps.size();++j){
+        const auto coarse=derivative(j,steps[j]);auto fine=derivative(j,.5*steps[j]);
+        fine.exchange_difference=discrepancy(coarse.inward_volume,fine.inward_volume);
+        fine.work_difference=discrepancy(coarse.pressure_work,fine.pressure_work);
+        fine.inventory_difference=std::abs(coarse.inventory-fine.inventory);
+        if(!std::isfinite(fine.inventory_difference))throw TrialFailure("Nonfinite inventory discrepancy");
+        for(std::size_t i=0;i<fine.fields.size();++i){
+            fine.area_difference=std::max(fine.area_difference,discrepancy(coarse.fields[i].area,fine.fields[i].area));
+            fine.flow_difference=std::max(fine.flow_difference,discrepancy(coarse.fields[i].flow,fine.fields[i].flow));
+            fine.previous_area_difference=std::max(fine.previous_area_difference,
+                discrepancy(coarse.fields[i].previousArea,fine.fields[i].previousArea));
+        }
+        out.columns.push_back(std::move(fine));
+    }
+    return out;
 }
 }

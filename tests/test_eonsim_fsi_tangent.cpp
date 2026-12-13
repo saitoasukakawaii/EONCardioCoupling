@@ -87,11 +87,11 @@ int main(int argc,char** argv){
             require(std::abs(e.pressure_pa[i]-f.pressure_pa[i])<1e-6,"exact/FD outer pressure parity");
             require(std::abs(e.inward_volume_m3[0][i]-f.inward_volume_m3[0][i])<1e-11,"exact/FD outer volume parity");
         }
-        auto incompatible=exact_cfg;incompatible.fsi.external_normal_axes={{1,0}};
+        auto incompatible=exact_cfg;incompatible.time_integration.scheme=eonsim::TimeScheme::bdf2;
         bool refused=false;
         try{EonSimFsiAdapter unsupported(comm,mesh,incompatible,std::vector<int>{1,7},root/"wrong");}
         catch(const std::invalid_argument&){refused=true;}
-        require(refused,"moving-face exact tangent must fail closed");
+        require(refused,"BDF2 exact tangent must fail closed");
         if(rank==0){
             out.close();require(bool(out),"exact tangent evidence write");
             std::cout<<std::setprecision(17)<<"native FSI exact port tangent ranks="<<size

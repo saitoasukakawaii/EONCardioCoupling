@@ -18,6 +18,18 @@ int main()try{
     near(b.spatial_outward_m3_s,-.25,1e-14,"moving material flux");
     near(b.mesh_outward_m3_s,-.25,1e-14,"normal grid flux");near(b.relative_outward_m3_s,0,0,"co-moving zero transport");
     near(b.swept_mesh_volume_m3,-.125,1e-14,"signed swept volume");near(b.outward_pressure_work_j(2,.5),-.25,1e-14,"material work not relative work");
+    const Triangle direction{{{.1,.2,-.3},{-.4,.6,.5},{.2,-.7,.1}}};
+    const Point inside{0.,0.,1.};
+    auto ap=expanded,am=expanded;
+    constexpr double eps=1e-5;
+    for(int i=0;i<3;++i)for(int j=0;j<3;++j){ap[i][j]+=eps*direction[i][j];am[i][j]-=eps*direction[i][j];}
+    const auto derivative=outward_area_direction(expanded,inside,direction);
+    const auto plus=outward_area(ap,inside),minus=outward_area(am,inside);
+    for(int j=0;j<3;++j)near(derivative[j],(plus.vector[j]-minus.vector[j])/(2*eps),1e-10,"area geometric directional derivative");
+    auto flipped=expanded,flipped_direction=direction;
+    std::swap(flipped[0],flipped[1]);std::swap(flipped_direction[0],flipped_direction[1]);
+    const auto reversed_derivative=outward_area_direction(flipped,inside,flipped_direction);
+    for(int j=0;j<3;++j)near(derivative[j],reversed_derivative[j],1e-14,"area derivative orientation invariance");
     const Tet x{{{0,0,0},{1,0,0},{0,1,0},{0,0,1}}},y{{{.1,-.2,.3},{1.6,.1,.2},{.2,1.3,.4},{.3,-.1,1.4}}};
     double swept=0;
     for(int opposite=0;opposite<4;++opposite){Triangle f0{},f1{},v{};int k=0;

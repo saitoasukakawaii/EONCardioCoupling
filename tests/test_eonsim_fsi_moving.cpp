@@ -64,6 +64,36 @@ int main(int argc,char** argv){
         const auto result=eonsim::solve_fsi(comm,*mesh,direct);
         const auto raw=observations(*mesh,result,comm);
         auto flux=adapter.advance(0.,h,pressure);
+        auto exact_cfg=cfg;exact_cfg.fsi.external_exact_port_tangent=true;
+        EonSimFsiAdapter exact(comm,mesh,exact_cfg,std::vector<int>{1,2},root/"trials");
+        EonSimFsiAdapter reference(comm,mesh,cfg,std::vector<int>{1,2},root/"trials");
+        std::ofstream tangent;
+        if(rank==0){tangent.open(root/"moving_tangent.csv");tangent<<std::setprecision(17)
+            <<"step,row,col,analytic_m3_pa,fd_m3_pa,linear_relative_residual\n";}
+        double t=0.;
+        for(int step=0;step<2;++step){
+            const double dt=step==0?h:.003;
+            auto trial=exact.clone();const auto v=trial->advance(t,dt,pressure);
+            const auto J=trial->trial_volume_jacobian();
+            require(J.size()==2&&J[0].size()==2&&J[1].size()==2,"moving exact derivative shape");
+            const auto& native=dynamic_cast<const EonSimFsiAdapter&>(*trial);
+            for(std::size_t j=0;j<2;++j){
+                auto lo=pressure,hi=pressure;constexpr double d=1e-3;
+                lo[j]-=d;hi[j]+=d;
+                auto a=reference.clone(),b=reference.clone();
+                const auto x=a->advance(t,dt,lo),y=b->advance(t,dt,hi);
+                for(std::size_t i=0;i<2;++i){
+                    const auto fd=(y[i]-x[i])/(2*d);
+                    require(std::isfinite(J[i][j])&&std::abs(J[i][j]-fd)<=1e-10+2e-4*std::abs(fd),
+                        "moving exact derivative differs from FD");
+                    if(rank==0)tangent<<step+1<<','<<i<<','<<j<<','<<J[i][j]<<','<<fd<<','
+                        <<native.trial_tangent_residual()<<'\n';
+                }
+            }
+            require(reference.advance(t,dt,pressure)==v,"moving tangent changed primal");
+            exact.restore_checkpoint(trial->checkpoint());t+=dt;
+        }
+        if(rank==0){tangent.close();require(bool(tangent),"moving tangent evidence write");}
         require(result.external_exchanges.size()==2&&adapter.exchanges().size()==2,"moving port receipt shape");
         double max_area_change=0.;
         std::ofstream out;
