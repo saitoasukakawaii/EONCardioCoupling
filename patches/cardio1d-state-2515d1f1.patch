@@ -1,17 +1,18 @@
 diff --git a/include/eoncardio1d/CoupledNetwork.hpp b/include/eoncardio1d/CoupledNetwork.hpp
 --- a/include/eoncardio1d/CoupledNetwork.hpp
 +++ b/include/eoncardio1d/CoupledNetwork.hpp
-@@ -19,6 +19,9 @@
+@@ -19,6 +19,10 @@
      double outwardVolume, volumeResidual; // V_after - V_before + outwardVolume
      std::vector<PortResult> ports;
      std::size_t substeps=0;
-+    // Opt-in candidate-only held pressure tangent. Empty on unsupported or nonsmooth branches.
++    // Opt-in candidate-only pressure tangent. Empty on unsupported or nonsmooth branches.
 +    // Port Jacobian rows are outward volumes; state matrices are [pressure column][cell].
 +    Matrix outwardVolumeJacobian, areaSensitivity, flowSensitivity, previousAreaSensitivity;
++    Matrix outwardWorkJacobian;
      PortWindowExchange exchange(std::size_t k) const {
          const auto& p=ports.at(k);
          return {startTime,endTime,p.outwardVolume,p.meanPressure,p.outwardPressureWork};
-@@ -43,10 +46,16 @@
+@@ -43,10 +47,21 @@
      bool hasTrial() const noexcept;
      // Copies physical cell fields and viscoelastic history; never exposes a trial.
      std::vector<VesselSnapshot> committedFields() const;
@@ -25,15 +26,21 @@ diff --git a/include/eoncardio1d/CoupledNetwork.hpp b/include/eoncardio1d/Couple
                             double cflFraction=0.8, std::size_t maxSubsteps=10000);
 +    StepResult trialWindowLinearized(double dt, std::span<const PortCommand> commands,
 +                           double cflFraction=0.8, std::size_t maxSubsteps=10000);
++    // Same midpoint subwindow schedule as the coupling adapter (.9*cfl).
++    // startPressure is in native port order; endpoint commands may be unordered.
++    StepResult trialRampLinearized(double dt, std::span<const PortCommand> endpoint,
++                           const Vector& startPressure,double cflFraction=0.8,
++                           std::size_t maxSubsteps=10000);
      // Full-window mean static pressure derivatives w.r.t. outward flow.
      // All ports must be flow-controlled. Leaves no pending trial.
      Matrix flowResponse(double dt, const Vector& flows, const Vector& scales,
-@@ -57,7 +66,7 @@
+@@ -57,7 +72,8 @@
      void commitPrepared() noexcept;
  private:
      StepResult trialImpl(double dt, std::span<const PortCommand> commands,
 -                         bool subcycle, double cflFraction, std::size_t maxSubsteps);
-+                         bool subcycle, double cflFraction, std::size_t maxSubsteps, bool linearize=false);
++                         bool subcycle, double cflFraction, std::size_t maxSubsteps, bool linearize=false,
++                         const Vector* startPressure=nullptr);
      struct Impl;
      std::unique_ptr<Impl> impl;
  };
@@ -145,7 +152,7 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
  void CoupledNetwork::rollback() noexcept {
      auto& i=*impl;
      if (!i.trial) return;
-@@ -220,8 +289,12 @@
+@@ -220,8 +289,16 @@
                                         double cflFraction, std::size_t maxSubsteps) {
      return trialImpl(dt,commands,true,cflFraction,maxSubsteps);
  }
@@ -153,13 +160,34 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
 +    double cflFraction,std::size_t maxSubsteps){
 +    return trialImpl(dt,commands,true,cflFraction,maxSubsteps,true);
 +}
++StepResult CoupledNetwork::trialRampLinearized(double dt,std::span<const PortCommand> endpoint,
++    const Vector& startPressure,double cflFraction,std::size_t maxSubsteps){
++    return trialImpl(dt,endpoint,true,cflFraction,maxSubsteps,true,&startPressure);
++}
  StepResult CoupledNetwork::trialImpl(double dt, std::span<const PortCommand> commands,
 -    bool subcycle,double cflFraction,std::size_t maxSubsteps) {
-+    bool subcycle,double cflFraction,std::size_t maxSubsteps,bool linearize) {
++    bool subcycle,double cflFraction,std::size_t maxSubsteps,bool linearize,const Vector* startPressure) {
      rollback(); // all trials start from the same accepted state
      auto& i=*impl;
      const double target=time()+dt;
-@@ -246,6 +319,22 @@
+@@ -237,6 +314,16 @@
+             throw std::invalid_argument("unknown, duplicate or nonfinite port command");
+         ordered[pos-i.ports.begin()]=&command;
+     }
++    const bool ramp=startPressure!=nullptr;
++    if(ramp){
++        if(!subcycle||startPressure->size()!=i.ports.size())
++            throw std::invalid_argument("invalid native ramp pressure shape");
++        for(std::size_t k=0;k<ordered.size();++k)
++            if(ordered[k]->control!=Control::pressure||!std::isfinite((*startPressure)[k]))
++                throw std::invalid_argument("native ramp requires finite pressure commands");
++    }
++    const double duration=target-time();
++    const double stepFraction=ramp?.9*cflFraction:cflFraction;
+     Impl::Trial saved;
+     saved.next=i.clock;
+     saved.saved.reserve(i.plan->view().size());
+@@ -246,15 +333,62 @@
          StepResult result{time(),target,volume(),0,0,0,{}};
          result.ports.resize(i.ports.size());
          double limit=i.acceptedDt;
@@ -177,29 +205,66 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
 +            for(auto& d:directions){d.area.resize(vessel.M);d.flow.resize(vessel.M);
 +                if(vessel.visco)d.previous_area.resize(vessel.M);}
 +            result.outwardVolumeJacobian.assign(2,Vector(2));
++            result.outwardWorkJacobian.assign(2,Vector(2));
 +        }
-+        auto abandon=[&]{tangent=false;result.outwardVolumeJacobian.clear();};
++        auto abandon=[&]{tangent=false;result.outwardVolumeJacobian.clear();result.outwardWorkJacobian.clear();};
          while (i.trial->next.tstart<target) {
              auto& next=i.trial->next;
              if (result.substeps>=maxSubsteps || next.step==std::numeric_limits<std::uint64_t>::max())
-@@ -255,6 +344,16 @@
-             const double end=(!subcycle || h>=remaining)?target:next.tstart+h;
-             if (!std::isfinite(h) || h<=0 || end<=next.tstart)
+                 throw std::runtime_error("substep limit reached");
+             const double remaining=target-next.tstart;
+-            const double h=subcycle?std::min(remaining,cflFraction*limit):dt;
+-            const double end=(!subcycle || h>=remaining)?target:next.tstart+h;
+-            if (!std::isfinite(h) || h<=0 || end<=next.tstart)
++            const double proposed=subcycle?std::min(remaining,stepFraction*limit):dt;
++            const bool finalStep=!subcycle||proposed>=remaining;
++            const double end=finalStep?target:next.tstart+proposed;
++            // Match the adapter's actual representable subwindow duration.
++            const double h=ramp?end-next.tstart:proposed;
++            if (!std::isfinite(h) || h<=0 || end<=next.tstart || end>target ||
++                (ramp&&h>cflFraction*limit))
                  throw std::runtime_error("substep time failed to advance");
++            const double alpha=ramp?((next.tstart-result.startTime)+.5*h)/duration:1.;
++            std::vector<PortCommand> stage;
++            stage.reserve(ordered.size());
++            for(std::size_t k=0;k<ordered.size();++k){
++                auto c=*ordered[k];
++                if(ramp)c.value=std::lerp((*startPressure)[k],c.value,alpha);
++                if(!std::isfinite(c.value))throw std::runtime_error("nonfinite ramp pressure");
++                stage.push_back(c);
++            }
 +            std::array<ad::Step,2> shadow;std::array<double,2> dh{};
++            std::array<std::array<ad::Dual,2>,2> pressureDirections{};
 +            if(tangent)try{
 +                for(std::size_t j=0;j<2;++j){
 +                    auto& d=directions[j];
-+                    if(remaining==cflFraction*limit&&-d.time!=cflFraction*d.limit)throw ad::Unavailable{};
-+                    dh[j]=h>=remaining?-d.time:cflFraction*d.limit;
-+                    const std::array<ad::Dual,2> pressures{{{ordered[0]->value,j==0?1.:0.},{ordered[1]->value,j==1?1.:0.}}};
++                    if(remaining==stepFraction*limit&&-d.time!=stepFraction*d.limit)throw ad::Unavailable{};
++                    dh[j]=finalStep?-d.time:stepFraction*d.limit;
++                    const double da=ramp?(d.time+.5*dh[j])/duration:0.;
++                    auto& pressures=pressureDirections[j];
++                    for(std::size_t k=0;k<2;++k){
++                        const double dp=(k==j?alpha:0.)+
++                            (ramp?da*(ordered[k]->value-(*startPressure)[k]):0.);
++                        pressures[k]=ad::checked({stage[k].value,dp});
++                    }
 +                    shadow[j]=ad::advance(vessel,d,{h,dh[j]},pressures);
 +                }
 +            }catch(const ad::Unavailable&){abandon();}
              next.dt=h; next.tstart=end; ++next.step;
              auto boundaries=[&] {
                  for (auto* v : i.plan->view()) {
-@@ -283,7 +382,27 @@
+@@ -269,7 +403,9 @@
+                 auditInternalNodes(*i.plan,i.nodes,h,i.clock.CFL);
+                 for (std::size_t k=0;k<i.ports.size();++k) {
+                     const auto& port=i.ports[k];
+-                    const auto sample=resolve(*i.plan->view()[i.vesselIds[k]],port.end,*ordered[k]);
++                    const auto sample=resolve(*i.plan->view()[i.vesselIds[k]],port.end,stage[k]);
++                    if(ramp&&std::abs(sample.pressure-stage[k].value)>1e-6+1e-8*std::abs(stage[k].value))
++                        throw std::runtime_error("native ramp static pressure mismatch");
+                     const auto& v=*i.plan->view()[i.vesselIds[k]];
+                     const double faceLimit=i.clock.CFL*v.dx/(std::abs(sample.outflow/sample.area)+sample.waveSpeed);
+                     if (!std::isfinite(faceLimit) || h>faceLimit)
+@@ -283,9 +419,33 @@
              else i.plan->advanceOneStepSerial(h,boundaries);
              i.plan->validateState(next);
              limit=i.limit(); ++result.substeps;
@@ -212,9 +277,13 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
 +                        if(!ad::close(q,s.out[k].v,1e-13))throw ad::Unavailable{};
 +                        auto& value=result.outwardVolumeJacobian[k][j];
 +                        value+=dh[j]*q+h*s.out[k].d;
-+                        if(!std::isfinite(value))throw ad::Unavailable{};
++                        const auto pressure=pressureDirections[j][k];
++                        const double nativePressure=result.ports[k].fluxState.pressure;
++                        auto& work=result.outwardWorkJacobian[k][j];
++                        work+=dh[j]*nativePressure*q+h*(pressure.d*q+nativePressure*s.out[k].d);
++                        if(!std::isfinite(value)||!std::isfinite(work))throw ad::Unavailable{};
 +                    }
-+                    d.time=h>=remaining?0.:d.time+dh[j];
++                    d.time=finalStep?0.:d.time+dh[j];
 +                    if(end<target)d.limit=ad::limit_direction(vessel,d,limit);
 +                }
 +            }catch(const ad::Unavailable&){abandon();}
@@ -225,8 +294,11 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
 +            if(vessel.visco)result.previousAreaSensitivity.push_back(std::move(d.previous_area));
 +        }
          for (auto& r:result.ports) {
-             result.outwardVolume+=r.outwardVolume; r.meanPressure/=dt;
+-            result.outwardVolume+=r.outwardVolume; r.meanPressure/=dt;
++            result.outwardVolume+=r.outwardVolume; r.meanPressure/=ramp?duration:dt;
              if (!std::isfinite(r.outwardVolume) || !std::isfinite(r.meanPressure) || !std::isfinite(r.outwardPressureWork))
+                 throw std::runtime_error("invalid integrated port response");
+         }
 diff --git a/include/ArterialWindowTangent.hpp b/include/ArterialWindowTangent.hpp
 new file mode 100644
 --- /dev/null
