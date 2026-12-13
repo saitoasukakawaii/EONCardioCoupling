@@ -24,12 +24,12 @@ struct Cardio1DWindowSensitivity {
 class Cardio1DAdapter final : public Model {
 public:
     explicit Cardio1DAdapter(std::unique_ptr<eon::cardio1d::CoupledNetwork>,
-        double cfl_fraction=0.8, std::size_t max_substeps=10000, bool held_arterial_tangent=false);
+        double cfl_fraction=0.8, std::size_t max_substeps=10000, bool held_window_tangent=false);
     std::size_t port_count() const noexcept override;
     std::unique_ptr<Model> clone() const override;
     Vector advance(double t,double h,const Vector& p) override;
     Vector advance_waveform(double t,double h,const PressureWaveform&) override;
-    // Single-step characteristic tangent, or opt-in held arterial window
+    // Single-step characteristic tangent, or opt-in held single-vessel window
     // derivative on supported differentiable branches. Other windows use FD.
     Matrix trial_volume_jacobian() const override {return trial_jacobian_;}
     // Independent centered full-window replay at two perturbation sizes.

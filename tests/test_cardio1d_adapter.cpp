@@ -86,17 +86,18 @@ void multistep_reference(bool vein){
             <<", first volume derivative "<<r.columns[0].inward_volume[0]<<" m3/Pa\n";
     }
 }
-void arterial_window_tangent(){
-    // A two-cell elastic artery has an interior HLL face and pressure
-    // dependent CFL; no taper/vein/viscoelastic or internal node is claimed.
-    auto c=config(false);c["network"][0]["M"]=2;
+void single_vessel_window_tangent(bool venous,bool visco){
+    // Two cells exercise an interior HLL face, state-dependent CFL and,
+    // when selected, the native elastic-port viscoelastic diffusion solve.
+    auto c=config(venous);c["network"][0]["M"]=2;
+    if(visco){c["network"][0]["phi_visco"]=.1;c["solver"]["couplingElasticViscoPorts"]=true;}
     auto net=std::make_unique<eon::cardio1d::CoupledNetwork>(c);
     Cardio1DAdapter model(std::move(net),.8,10000,true);
-    const double h=.15*model.network().maxDt(),p=10000.;
-    for(int k=0;k<5;++k)model.advance(model.network().time(),h,{p+20.,p-7.});
+    const double h=.15*model.network().maxDt(),p=venous?60.:10000.,scale=venous?.001:1.;
+    for(int k=0;k<5;++k)model.advance(model.network().time(),h,{p+20.*scale,p-7.*scale});
     const auto saved=model.checkpoint();const auto t=model.network().time();
     const double window=1.25*model.network().maxDt();
-    PressureWaveform w{{p+25.,p-11.},{p+25.,p-11.},Waveform::held};
+    PressureWaveform w{{p+25.*scale,p-11.*scale},{p+25.*scale,p-11.*scale},Waveform::held};
     auto n=model.network().cloneCommitted();
     using namespace eon::cardio1d;
     std::vector<PortCommand> commands{{n->ports()[0].node,Control::pressure,w.end_pa[0]},
@@ -105,7 +106,7 @@ void arterial_window_tangent(){
     check(r.substeps>1&&r.outwardVolumeJacobian.size()==2&&r.areaSensitivity.size()==2&&
           r.flowSensitivity.size()==2,"smooth arterial multi-step tangent unavailable");
     n->rollback();
-    const auto fd=model.window_sensitivity_reference(t,window,w,{.05,.05});
+    const auto fd=model.window_sensitivity_reference(t,window,w,{.05*scale,.05*scale});
     auto trial=model.clone();const auto v=trial->advance(t,window,w.end_pa);
     const auto J=trial->trial_volume_jacobian();
     check(J.size()==2&&fd.primal_substeps==r.substeps,"production arterial window tangent receipt");
@@ -116,18 +117,24 @@ void arterial_window_tangent(){
             check(std::abs(J[i][j]-ref)<=1e-17+2e-3*std::abs(ref),"native multi-step exchange derivative");
         }
         const auto& f=fd.columns[j].fields[0];
+        check((r.previousAreaSensitivity.size()==2)==visco,"native visco history receipt");
         for(std::size_t i=0;i<f.area.size();++i){
             check(std::abs(r.areaSensitivity[j][i]-f.area[i])<=1e-13+2e-3*std::abs(f.area[i]),"native multi-step area derivative");
             check(std::abs(r.flowSensitivity[j][i]-f.flow[i])<=1e-13+2e-3*std::abs(f.flow[i]),"native multi-step flow derivative");
+            if(visco)check(std::abs(r.previousAreaSensitivity[j][i]-f.previousArea[i])<=1e-13+2e-3*std::abs(f.previousArea[i]),"native visco previous area derivative");
         }
     }
     check(model.checkpoint()==saved&&trial->clone()->trial_volume_jacobian().empty(),"arterial tangent transaction");
-    // Unsupported venous windows remain ordinary native primals and FD.
-    auto vein=std::make_unique<CoupledNetwork>(config(true));
-    Cardio1DAdapter unsupported(std::move(vein),.8,10000,true);
-    unsupported.advance(0,1.3*unsupported.network().maxDt(),{60.,60.});
-    check(unsupported.trial_volume_jacobian().empty(),"unsupported vein must retain FD fallback");
-    std::cout<<"native arterial "<<r.substeps<<" CFL steps: state and signed volume tangent vs centered replay passed\n";
+    // A resting venous state has a tied active HLL/CFL branch under
+    // independent pressure perturbation; do not publish a nonsmooth tangent.
+    if(venous&&!visco){
+        auto vein=std::make_unique<CoupledNetwork>(config(true));
+        Cardio1DAdapter resting(std::move(vein),.8,10000,true);
+        resting.advance(0,1.3*resting.network().maxDt(),{60.,60.});
+        check(resting.trial_volume_jacobian().empty(),"resting nonsmooth venous window must retain FD fallback");
+    }
+    std::cout<<"native "<<(venous?"venous":"arterial")<<(visco?" viscoelastic":" elastic")<<" "<<r.substeps
+        <<" CFL steps: state, history and signed volume tangent vs centered replay passed\n";
 }
 void native(bool vein) {
     auto net=std::make_unique<eon::cardio1d::CoupledNetwork>(config(vein));
@@ -212,4 +219,4 @@ void native(bool vein) {
                       dynamic_cast<const Cardio1DAdapter&>(restarted.model(0))),"coupled restart physical fields");
     std::cout<<(vein?"vein":"artery")<<" native tests passed, residual "<<final_residual<<" m3\n";
 }
-int main()try{exact_single_substep(false);exact_single_substep(true);multistep_reference(false);multistep_reference(true);arterial_window_tangent();native(false);native(true);return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+int main()try{exact_single_substep(false);exact_single_substep(true);multistep_reference(false);multistep_reference(true);single_vessel_window_tangent(false,false);single_vessel_window_tangent(true,false);single_vessel_window_tangent(false,true);single_vessel_window_tangent(true,true);native(false);native(true);return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

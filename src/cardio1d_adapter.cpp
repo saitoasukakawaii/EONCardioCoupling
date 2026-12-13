@@ -10,13 +10,13 @@
 
 namespace eon::cardio::coupling {
 Cardio1DAdapter::Cardio1DAdapter(std::unique_ptr<eon::cardio1d::CoupledNetwork> net,
-    double cfl,std::size_t max_substeps,bool held_arterial_tangent):net_(std::move(net)),cfl_(cfl),max_substeps_(max_substeps),held_arterial_tangent_(held_arterial_tangent) {
+    double cfl,std::size_t max_substeps,bool held_window_tangent):net_(std::move(net)),cfl_(cfl),max_substeps_(max_substeps),held_window_tangent_(held_window_tangent) {
     if(!net_||net_->hasTrial()||net_->ports().empty()||!std::isfinite(cfl_)||cfl_<=0||cfl_>1||!max_substeps_)
         throw std::invalid_argument("Invalid native 1D adapter");
 }
 std::size_t Cardio1DAdapter::port_count() const noexcept{return net_->ports().size();}
 std::unique_ptr<Model> Cardio1DAdapter::clone() const {
-    auto result=std::make_unique<Cardio1DAdapter>(net_->cloneCommitted(),cfl_,max_substeps_,held_arterial_tangent_);
+    auto result=std::make_unique<Cardio1DAdapter>(net_->cloneCommitted(),cfl_,max_substeps_,held_window_tangent_);
     result->last_work_=last_work_;return result;
 }
 std::string Cardio1DAdapter::checkpoint() const {
@@ -92,7 +92,7 @@ Vector Cardio1DAdapter::advance(double t,double h,const Vector& p) {
     }
     Vector v(p.size()),work(p.size());Matrix tangent;
     try {
-        const auto r=held_arterial_tangent_?net_->trialWindowLinearized(h,commands,cfl_,max_substeps_):net_->trialWindow(h,commands,cfl_,max_substeps_);
+        const auto r=held_window_tangent_?net_->trialWindowLinearized(h,commands,cfl_,max_substeps_):net_->trialWindow(h,commands,cfl_,max_substeps_);
         if(r.ports.size()!=p.size()||r.startTime!=t||r.endTime!=t+h||r.volumeBefore!=net_->volume())
             throw std::logic_error("Native 1D exchange contract mismatch");
         if(!std::isfinite(r.volumeAfter)||r.volumeAfter<=0||!std::isfinite(r.volumeResidual))
