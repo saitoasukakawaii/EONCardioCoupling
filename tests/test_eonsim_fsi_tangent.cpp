@@ -1,0 +1,103 @@
+#include <eoncardiocoupling/eonsim_fsi_adapter.hpp>
+#include <eoncardiocoupling/reference_models.hpp>
+#include <eonsim/fsi_domains.hpp>
+#include <petscsys.h>
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+using namespace eon::cardio::coupling;
+namespace fs=std::filesystem;
+void require(bool x,const char* msg){if(!x)throw std::runtime_error(msg);}
+int main(int argc,char** argv){
+    if(argc!=3)return 2;
+    const auto file=fs::absolute(argv[1]),root=fs::absolute(argv[2]);
+    if(PetscInitialize(&argc,&argv,nullptr,nullptr))return 2;
+    MPI_Comm comm=PETSC_COMM_WORLD;int rank=0,size=0,status=0;
+    MPI_Comm_rank(comm,&rank);MPI_Comm_size(comm,&size);
+    try{
+        auto cfg=eonsim::read_config(file),exact_cfg=cfg;
+        exact_cfg.fsi.external_exact_port_tangent=true;
+        int ready=1;
+        if(rank==0)try{
+            fs::create_directories(root);
+            auto mesh=eonsim::read_fsi_domains(cfg.mesh,cfg.fsi.domains);
+            eonsim::prepare_partitions(mesh,size,root/"partition");
+        }catch(const std::exception& e){std::cerr<<e.what()<<'\n';ready=0;}
+        MPI_Bcast(&ready,1,MPI_INT,0,comm);require(ready,"partition failed");
+        auto mesh=std::make_shared<const eonsim::MeshPartition>(eonsim::read_partition(root/"partition",rank,size));
+        auto make=[&](bool tangent){return std::make_unique<EonSimFsiAdapter>(comm,mesh,
+            tangent?exact_cfg:cfg,std::vector<int>{1,7},root/"trials");};
+        auto a=make(true),reference=make(false);
+        std::ofstream out;
+        if(rank==0){out.open(root/"tangent.csv");out<<std::setprecision(17)
+            <<"step,row,col,analytic_m3_pa,fd_m3_pa,linear_relative_residual\n";}
+        double time=0.,worst=0.,max_linear=0.;
+        for(int step=0;step<2;++step){
+            const double h=step==0?.004:.003;
+            const Vector p{.2+.02*step,.1-.01*step};
+            auto candidate=a->clone();
+            const auto volume=candidate->advance(time,h,p);
+            const auto J=candidate->trial_volume_jacobian();
+            const auto& native=dynamic_cast<const EonSimFsiAdapter&>(*candidate);
+            require(J.size()==2&&J[0].size()==2&&J[1].size()==2,"exact native response shape");
+            require(J[0][0]>0&&J[1][1]>0&&std::abs(J[0][1])>1e-10&&std::abs(J[1][0])>1e-10,
+                    "exact native cross-port response");
+            require(candidate->clone()->trial_volume_jacobian().empty(),"cloning must retire prior tangent receipt");
+            max_linear=std::max(max_linear,native.trial_tangent_residual());
+            // Both centered perturbations start from the same accepted field;
+            // their native solver never requests a tangent factorization.
+            constexpr double delta=1e-3;
+            for(std::size_t j=0;j<2;++j){
+                auto p0=p,p1=p;p0[j]-=delta;p1[j]+=delta;
+                auto lo=reference->clone(),hi=reference->clone();
+                const auto v0=lo->advance(time,h,p0),v1=hi->advance(time,h,p1);
+                for(std::size_t i=0;i<2;++i){
+                    const double fd=(v1[i]-v0[i])/(2*delta);
+                    const double error=std::abs(fd-J[i][j]);
+                    worst=std::max(worst,error);
+                    require(error<=1e-10+2e-4*std::abs(fd),"native exact FSI tangent differs from centered FD");
+                    if(rank==0)out<<step+1<<','<<i<<','<<j<<','<<J[i][j]<<','<<fd<<','
+                                   <<native.trial_tangent_residual()<<'\n';
+                }
+            }
+            const auto plain=reference->advance(time,h,p);
+            require(plain==volume&&reference->trial_volume_jacobian().empty(),"opt-in tangent changed native primal trajectory");
+            // Restore concrete accepted generation to exercise ephemeral
+            // receipt retirement and bind the next derivative to new history.
+            a->restore_checkpoint(candidate->checkpoint());
+            require(a->trial_volume_jacobian().empty(),"restart retained stale tangent");
+            time+=h;
+        }
+        auto ring=[&](bool exact){
+            std::vector<std::unique_ptr<Model>> m;m.push_back(make(exact));
+            m.push_back(std::make_unique<Resistor>(100.,.2));
+            m.push_back(std::make_unique<Resistor>(100.,.1));
+            return Coupler(std::move(m),{{"p1",{{0,0},{1,0}},.2},{"p7",{{0,1},{2,0}},.1}});
+        };
+        auto exact=ring(true),fd=ring(false);Options o;
+        o.pressure_scale_pa=1.;o.flow_scale_m3_s=.01;o.abs_flow_tol=1e-10;
+        o.rel_flow_tol=1e-8;o.fd_relative_step=1e-5;
+        auto e=exact.step(.004,o),f=fd.step(.004,o);
+        require(e.model_trials<f.model_trials,"native implicit response did not reduce nonlinear model trials");
+        for(std::size_t i=0;i<2;++i){
+            require(std::abs(e.pressure_pa[i]-f.pressure_pa[i])<1e-6,"exact/FD outer pressure parity");
+            require(std::abs(e.inward_volume_m3[0][i]-f.inward_volume_m3[0][i])<1e-11,"exact/FD outer volume parity");
+        }
+        auto incompatible=exact_cfg;incompatible.fsi.external_normal_axes={{1,0}};
+        bool refused=false;
+        try{EonSimFsiAdapter unsupported(comm,mesh,incompatible,std::vector<int>{1,7},root/"wrong");}
+        catch(const std::invalid_argument&){refused=true;}
+        require(refused,"moving-face exact tangent must fail closed");
+        if(rank==0){
+            out.close();require(bool(out),"exact tangent evidence write");
+            std::cout<<std::setprecision(17)<<"native FSI exact port tangent ranks="<<size
+                <<" max_abs_error_m3_pa="<<worst<<" max_relative_linear_residual="<<max_linear
+                <<" model_trials_exact="<<e.model_trials<<" model_trials_fd="<<f.model_trials<<'\n';
+        }
+    }catch(const std::exception& e){std::cerr<<"rank "<<rank<<": "<<e.what()<<'\n';status=1;}
+    int result=0;MPI_Allreduce(&status,&result,1,MPI_INT,MPI_MAX,comm);PetscFinalize();return result;
+}

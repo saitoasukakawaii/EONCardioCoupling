@@ -17,6 +17,45 @@ network:
     if(vein){auto v=c["network"][0];v["vesselType"]="vein";v["Pd"]=0;v["Pext"]=66.661;v["Pinit"]=60.;}
     return c;
 }
+void exact_single_substep(bool vein){
+    auto net=std::make_unique<eon::cardio1d::CoupledNetwork>(config(vein));
+    const double p=vein?60.:10000.,delta=vein?.0001:.05;
+    const double h=.15*net->maxDt();
+    Cardio1DAdapter committed(std::move(net));
+    // Verify on a non-rest accepted state as well as the initial state.
+    committed.advance(0,h,{p+10*delta,p-10*delta});
+    const double time=committed.network().time();
+    const auto saved=committed.checkpoint();
+    for(auto kind:{Waveform::held,Waveform::linear})for(bool flat:{false,true}){
+        PressureWaveform w{{p,p},{p+10*delta,p-10*delta},kind};
+        if(flat)w.end_pa=w.start_pa;
+        if(kind==Waveform::held)w.start_pa=w.end_pa;
+        auto trial=committed.clone();trial->advance_waveform(time,h,w);
+        const auto J=trial->trial_volume_jacobian();
+        check(J.size()==2&&J[0].size()==2&&J[0][0]>0&&J[1][1]>0&&J[0][1]==0.&&J[1][0]==0.,
+              "native single-step characteristic tangent shape and sign");
+        double worst=0.;
+        for(std::size_t j=0;j<2;++j){
+            auto plus=w,minus=w;plus.end_pa[j]+=delta;minus.end_pa[j]-=delta;
+            if(kind==Waveform::held){plus.start_pa=plus.end_pa;minus.start_pa=minus.end_pa;}
+            auto a=committed.clone(),b=committed.clone();
+            auto vp=a->advance_waveform(time,h,plus),vm=b->advance_waveform(time,h,minus);
+            for(std::size_t i=0;i<2;++i){
+                const double fd=(vp[i]-vm[i])/(2*delta);
+                const double error=std::abs(fd-J[i][j]);worst=std::max(worst,error);
+                check(error<=1e-19+2e-5*std::abs(J[i][j]),"native exact characteristic vs FD");
+            }
+        }
+        check(committed.checkpoint()==saved&&trial->clone()->trial_volume_jacobian().empty(),
+              "ephemeral trial tangent must not be copied as accepted history");
+        std::cout<<(vein?"vein":"artery")<<" exact single-substep "<<(kind==Waveform::held?"held":"ramp")
+                 <<" FD max error "<<worst<<" m3/Pa\n";
+    }
+    auto many=committed.clone();
+    const double multi=1.3*committed.network().maxDt();
+    many->advance(time,multi,{p,p});
+    check(many->trial_volume_jacobian().empty(),"subcycled native derivative must fail closed");
+}
 void native(bool vein) {
     auto net=std::make_unique<eon::cardio1d::CoupledNetwork>(config(vein));
     const double p=vein?60.:10000.,dp=vein?0.02:10.,v0=net->volume();
@@ -74,9 +113,18 @@ void native(bool vein) {
     Coupler c(std::move(models),{{"left",{{0,0},{1,0}},p},{"right",{{0,1},{2,0}},p}});
     Options opt;opt.abs_flow_tol=1e-14;opt.rel_flow_tol=1e-8;opt.flow_scale_m3_s=1e-7;
     opt.pressure_scale_pa=p;opt.fd_relative_step=1e-7;
-    auto restarted=c.clone();
-    double ledger=0;
-    for(int i=0;i<10;++i) {
+    auto restarted=c.clone(),all_fd=c.clone();
+    auto fdopt=opt;fdopt.analytic_jacobian=false;
+    const auto exact_step=c.step(h,opt),fd_step=all_fd.step(h,fdopt);
+    check(exact_step.model_trials<fd_step.model_trials,"single-step analytic trial receipt reduces evaluations");
+    for(std::size_t j=0;j<2;++j){
+        check(std::abs(exact_step.pressure_pa[j]-fd_step.pressure_pa[j])<1e-5,"native trial-tangent pressure parity");
+        check(std::abs(exact_step.inward_volume_m3[0][j]-fd_step.inward_volume_m3[0][j])<1e-15,"native trial-tangent exchange parity");
+    }
+    std::cout<<(vein?"vein":"artery")<<" native single-step analytic model trials "<<exact_step.model_trials
+             <<", FD "<<fd_step.model_trials<<'\n';
+    double ledger=std::accumulate(exact_step.inward_volume_m3[0].begin(),exact_step.inward_volume_m3[0].end(),0.);
+    for(int i=1;i<10;++i) {
         auto r=c.step(h,opt);
         for(double v:r.inward_volume_m3[0])ledger+=v;
     }
@@ -91,4 +139,4 @@ void native(bool vein) {
                       dynamic_cast<const Cardio1DAdapter&>(restarted.model(0))),"coupled restart physical fields");
     std::cout<<(vein?"vein":"artery")<<" native tests passed, residual "<<final_residual<<" m3\n";
 }
-int main()try{native(false);native(true);return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+int main()try{exact_single_substep(false);exact_single_substep(true);native(false);native(true);return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
