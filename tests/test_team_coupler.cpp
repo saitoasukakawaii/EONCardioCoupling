@@ -30,7 +30,10 @@ int main(int argc,char** argv){
         TeamNewtonOptions o;o.abs_flow_tol=1e-14;o.rel_flow_tol=1e-10;
         for(bool analytic:{true,false}){
             o.analytic_jacobian=analytic;
-            auto s=c.step(.01,o);
+            TeamCoupler trial(team,std::make_unique<CollectiveResistor>(team.native(),color?6000.:10000.),1,{0},{7500.});
+            auto s=trial.step(.01,o);
+            require(s.newton_iterations>0&&s.matvecs>0&&s.model_trials>=(analytic?2u:3u),
+                "collective analytic/FD path not exercised");
             require(std::abs(s.local_pressure_pa[0]-8000.)<1e-5,"team Newton pressure");
             require(std::abs(s.local_inward_volume_m3[0]-(color?1.:-1.)*2e-7)<1e-14,"team Newton volume sign");
         }

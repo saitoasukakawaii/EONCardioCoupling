@@ -242,15 +242,19 @@ struct TeamCoupler::Impl {
             Vector dp(map.size());std::size_t its=0,calls=0;
             on_leaders([&]{
                 const auto m=map.size();
-                lin::DomainBlock b;
-                b.volume=e.v;b.C.assign(m,Vector{});b.D=J;
+                std::vector<lin::DomainActions> actions;
+                std::vector<std::vector<std::size_t>> maps;
                 lin::DistributedReducedOptions opts;
-                opts.jacobi=true;opts.relative_tol=o.linear_relative_tol;
-                opts.absolute_tol_m3=0.;opts.restart=o.restart;opts.max_iterations=o.max_linear_iterations;
-                for(std::size_t k=0;k<m;++k)for(std::size_t l=0;l<m;++l)
-                    if(map[k]==map[l])opts.diagonal_contributions.push_back({map[k],J[k][l]});
-                const auto result=lin::solve_distributed_reduced_petsc(team.leaders(),n,
-                    {lin::make_dense_actions(std::move(b))},{map},opts);
+                phase(team.leaders(),[&]{
+                    lin::DomainBlock b;
+                    b.volume=e.v;b.C.assign(m,Vector{});b.D=J;
+                    opts.jacobi=true;opts.relative_tol=o.linear_relative_tol;
+                    opts.absolute_tol_m3=0.;opts.restart=o.restart;opts.max_iterations=o.max_linear_iterations;
+                    for(std::size_t k=0;k<m;++k)for(std::size_t l=0;l<m;++l)
+                        if(map[k]==map[l])opts.diagonal_contributions.push_back({map[k],J[k][l]});
+                    actions.push_back(lin::make_dense_actions(std::move(b)));maps.push_back(map);
+                });
+                const auto result=lin::solve_distributed_reduced_petsc(team.leaders(),n,actions,maps,opts);
                 dp=result.local_port_pressure_pa.at(0);its=result.iterations;calls=result.matvecs;
             });
             mpi(MPI_Bcast(dp.data(),static_cast<int>(dp.size()),MPI_DOUBLE,0,team.native()));
@@ -262,8 +266,8 @@ struct TeamCoupler::Impl {
                 Vector next=p;for(std::size_t i=0;i<p.size();++i)next[i]+=alpha*dp[i];
                 Trial z;
                 try{
-                    phase(team.world(),[&]{lin::finite_vector(next,"Nonfinite team Newton pressure");
-                        z=evaluate(boundary(next,o),h,trials);});
+                    phase(team.world(),[&]{lin::finite_vector(next,"Nonfinite team Newton pressure");});
+                    phase(team.world(),[&]{z=evaluate(boundary(next,o),h,trials);});
                     const auto b=balance(z.v,h,o);
                     if(b.accepted||b.max_flow<current.max_flow*(1.-1e-4*alpha)){
                         p.swap(next);e=std::move(z);current=b;accepted=true;break;

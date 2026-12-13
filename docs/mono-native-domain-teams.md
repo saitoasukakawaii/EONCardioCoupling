@@ -23,5 +23,8 @@ It does not provide arbitrary async MPI failure recovery inside backend
 collectives, team checkpoint/repartition, distributed block Schur,
 nested physical solver forcing or unreduced monolithic field Newton.
 Synthetic collective-model tests exercise 2/4 ranks and a remote team
-failure; a real native three-domain team qualification follows.
+failure. The native qualification launches four ranks with separate 0D,
+1D and two-rank FSI teams and three leader ranks; a dense all-FD reference
+runs on the FSI team with the same mesh partition. Independent audit
+checks all junction pressures and six signed volumes across four windows.
 CI pending.
