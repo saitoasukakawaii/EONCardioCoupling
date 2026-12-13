@@ -121,10 +121,16 @@ EonSimFsiAdapter::EonSimFsiAdapter(MPI_Comm comm,std::shared_ptr<const eonsim::M
         c.cfg.is(eonsim::PhysicsModel::fsi)&&c.cfg.restart.empty()&&c.cfg.checkpoint.empty()&&
         !c.cfg.fsi.external_window&&!root.empty()&&c.cfg.fsi.elastic&&
         !c.cfg.fsi.domains.solid_mesh.empty()&&c.cfg.fsi.domains.pressure_tags==c.tags&&
-        !c.mesh->reference_projection&&c.cfg.time_integration.scheme==eonsim::TimeScheme::backward_euler,
+        !c.mesh->reference_projection&&c.cfg.time_integration.scheme==eonsim::TimeScheme::backward_euler&&
+        std::all_of(c.cfg.fsi.external_normal_axes.begin(),c.cfg.fsi.external_normal_axes.end(),[&](const auto& item){
+            return unique.count(item.first)&&item.second>=0&&item.second<3;
+        }),
         "Invalid initial FSI adapter context");
     Vector parameters{c.cfg.fsi.dt,double(c.cfg.fsi.steps)};
-    for(int tag:c.tags)parameters.push_back(tag);
+    for(int tag:c.tags){
+        const auto it=c.cfg.fsi.external_normal_axes.find(tag);
+        parameters.insert(parameters.end(),{double(tag),it==c.cfg.fsi.external_normal_axes.end()?-1.:double(it->second)});
+    }
     agree(comm,parameters);
     std::string path,error;
     if(c.rank==0)try{auto abs=fs::absolute(root);fs::create_directories(abs);path=fs::canonical(abs).string();}
