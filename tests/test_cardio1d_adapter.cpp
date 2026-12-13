@@ -136,6 +136,54 @@ void single_vessel_window_tangent(bool venous,bool visco){
     std::cout<<"native "<<(venous?"venous":"arterial")<<(visco?" viscoelastic":" elastic")<<" "<<r.substeps
         <<" CFL steps: state, history and signed volume tangent vs centered replay passed\n";
 }
+void ramp_window_tangent(bool venous,bool visco){
+    auto c=config(venous);c["network"][0]["M"]=2;
+    if(visco){c["network"][0]["phi_visco"]=100.;c["solver"]["couplingElasticViscoPorts"]=true;}
+    using namespace eon::cardio1d;
+    auto net=std::make_unique<CoupledNetwork>(c);
+    Cardio1DAdapter model(std::move(net),.8,10000,true);
+    const double p=venous?60.:10000.,scale=venous?.001:1.,h=.15*model.network().maxDt();
+    for(int k=0;k<5;++k)model.advance(model.network().time(),h,{p+20.*scale,p-7.*scale});
+    const double time=model.network().time(),window=1.25*model.network().maxDt();
+    const auto saved=model.checkpoint();
+    for(bool flat:{false,true}){
+        PressureWaveform w{{p+20.*scale,p-7.*scale},{p+25.*scale,p-11.*scale},Waveform::linear};
+        if(flat)w.start_pa=w.end_pa;
+        Cardio1DAdapter plain(model.network().cloneCommitted(),.8,10000,false);
+        auto copy=model.clone();
+        const auto v=copy->advance_waveform(time,window,w),reference=plain.advance_waveform(time,window,w);
+        const auto& actual=dynamic_cast<const Cardio1DAdapter&>(*copy);
+        check(actual.last_native_substeps()>1&&actual.last_native_substeps()==plain.last_native_substeps(),"ramp substep count parity");
+        check(copy->checkpoint()==plain.checkpoint(),"native ramp transaction differs from legacy midpoint path");
+        for(std::size_t i=0;i<2;++i)check(std::abs(v[i]-reference[i])<1e-19,"native ramp primal exchange parity");
+        auto n=model.network().cloneCommitted();
+        std::vector<PortCommand> commands{{n->ports()[1].node,Control::pressure,w.end_pa[1]},
+                                         {n->ports()[0].node,Control::pressure,w.end_pa[0]}};
+        const auto r=n->trialRampLinearized(window,commands,w.start_pa,.8);
+        n->rollback();
+        const auto J=copy->trial_volume_jacobian();
+        check(J.size()==2&&r.outwardVolumeJacobian.size()==2&&r.outwardWorkJacobian.size()==2&&
+              r.areaSensitivity.size()==2&&r.flowSensitivity.size()==2,"native ramp tangent missing");
+        const auto fd=model.window_sensitivity_reference(time,window,w,{.05*scale,.05*scale});
+        for(std::size_t j=0;j<2;++j){
+            for(std::size_t i=0;i<2;++i){
+                check(J[i][j]==-r.outwardVolumeJacobian[i][j],"native ramp derivative sign");
+                const double ref=fd.columns[j].inward_volume[i],work=fd.columns[j].pressure_work[i];
+                check(std::abs(J[i][j]-ref)<=1e-17+2e-3*std::abs(ref),"native ramp volume derivative");
+                check(std::abs(-r.outwardWorkJacobian[i][j]-work)<=1e-13+2e-3*std::abs(work),"native ramp pressure-work derivative");
+            }
+            const auto& f=fd.columns[j].fields[0];
+            for(std::size_t i=0;i<f.area.size();++i){
+                check(std::abs(r.areaSensitivity[j][i]-f.area[i])<=1e-13+2e-3*std::abs(f.area[i]),"native ramp area derivative");
+                check(std::abs(r.flowSensitivity[j][i]-f.flow[i])<=1e-13+2e-3*std::abs(f.flow[i]),"native ramp flow derivative");
+                if(visco)check(std::abs(r.previousAreaSensitivity[j][i]-f.previousArea[i])<=1e-13+2e-3*std::abs(f.previousArea[i]),"native ramp history derivative");
+            }
+        }
+        check(model.checkpoint()==saved&&copy->clone()->trial_volume_jacobian().empty(),"native ramp reference isolation");
+        std::cout<<"native "<<(venous?"venous":"arterial")<<(visco?" visco":" elastic")
+                 <<(flat?" flat":" linear")<<" ramp: "<<r.substeps<<" substeps, state/volume/work tangent passed\n";
+    }
+}
 void native(bool vein) {
     auto net=std::make_unique<eon::cardio1d::CoupledNetwork>(config(vein));
     const double p=vein?60.:10000.,dp=vein?0.02:10.,v0=net->volume();
@@ -219,4 +267,4 @@ void native(bool vein) {
                       dynamic_cast<const Cardio1DAdapter&>(restarted.model(0))),"coupled restart physical fields");
     std::cout<<(vein?"vein":"artery")<<" native tests passed, residual "<<final_residual<<" m3\n";
 }
-int main()try{exact_single_substep(false);exact_single_substep(true);multistep_reference(false);multistep_reference(true);single_vessel_window_tangent(false,false);single_vessel_window_tangent(true,false);single_vessel_window_tangent(false,true);single_vessel_window_tangent(true,true);native(false);native(true);return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+int main()try{exact_single_substep(false);exact_single_substep(true);multistep_reference(false);multistep_reference(true);single_vessel_window_tangent(false,false);single_vessel_window_tangent(true,false);single_vessel_window_tangent(false,true);single_vessel_window_tangent(true,true);ramp_window_tangent(false,false);ramp_window_tangent(true,false);ramp_window_tangent(false,true);ramp_window_tangent(true,true);native(false);native(true);return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
