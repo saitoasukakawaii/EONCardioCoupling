@@ -51,7 +51,7 @@ int main(int argc,char** argv)try{
     check(interfaces&&fields&&lumped&&ledger,"cannot open output");
     for(auto* f:{&interfaces,&fields,&lumped,&ledger})*f<<std::setprecision(17);
     interfaces<<"time_s,junction,pressure_pa,residual_m3,iterations,rejected_steps\n";
-    fields<<"time_s,domain,vessel,cell,area_m2,flow_m3_s\n";
+    fields<<"time_s,domain,vessel,cell,x_m,area_m2,flow_m3_s,pressure_pa\n";
     lumped<<"time_s,domain,name,quantity,value_si\n";
     ledger<<"t0_s,t1_s,domain,delta_storage_m3,port_inward_m3,other_inward_m3,residual_m3\n";
     auto inventory=[&](){
@@ -75,8 +75,11 @@ int main(int argc,char** argv)try{
                 for(std::size_t k=0;k<cfg.branches.size();++k)lumped<<c.time_s()<<','<<i<<','<<cfg.branches[k].name<<",flow_m3_s,"<<st.q.at(k)*m3_per_ml<<'\n';
             }else{
                 const auto& net=dynamic_cast<const Cardio1DAdapter&>(c.model(i)).network();
-                for(const auto& v:net.committedFields())for(std::size_t k=0;k<v.area.size();++k)
-                    fields<<c.time_s()<<','<<i<<','<<v.label<<','<<k<<','<<v.area[k]<<','<<v.flow.at(k)<<'\n';
+                for(const auto& v:net.committedFields())for(std::size_t k=0;k<v.area.size();++k){
+                    fields<<c.time_s()<<','<<i<<','<<v.label<<','<<k<<','<<v.positionM.at(k)<<','<<v.area[k]<<','<<v.flow.at(k)<<',';
+                    if(!v.staticPressurePa.empty())fields<<v.staticPressurePa.at(k);
+                    fields<<'\n';
+                }
             }
         }
     };

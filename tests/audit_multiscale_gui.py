@@ -23,7 +23,7 @@ for r in interfaces:
     assert abs(residual)<1e-11
 max_flow=0.
 for r in fields:
-    a,q=finite(r,["area_m2","flow_m3_s"]);assert a>0
+    x,a,q,pres=finite(r,["x_m","area_m2","flow_m3_s","pressure_pa"]);assert a>0 and x>0
     max_flow=max(max_flow,abs(q))
 assert max_flow>1e-12
 assert json.loads((p/"complete.json").read_text())["status"]=="completed"

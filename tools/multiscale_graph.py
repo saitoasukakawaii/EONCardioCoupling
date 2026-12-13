@@ -22,6 +22,7 @@ CATALOG = {
     "RCR": ("0d", ["in", "out"], {"Rp": .08, "Rd": .8, "C": 1.0, "Vinit": 80.0}),
     "Vessel1D": ("1d", ["in", "out"], {"L": .1, "M": 20, "R0": .003, "E": 700000., "h0": .0003, "Pd": 10000.}),
     "TaperedVessel1D": ("1d", ["in", "out"], {"L": .1, "M": 20, "Rp": .003, "Rd": .0028, "E": 700000., "h0": .0003, "Pd": 10000.}),
+    "Vein1D": ("1d", ["in", "out"], {"L": .1, "M": 20, "R0": .005, "E": 70000., "h0": .0005, "Pinit": 1000.}),
 }
 def catalog():
     return {k: {"dimension": d, "ports": p, "defaults": v} for k, (d,p,v) in CATALOG.items()}
@@ -168,6 +169,7 @@ def compile_graph(doc):
                 require(sn!=tn,"shorted vessel "+i)
                 v={"label":i,"sn":sn,"tn":tn,**p}
                 if t=="TaperedVessel1D": v["wellBalancedArtery"]=True
+                if t=="Vein1D": v.update(vesselType="vein",Pd=0.)
                 if a in mixed:v["inlet"]="external"
                 if b in mixed:v["outletType"]="external"
                 network.append(v)

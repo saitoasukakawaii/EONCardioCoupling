@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: saitoasukakawaii/EONCardio1D
-          ref: ce75ed84eacad0c748fb12b10b956e4a4418c84e
+          ref: df4f7c765270efc3cefe40e0a614ce08832d5869
           path: upstream-cardio1d
       - run: sudo apt-get update && sudo apt-get install -y gfortran libeigen3-dev libfftw3-dev libyaml-cpp-dev libjsoncpp-dev pkg-config
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEON_CARDIO1D_SOURCE_DIR="$PWD/upstream-cardio1d" -DEON_CARDIO0D_SOURCE_DIR="$PWD/upstream-cardio0d" -DHREATS_NATIVE=OFF -DHREATS_STRICT_FP=ON -DUSE_OpenMP=OFF -DEONCARDIO1D_ALLOW_FETCH_DEPS=OFF
@@ -36,6 +36,12 @@ jobs:
       - run: python3 tools/multiscale_graph.py examples/multiscale/artery.eon --out manifest.json
       - run: build/eon-multiscale manifest.json output
       - run: python3 tests/audit_multiscale_gui.py output
+      - run: python3 tools/multiscale_graph.py examples/multiscale/bifurcation.eon --out bifurcation.json
+      - run: build/eon-multiscale bifurcation.json bifurcation-output
+      - run: python3 tests/audit_multiscale_gui.py bifurcation-output
+      - run: python3 tools/multiscale_graph.py examples/multiscale/closed_loop.eon --out closed-loop.json
+      - run: build/eon-multiscale closed-loop.json closed-loop-output
+      - run: python3 tests/audit_multiscale_gui.py closed-loop-output
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -43,3 +49,7 @@ jobs:
           path: |
             manifest.json
             output/
+            bifurcation.json
+            bifurcation-output/
+            closed-loop.json
+            closed-loop-output/
