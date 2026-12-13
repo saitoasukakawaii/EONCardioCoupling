@@ -10,7 +10,7 @@ namespace eon::cardio::coupling {
 using Vector = std::vector<double>;
 using Matrix = std::vector<Vector>;
 enum class Waveform { held, linear };
-enum class LinearSolver { dense, sparse_gmres, petsc_gmres };
+enum class LinearSolver { dense, sparse_gmres, petsc_gmres, petsc_reduced };
 enum class PetscPreconditioner { jacobi, ilu, interface_schur };
 enum class SparsePreconditioner { jacobi, interface_schur };
 struct PressureWaveform { Vector start_pa, end_pa; Waveform kind = Waveform::held; };
@@ -68,6 +68,8 @@ struct Options {
     std::size_t max_iterations = 24;
     std::size_t max_backtracks = 16;
     Waveform waveform = Waveform::held;
+    // petsc_reduced uses local port responses in MatShell (COMM_SELF).
+    // Jacobi stores diagonal contributions only; interface_schur assembles PC only.
     LinearSolver linear_solver = LinearSolver::dense;
     std::size_t parallel_models = 1; // opt-in; model callbacks must be thread-safe
     std::size_t gmres_restart = 30, gmres_max_iterations = 300;
@@ -96,6 +98,8 @@ struct StepReport {
     double estimated_interface_error = 0;
     Vector forcing_targets, achieved_linear_relative_residuals;
     std::size_t inexact_linear_retries=0;
+    std::size_t reduced_matvecs=0,reduced_pc_applications=0;
+    std::size_t peak_reduced_pc_entries=0;
 };
 
 struct AdaptiveOptions {

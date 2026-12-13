@@ -98,6 +98,58 @@ void reduced_tests(){
              <<", flexible "<<fg.iterations<<" iterations; callback and residual checks passed\n";
 }
 
+void production_reduced_tests(){
+    auto dense=network(),shell=network(),schur=network(),inexact=network(),fd=network();
+    Options d;d.abs_flow_tol=1e-14;d.rel_flow_tol=1e-10;
+    auto o=d;o.linear_solver=LinearSolver::petsc_reduced;
+    auto p=o;p.petsc_preconditioner=PetscPreconditioner::interface_schur;
+    p.schur_interior_block_size=1;
+    for(std::size_t j=1;j<32;j+=2)p.schur_retained_junctions.push_back(j);
+    auto loose=o;loose.inexact_newton=true;
+    auto f=o;f.analytic_jacobian=false;
+    for(double h:{.01,.007,.013}){
+        const auto ref=dense.step(h,d);
+        for(auto* model:{&shell,&schur,&inexact,&fd}){
+            const auto& opt=model==&shell?o:model==&schur?p:model==&inexact?loose:f;
+            const auto actual=model->step(h,opt);
+            if(!actual.reduced_matvecs||!actual.reduced_pc_applications||
+               actual.peak_reduced_pc_entries<(std::size_t)32)
+                throw std::runtime_error("Production MatShell not exercised");
+            if(model!=&schur&&actual.peak_reduced_pc_entries!=32)
+                throw std::runtime_error("Production Jacobi assembled global off-diagonals");
+            for(std::size_t j=0;j<32;++j)
+                if(std::abs(ref.pressure_pa[j]-actual.pressure_pa[j])>1e-4)
+                    throw std::runtime_error("Production MatShell pressure differs from dense");
+            for(std::size_t j=0;j<ref.inward_volume_m3.size();++j)
+                for(std::size_t k=0;k<ref.inward_volume_m3[j].size();++k)
+                    if(std::abs(ref.inward_volume_m3[j][k]-actual.inward_volume_m3[j][k])>1e-13)
+                        throw std::runtime_error("Production MatShell exchange differs from dense");
+            if(model==&inexact){
+                if(actual.forcing_targets.empty()||actual.forcing_targets.size()!=actual.achieved_linear_relative_residuals.size())
+                    throw std::runtime_error("Production MatShell forcing receipt missing");
+                for(std::size_t i=0;i<actual.forcing_targets.size();++i)
+                    if(actual.achieved_linear_relative_residuals[i]>actual.forcing_targets[i])
+                        throw std::runtime_error("Production MatShell true residual exceeds forcing");
+            }
+        }
+    }
+    auto bad=o;bad.petsc_preconditioner=PetscPreconditioner::ilu;
+    const auto time=shell.time_s();bool rejected=false;
+    try{shell.step(.01,bad);}catch(const std::invalid_argument&){rejected=true;}
+    if(!rejected||shell.time_s()!=time)throw std::runtime_error("Invalid MatShell ILU accepted");
+    // Repeated local ports mapped to the same junction require the
+    // off-diagonal local responses in the global Jacobi diagonal.
+    std::vector<std::unique_ptr<Model>> m;
+    m.push_back(std::make_unique<Chamber>(2e7,3e7,1e8,1e8,1.,80e-6));
+    m.push_back(std::make_unique<Resistor>(1e8,6000));
+    Coupler repeated(std::move(m),{{"one",{{0,0},{0,1},{1,0}},8000}});
+    auto oracle=repeated.clone();
+    const auto a=oracle.step(.01,d),b=repeated.step(.01,o);
+    if(std::abs(a.pressure_pa[0]-b.pressure_pa[0])>1e-5||b.peak_reduced_pc_entries!=1)
+        throw std::runtime_error("Repeated-port MatShell mismatch");
+    std::cout<<"Production Newton MatShell: Jacobi, Schur, FD fallback, repeated ports and forcing passed\n";
+}
+
 int main(int argc,char** argv){
     Options p;p.linear_solver=LinearSolver::petsc_gmres;
     // The library does not implicitly initialize or finalize PETSc.
@@ -106,7 +158,7 @@ int main(int argc,char** argv){
     if(PetscInitialize(&argc,&argv,nullptr,nullptr))return 1;
     int status=0;
     try{
-        reduced_tests();
+        reduced_tests();production_reduced_tests();
         auto dense=network(),jac=network(),ilu=network(),schur=network();
         Options d;d.abs_flow_tol=1e-14;d.rel_flow_tol=1e-10;
         p=d;p.linear_solver=LinearSolver::petsc_gmres;auto q=p;q.petsc_preconditioner=PetscPreconditioner::ilu;

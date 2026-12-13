@@ -1,0 +1,37 @@
+# MONO-16b (first integration): production condensed Newton MatShell
+
+Select `Options::linear_solver = LinearSolver::petsc_reduced`. Each
+nonlinear evaluation still uses the existing transactional Coupler and
+native model trials. Freeze the accepted-state or candidate receipt
+port Jacobian (or the existing local finite difference fallback) once
+per Newton iteration. Represent each already-condensed physical domain
+as a stateless DomainActions port response and use the existing
+ReducedOperator gather/apply/scatter inside PETSc MatShell. The global
+exact sparse Jacobian is not assembled in this mode. The linear
+operator, RHS and solution use SI integrated volumes and Pa; the
+line search converts back to the existing pressure-scaled direction.
+
+Jacobi mode assembles only the global diagonal, including contributions
+from distinct local ports sharing the same junction. Interface Schur
+mode assembles the port sparse matrix solely as PC input and uses the
+existing bounded elimination. Assembled ILU is not supported with the
+new mode. The existing sparse/dense and assembled PETSc paths are
+unchanged. Inexact Newton's forcing residual is independently
+recomputed through the exact shell; the original strict retry,
+nonlinear line search, transactional checkpoint and acceptance tests
+remain. Reports expose successful shell matvec/PC calls and peak PC
+entry count, combined across adaptive step doubling.
+
+Tests exercise repeated-port gather/scatter, 32-junction Jacobi and
+Schur, FD fallback, inexact Newton and dense reference parity.
+Native 0D–1D–3D tests use actual FSI candidate tangents, compare the
+shell/Schur trajectory with dense all-FD reference, and independently
+audit the one/two-rank exchange, restart and forcing receipts.
+
+Scope: this is the production *condensed interface* Newton solve,
+not simultaneous unreduced field Newton. The shell is COMM_SELF
+replicated on native MPI ranks; the separate distributed interface
+backend and native team orchestration are not connected here.
+Local port Jacobians remain explicitly stored and native trial
+derivative construction cost is not removed. No scaling claim or
+full MONO-16 release acceptance. CI pending.
