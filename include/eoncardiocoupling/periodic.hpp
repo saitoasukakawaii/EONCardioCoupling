@@ -59,20 +59,35 @@ inline PeriodicReport run_periodic(Coupler& c,const PeriodicOptions& p,
             if(!std::isfinite(target)||target<=start)throw TrialFailure("Unrepresentable periodic phase boundary");
             Vector volumes;
             std::size_t phase_steps=0;
-            while(trial.time_s()<target){
+            // Index each nominal subwindow independently from the phase start.
+            // Repeated t += max_step can leave a residual of a few ulps at
+            // a later absolute time, even when phase/max_step is integral.
+            const double count=std::ceil((target-start)/p.max_step_s);
+            if(!positive(count)||count>static_cast<double>(p.max_steps_per_phase))
+                throw TrialFailure("Periodic nominal subwindow limit");
+            const auto windows=static_cast<std::size_t>(count);
+            for(std::size_t w=0;w<windows;++w){
+              const double stop=(w+1==windows)?target:
+                  start+(target-start)*(static_cast<double>(w+1)/count);
+              if(!(stop>trial.time_s()))throw TrialFailure("Unrepresentable indexed subwindow");
+              while(trial.time_s()<stop){
                 if(++phase_steps>p.max_steps_per_phase)throw TrialFailure("Periodic phase step limit");
-                const double remaining=target-trial.time_s();
-                // Avoid an extra roundoff-sized step at a nominal phase boundary.
-                const double slack=8*std::numeric_limits<double>::epsilon()*std::max(std::abs(target),p.max_step_s);
-                const double dt=remaining<=p.max_step_s+slack?remaining:p.max_step_s;
-                auto r=trial.step_with_retry(dt,std::min(dt,p.min_step_s),o);
-                if(!(r.end_s>r.start_s)||r.end_s>target)throw TrialFailure("Periodic phase overshoot");
+                const double dt=stop-trial.time_s();
+                StepReport r;
+                try{r=trial.step_with_retry(dt,std::min(dt,p.min_step_s),o);}
+                catch(const TrialFailure& e){
+                    throw TrialFailure("Periodic beat "+std::to_string(k+1)+
+                        " phase "+std::to_string(j+1)+" subwindow "+std::to_string(w+1)+
+                        " t="+std::to_string(trial.time_s())+" dt="+std::to_string(dt)+": "+e.what());
+                }
+                if(!(r.end_s>r.start_s)||r.end_s>stop)throw TrialFailure("Periodic subwindow overshoot");
                 ++steps;rejected+=r.rejected_steps;
                 Vector flat;
                 for(const auto& v:r.inward_volume_m3)flat.insert(flat.end(),v.begin(),v.end());
                 if(volumes.empty())volumes.assign(flat.size(),0.);
                 if(flat.size()!=volumes.size())throw std::logic_error("Periodic flow shape changed");
                 for(std::size_t i=0;i<flat.size();++i)volumes[i]+=flat[i];
+              }
             }
             Vector row=trial.pressure_pa();
             for(double v:volumes)row.push_back(v/(target-start));

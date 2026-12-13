@@ -37,3 +37,7 @@ Optional pinned 0D overlay adds `Network::step_pressure_linear` while retaining 
 ## COUPLE-22: waveform metrics infrastructure
 
 Added a provenance-bound independent comparator and synthetic arithmetic/unit/failure tests. Published reference dataset DOI verified via the university catalog; the original archive was not retrieved, so the benchmark remains not reproduced. The source and procedure are documented in literature-validation.md. Actual reference waveforms, configuration mapping and mesh/time refinement are still required.
+
+## Periodic endpoint regression correction
+
+The native periodic jobs [49115268201](https://github.com/saitoasukakawaii/EONCardioCoupling/actions/runs/49115268201) and [49115453094](https://github.com/saitoasukakawaii/EONCardioCoupling/actions/runs/49115453094) failed in 0D pressure Newton at t=1.020000, while native single-beat and restart tests passed. Replaced accumulated macrostep addition with indexed subdivisions of each phase interval, keeping exact phase boundaries and allowing recoverable retries inside each subwindow. Added a no-sliver test covering the same phase/step schedule. Native multicycle qualification must still pass. The RK4 stage overlay independently passed the RC test with observed orders 4.151, 4.075, and 4.038 in run 49115453094; this is isolated smooth 0D accuracy, not full coupled order.

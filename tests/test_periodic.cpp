@@ -14,6 +14,17 @@ public:
     }
     Matrix volume_jacobian(double,double h,const PressureWaveform&)const override{return {{h/2e7}};}
 };
+class NoSliver final:public Model {
+public:
+    std::size_t port_count()const noexcept override{return 1;}
+    std::unique_ptr<Model> clone()const override{return std::make_unique<NoSliver>(*this);}
+    Vector advance(double,double h,const Vector& p)override{
+        if(h<1e-5)throw TrialFailure("roundoff-sized macro step");
+        if(h>.001+1e-14)throw TrialFailure("step above maximum");
+        return {h*(p.at(0)-9000.)/1e8};
+    }
+    Matrix volume_jacobian(double,double h,const PressureWaveform&)const override{return {{h/1e8}};}
+};
 Coupler make(){
     std::vector<std::unique_ptr<Model>> m;
     m.push_back(std::make_unique<PeriodicReservoir>());
@@ -48,6 +59,16 @@ int main()try{
         return state(z);},o);}
     catch(const TrialFailure&){failed=true;}
     require(failed&&f.time_s()==0&&f.pressure_pa()==before,"failed beat is transactional");
+    // Reproduce the long-clock regression: .02 s phase windows at .001 s
+    // nominal step previously generated a tiny terminal step near t=1.02.
+    std::vector<std::unique_ptr<Model>> m;
+    m.push_back(std::make_unique<NoSliver>());
+    m.push_back(std::make_unique<NoSliver>());
+    Coupler sliver(std::move(m),{{"p",{{0,0},{1,0}},9000.}});
+    auto q2=p;q2.period_s=.8;q2.phases=40;q2.max_step_s=.001;q2.max_cycles=4;
+    auto fixed=run_periodic(sliver,q2,[](const Coupler&){return Vector{1.};},o);
+    require(fixed.converged&&fixed.cycles==3&&fixed.rejected_steps==0&&
+            sliver.time_s()==.8*3,"indexed phase subwindow regression");
     std::cout<<"periodic convergence: "<<r.cycles<<" cycles, error "<<r.worst_scaled_error
              <<", peak-to-peak Pa "<<hi-lo<<", drift rejected\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
