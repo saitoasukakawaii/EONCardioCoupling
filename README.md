@@ -22,11 +22,36 @@ The optional adapter targets the upstream API at commit [`01d285332ca03dda19558f
 git clone https://github.com/saitoasukakawaii/EONCardio0D.git ../EONCardio0D
 git -C ../EONCardio0D checkout 01d285332ca03dda19558f3aeb7b230e3ce13f57
 cmake -S . -B build-0d -DEON_CARDIO0D_SOURCE_DIR="$PWD/../EONCardio0D" -DCMAKE_BUILD_TYPE=Release
-cmake --build build-0d --target test_cardio0d_adapter --config Release
-ctest --test-dir build-0d -C Release -R coupling_cardio0d_adapter --output-on-failure
+cmake --build build-0d --target test_cardio0d_adapter test_cardio0d_closed_loop --config Release
+ctest --test-dir build-0d -C Release -R coupling_cardio0d --output-on-failure
 ```
 
 Link `EON::CardioCoupling0D` to use `Cardio0DAdapter`. It exposes prescribed-pressure nodes as ports, translates Pa to mmHg and mL to m³, preserves the upstream `State` across accepted steps, and integrates RK4 stage-mean flow or backward-Euler end-step flow. Only the standalone core is exported for installation in this release; the 0D adapter is a source-build target.
+
+## Integrate EONCardio1D (optional, not yet runtime-qualified)
+
+The production-source adapter targets the user's complete EONCardio1D v2 source snapshot
+`6e477b82e2cadd73bf8e9661c3116ebfa515a650`, not the README-only main or algebra preview branch.
+The upstream `CoupledNetwork` originally exposes trial/commit/rollback but not an independent clone.
+Apply the small [clone API patch](patches/cardio1d-clone-6e477b82.patch) to a **separate working copy** of that exact source. The patch is not an upstream merged change. Use the upstream CMake dependencies (Linux: Fortran, Eigen3 3.4, yaml-cpp, FFTW3). With the full extracted source in `../EONCardio1D`:
+
+```sh
+patch -d ../EONCardio1D -p1 --dry-run < patches/cardio1d-clone-6e477b82.patch
+patch -d ../EONCardio1D -p1 < patches/cardio1d-clone-6e477b82.patch
+cmake -S . -B build-1d -DEON_CARDIO1D_SOURCE_DIR="$PWD/../EONCardio1D" \
+  -DEONCARDIO1D_ALLOW_FETCH_DEPS=OFF -DHREATS_NATIVE=OFF -DHREATS_STRICT_FP=ON \
+  -DUSE_OpenMP=OFF -DUSE_TRANSPORT=OFF -DUSE_ADIOS2=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build build-1d --target test_cardio1d_adapter --parallel
+ctest --test-dir build-1d -R coupling_cardio1d_adapter --output-on-failure
+```
+
+Link `EON::CardioCoupling1D` and construct `Cardio1DAdapter` with an owned `CoupledNetwork`.
+This optional target uses C++20. It supplies held pressure boundary conditions with native CFL
+subcycling, negates native outward integrated volumes and pressure work, and checks per-domain
+volume balance before accepting. Native rollback and independent clone are mandatory. Keep model-level
+parallelism disabled for native integrations until thread safety is qualified. Linear pressure ramps,
+full native persistence and FSI traction are intentionally unsupported. The added arterial/venous
+runtime tests are pending a full upstream build; no native nonlinear 1D validation is claimed.
 
 ## Architecture
 
@@ -44,7 +69,7 @@ EONCardio0D  <-- adapter -->  EONCardioCoupling  <-- adapter -->  EONCardio1D
 
 See [interface contract and mathematics](docs/contract.md), [validation](docs/validation.md) and [roadmap](docs/roadmap.md).
 
-## v0.1 baseline status and limitations
+## Historical v0.1 baseline status and limitations
 
 The core and example were compiled and executed locally on Linux with GCC 14.2 in Release. The 0D adapter is implemented against the inspected upstream API, but its linked test could not run in the offline local environment. The production EONCardio1D repository was empty at initial inspection, so no production 1D adapter is claimed. The CI workflow is supplied but remote CI has not run. No real patient geometry, nonlinear 1D solver, closed-loop physiological calibration, valve-network benchmarks, 3D coupling or clinical accuracy validation has been completed.
 
@@ -53,7 +78,7 @@ The core and example were compiled and executed locally on Linux with GCC 14.2 i
 - `Options::waveform`: held (default, compatible with the 0D adapter) or linear pressure ramp. R/RCR have analytical ramp integration and interface derivatives. The linear tube evaluates the ramp at each CFL substep midpoint; its interior scheme remains first-order. Unsupported models reject linear mode explicitly.
 - `Options::linear_solver`: dense (default) or sparse GMRES with diagonal preconditioning; model-local derivatives assemble only incident junction rows/columns. `parallel_models` opt-in independent concurrent model trials (callbacks must be thread safe).
 - `step_adaptive`: transactional full versus two half-step comparison of interface pressures and integrated volumes; not a field-wide error estimator. Two half-step state is committed when accepted.
-- `DomainAdapter`: generic backend with explicit native flux orientation, optional pressure-work diagnostics and pressure traction helper. Production EONCardio1D/EONSim-new integration is not claimed.
+- `DomainAdapter`: generic backend with explicit native flux orientation, optional pressure-work diagnostics and pressure traction helper. An optional EONCardio1D source adapter is provided but not yet runtime-qualified. Real EONSim-new integration is not claimed.
 - `save_checkpoint` / `load_checkpoint`: versioned model-specific reference states, strict configuration/topology checks, transactional restore. Production adapters without complete state serialization reject persistence. Checkpoints are text streams; callers should use temporary-file/rename for durable atomic publication.
 
 ```sh
