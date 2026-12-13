@@ -134,8 +134,10 @@ EonSimFsiAdapter::EonSimFsiAdapter(MPI_Comm comm,std::shared_ptr<const eonsim::M
     require_all(comm,!c.cfg.fsi.external_exact_port_tangent||
         c.tags.size()<=32,
         "Exact FSI port tangent supports at most 32 ports");
+    require_all(comm,!c.cfg.fsi.external_tangent_block_pc||c.cfg.fsi.external_exact_port_tangent,
+        "Block tangent PC requires exact FSI port tangent");
     Vector parameters{c.cfg.fsi.dt,double(c.cfg.fsi.steps),double(c.cfg.time_integration.scheme),
-        c.cfg.time_integration.rho_infinity,double(c.cfg.fsi.external_exact_port_tangent)};
+        c.cfg.time_integration.rho_infinity,double(c.cfg.fsi.external_exact_port_tangent),double(c.cfg.fsi.external_tangent_block_pc)};
     for(int tag:c.tags){
         const auto it=c.cfg.fsi.external_normal_axes.find(tag);
         parameters.insert(parameters.end(),{double(tag),it==c.cfg.fsi.external_normal_axes.end()?-1.:double(it->second)});
@@ -157,7 +159,7 @@ std::size_t EonSimFsiAdapter::port_count() const noexcept{return ctx_->tags.size
 const std::vector<int>& EonSimFsiAdapter::port_tags()const noexcept{return ctx_->tags;}
 std::unique_ptr<Model> EonSimFsiAdapter::clone() const{
     auto copy=std::make_unique<EonSimFsiAdapter>(*this);
-    copy->trial_jacobian_.clear();copy->trial_tangent_residual_=0.;copy->trial_action_calls_=0;
+    copy->trial_jacobian_.clear();copy->trial_tangent_residual_=0.;copy->trial_action_calls_=0;copy->trial_pc_calls_=0;copy->trial_iterations_=0;
     return copy;
 }
 Vector EonSimFsiAdapter::advance(double t,double h,const Vector& p){
@@ -244,6 +246,7 @@ Vector EonSimFsiAdapter::advance_waveform(double t,double h,const PressureWavefo
     require_all(c.comm,tangent_ok,"Native FSI exact tangent receipt mismatch");
     entries.push_back(r.external_tangent_max_relative_residual);
     entries.push_back(double(r.external_tangent_action_calls));
+    entries.push_back(double(r.external_tangent_pc_calls));entries.push_back(double(r.external_tangent_iterations));
     agree(c.comm,entries);
     // Allocation/validation precedes publishing the local accepted descriptor.
     auto generation=c.published(candidate);
@@ -252,6 +255,7 @@ Vector EonSimFsiAdapter::advance_waveform(double t,double h,const PressureWavefo
     checkpoint_.swap(generation);exchanges_.swap(next);exchange_=single;time_=t+h;++step_;
     trial_jacobian_.swap(jacobian);trial_tangent_residual_=r.external_tangent_max_relative_residual;
     trial_action_calls_=r.external_tangent_action_calls;
+    trial_pc_calls_=r.external_tangent_pc_calls;trial_iterations_=r.external_tangent_iterations;
     return v;
 }
 std::string EonSimFsiAdapter::checkpoint() const{
@@ -360,7 +364,7 @@ void EonSimFsiAdapter::restore_checkpoint(const std::string& payload){
     std::optional<eonsim::FsiExternalExchange> single;
     if(next.size()==1)single=next.front();
     checkpoint_.swap(generation);exchanges_.swap(next);exchange_=single;time_=time;step_=step;
-    trial_jacobian_.clear();trial_tangent_residual_=0.;trial_action_calls_=0;
+    trial_jacobian_.clear();trial_tangent_residual_=0.;trial_action_calls_=0;trial_pc_calls_=0;trial_iterations_=0;
 }
 void EonSimFsiAdapter::validate_checkpoint_time(double t) const{
     if(t!=time_)throw std::invalid_argument("FSI checkpoint clock differs from coupled clock");
