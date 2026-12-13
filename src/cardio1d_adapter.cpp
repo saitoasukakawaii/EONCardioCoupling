@@ -151,7 +151,8 @@ Cardio1DWindowSensitivity Cardio1DAdapter::window_sensitivity_reference(double t
         std::size_t count;
     };
     auto evaluate=[&](const PressureWaveform& command){
-        auto copy=clone();auto& a=dynamic_cast<Cardio1DAdapter&>(*copy);
+        // The independent reference executes the ordinary native primal only.
+        Cardio1DAdapter a(net_->cloneCommitted(),cfl_,max_substeps_,false);
         auto v=a.advance_waveform(t,h,command);
         return Sample{std::move(v),a.last_work_,a.network().committedFields(),a.network().volume(),a.last_substeps_};
     };

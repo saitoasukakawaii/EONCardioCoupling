@@ -90,7 +90,7 @@ void single_vessel_window_tangent(bool venous,bool visco){
     // Two cells exercise an interior HLL face, state-dependent CFL and,
     // when selected, the native elastic-port viscoelastic diffusion solve.
     auto c=config(venous);c["network"][0]["M"]=2;
-    if(visco){c["network"][0]["phi_visco"]=.1;c["solver"]["couplingElasticViscoPorts"]=true;}
+    if(visco){c["network"][0]["phi_visco"]=100.;c["solver"]["couplingElasticViscoPorts"]=true;}
     auto net=std::make_unique<eon::cardio1d::CoupledNetwork>(c);
     Cardio1DAdapter model(std::move(net),.8,10000,true);
     const double h=.15*model.network().maxDt(),p=venous?60.:10000.,scale=venous?.001:1.;
@@ -104,12 +104,12 @@ void single_vessel_window_tangent(bool venous,bool visco){
                                       {n->ports()[1].node,Control::pressure,w.end_pa[1]}};
     const auto r=n->trialWindowLinearized(window,commands,.8);
     check(r.substeps>1&&r.outwardVolumeJacobian.size()==2&&r.areaSensitivity.size()==2&&
-          r.flowSensitivity.size()==2,"smooth arterial multi-step tangent unavailable");
+          r.flowSensitivity.size()==2,"smooth single-vessel multi-step tangent unavailable");
     n->rollback();
     const auto fd=model.window_sensitivity_reference(t,window,w,{.05*scale,.05*scale});
-    auto trial=model.clone();const auto v=trial->advance(t,window,w.end_pa);
+    auto trial=model.clone();trial->advance(t,window,w.end_pa);
     const auto J=trial->trial_volume_jacobian();
-    check(J.size()==2&&fd.primal_substeps==r.substeps,"production arterial window tangent receipt");
+    check(J.size()==2&&fd.primal_substeps==r.substeps,"production single-vessel window tangent receipt");
     for(std::size_t j=0;j<2;++j){
         for(std::size_t i=0;i<2;++i){
             check(J[i][j]==-r.outwardVolumeJacobian[i][j],"native outward sign");
@@ -124,7 +124,7 @@ void single_vessel_window_tangent(bool venous,bool visco){
             if(visco)check(std::abs(r.previousAreaSensitivity[j][i]-f.previousArea[i])<=1e-13+2e-3*std::abs(f.previousArea[i]),"native visco previous area derivative");
         }
     }
-    check(model.checkpoint()==saved&&trial->clone()->trial_volume_jacobian().empty(),"arterial tangent transaction");
+    check(model.checkpoint()==saved&&trial->clone()->trial_volume_jacobian().empty(),"single-vessel tangent transaction");
     // A resting venous state has a tied active HLL/CFL branch under
     // independent pressure perturbation; do not publish a nonsmooth tangent.
     if(venous&&!visco){

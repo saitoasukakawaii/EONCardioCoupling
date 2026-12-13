@@ -47,7 +47,7 @@ public:
 private:
     std::unique_ptr<eon::cardio1d::CoupledNetwork> net_;
     double cfl_; std::size_t max_substeps_;
-    bool held_arterial_tangent_;
+    bool held_window_tangent_;
     Vector last_work_;
     Matrix trial_jacobian_;
     std::size_t last_substeps_=0;
