@@ -189,17 +189,23 @@ StepReport Coupler::step(double h, const Options& o) {
                 for(std::size_t k=0;k<m;++k){
                     const double dp=o.fd_relative_step*std::max(o.pressure_scale_pa,std::abs(w.end_pa[k]));
                     bool ok=false;
+                    std::string reasons;
                     for(double sign:{1.,-1.}){
                         auto z=w;z.end_pa[k]+=sign*dp;
                         if(z.kind==Waveform::held)z.start_pa[k]=z.end_pa[k];
                         const double delta=z.end_pa[k]-w.end_pa[k];
-                        if(!finite(delta)||delta==0||!finite(z.end_pa[k]))continue;
+                        if(!finite(delta)||delta==0||!finite(z.end_pa[k])){
+                            reasons+=(sign>0?" +: ":" -: ");reasons+="unrepresentable perturbation";continue;
+                        }
                         try{++model_trials;auto q=trial(i,z).second;
                             for(std::size_t l=0;l<m;++l)jac[l][k]=(q[l]-e.volumes[i][l])/delta;
                             ok=true;break;
-                        }catch(const TrialFailure&){}
+                        }catch(const TrialFailure& e){
+                            reasons+=(sign>0?" +: ":" -: ");reasons+=e.what();
+                        }
                     }
-                    if(!ok)throw TrialFailure("Both local finite-difference perturbations failed");
+                    if(!ok)throw TrialFailure("Both local finite-difference perturbations failed at model "+
+                        std::to_string(i)+" port "+std::to_string(k)+":"+reasons);
                 }
             }
             if(jac.size()!=m)throw std::logic_error("Incorrect model Jacobian size");

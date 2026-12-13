@@ -1,5 +1,6 @@
 #include <eoncardiocoupling/eonsim_fsi_adapter.hpp>
 #include <eoncardiocoupling/cardio0d_adapter.hpp>
+#include "fsi_0d_fixture.hpp"
 #include <eonsim/fsi_domains.hpp>
 #include <petscsys.h>
 #include <algorithm>
@@ -13,13 +14,6 @@
 using namespace eon::cardio::coupling;
 namespace fs=std::filesystem;
 void require(bool b,const char* msg){if(!b)throw std::runtime_error(msg);}
-eon::cardio::Config reservoir(){
-    using namespace eon::cardio;
-    Config c;Node port;port.name="port";port.activation=Activation::pressure;port.pext=1./pa_per_mmhg;
-    Node store;store.name="store";store.ep=1e-8;store.v0=1e6;store.vinit=store.v0+port.pext/store.ep;
-    c.nodes={port,store};
-    Branch b;b.name="link";b.from="store";b.to="port";b.r=1e-8;c.branches={b};return c;
-}
 int main(int argc,char** argv){
     if(argc!=3){std::cerr<<"usage: test_eonsim_fsi_adapter case.yaml workspace\n";return 2;}
     const fs::path input=fs::absolute(argv[1]),root=fs::absolute(argv[2]);
@@ -27,6 +21,7 @@ int main(int argc,char** argv){
     int rank=0,size=0,status=0;MPI_Comm comm=PETSC_COMM_WORLD;
     MPI_Comm_rank(comm,&rank);MPI_Comm_size(comm,&size);
     try{
+        fsi_fixture::verify_pressure_perturbations();
         auto cfg=eonsim::read_config(input);
         int prepared=1;
         if(rank==0)try{
@@ -63,7 +58,7 @@ int main(int argc,char** argv){
         auto make=[&](){
             std::vector<std::unique_ptr<Model>> m;
             m.push_back(std::make_unique<EonSimFsiAdapter>(comm,mesh,cfg,1,root/"trials"));
-            m.push_back(std::make_unique<Cardio0DAdapter>(reservoir(),std::vector<std::string>{"port"},.002));
+            m.push_back(std::make_unique<Cardio0DAdapter>(fsi_fixture::reservoir(),std::vector<std::string>{"port"},.002));
             return Coupler(std::move(m),{{"fsi_port",{{0,0},{1,0}},1.}});
         };
         auto c=make(),restart=make();
