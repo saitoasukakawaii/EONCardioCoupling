@@ -59,6 +59,13 @@ class GraphTests(unittest.TestCase):
         self.assertEqual(sum(d["dimension"]=="0d" for d in m["domains"]),1)
         g["nodes"][0]={"id":"supply","type":"Chamber","params":{}}
         self.assertEqual(sum(d["dimension"]=="storage" for d in compile_graph(g)["domains"]),1)
+    def test_periodic_settings(self):
+        root=Path(__file__).resolve().parents[1]/"examples/multiscale"
+        g=json.loads((root/"periodic_closed_loop.eon").read_text())
+        self.assertEqual(compile_graph(g)["settings"]["periodic"]["max_cycles"],60)
+        for bad in ({"phases":1},{"max_cycles":201},{"relative":-1},{"flow_abs_m3_s":0},{"consecutive":21},{"unknown":1}):
+            x=copy.deepcopy(g);x["settings"]["periodic"]=bad
+            with self.assertRaises(ValueError):compile_graph(x)
     def test_reject(self):
         for change in (
             lambda g:g["edges"].pop(),

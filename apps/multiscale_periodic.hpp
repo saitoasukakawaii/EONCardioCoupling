@@ -120,6 +120,7 @@ inline void run_multiscale_periodic(Coupler& c,const std::vector<Junction>& junc
         if(now.names!=physical.names||now.kinds!=physical.kinds)throw std::logic_error("Periodic physical channel identity changed");
         return now.values;
     },o,[&](const PeriodicReport& r){
+        if(r.accepted_steps>200000)throw TrialFailure("Periodic accepted-step budget");
         previous=std::move(last);last=r.last_cycle;
         std::cout<<"progress "<<r.cycles<<'/'<<p.max_cycles<<std::endl;
     });
