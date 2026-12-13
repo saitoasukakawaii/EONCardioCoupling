@@ -102,4 +102,21 @@ void coupled(){
     bool refused=false;try{schur.step(.01,bad);}catch(const std::invalid_argument&){refused=true;}
     check(refused&&schur.time_s()==time,"invalid retained set rejected before trial");
 }
-int main()try{factors();coupled();return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+void inexact(){
+    auto reference=chain(32),candidate=chain(32);Options d;d.abs_flow_tol=1e-14;d.rel_flow_tol=1e-10;
+    auto o=d;o.linear_solver=LinearSolver::sparse_gmres;o.inexact_newton=true;
+    o.forcing_max=.1;
+    const auto a=reference.step(.01,d),b=candidate.step(.01,o);
+    check(!b.forcing_targets.empty()&&b.forcing_targets.size()==b.newton_iterations&&
+        b.forcing_targets.size()==b.achieved_linear_relative_residuals.size(),"inexact Newton receipts missing");
+    for(std::size_t i=0;i<b.forcing_targets.size();++i)
+        check(b.achieved_linear_relative_residuals[i]<=b.forcing_targets[i]&&b.forcing_targets[i]<=o.forcing_max,
+            "inexact true residual bound");
+    for(std::size_t i=0;i<a.pressure_pa.size();++i)near(a.pressure_pa[i],b.pressure_pa[i],2e-9,"inexact vs dense solution");
+    auto bad=d;bad.inexact_newton=true;bool refused=false;
+    const auto t=candidate.time_s();try{candidate.step(.01,bad);}catch(const std::invalid_argument&){refused=true;}
+    check(refused&&candidate.time_s()==t,"invalid dense forcing accepted");
+    std::cout<<"Inexact Newton: "<<b.newton_iterations<<" nonlinear steps, "<<b.linear_iterations
+             <<" linear iterations, strict retries "<<b.inexact_linear_retries<<'\n';
+}
+int main()try{factors();coupled();inexact();return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

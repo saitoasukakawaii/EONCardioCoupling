@@ -29,10 +29,11 @@ public:
     // A same-workspace checkpoint references a concrete immutable native
     // generation. It is not portable across partitions or MPI rank counts.
     // All ranks must load the same complete Coupler checkpoint.
-    // Optional exact fixed/fixed-normal BE derivative; enable the runtime flag
+    // Optional exact fixed/fixed-normal time-map derivative; enable the runtime flag
     // cfg.fsi.external_exact_port_tangent for bounded reference problems.
     Matrix trial_volume_jacobian() const override {return trial_jacobian_;}
     double trial_tangent_residual() const noexcept {return trial_tangent_residual_;}
+    std::size_t trial_tangent_action_calls() const noexcept {return trial_action_calls_;}
     std::string checkpoint() const override;
     void restore_checkpoint(const std::string&) override;
     void validate_checkpoint_time(double t) const override;
@@ -52,5 +53,6 @@ private:
     std::vector<eonsim::FsiExternalExchange> exchanges_;
     Matrix trial_jacobian_;
     double trial_tangent_residual_=0.;
+    std::size_t trial_action_calls_=0;
 };
 }

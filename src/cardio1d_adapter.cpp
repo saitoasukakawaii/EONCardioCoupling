@@ -9,14 +9,39 @@
 #include <sstream>
 
 namespace eon::cardio::coupling {
+namespace {
+// Upstream releases with native committed-state APIs need not contain the
+// optional MONO held-window tangent overlay. Preserve the ordinary primal
+// path and reject an explicit unsupported opt-in, rather than silently
+// claiming an analytic multi-step derivative.
+template<class Net> constexpr bool has_held_tangent = requires(Net& n,
+    double h,const std::vector<eon::cardio1d::PortCommand>& commands,
+    double cfl,std::size_t steps) {
+    n.trialWindowLinearized(h,commands,cfl,steps).outwardVolumeJacobian;
+};
+template<class Net> auto native_window(Net& net,double h,
+    const std::vector<eon::cardio1d::PortCommand>& commands,double cfl,
+    std::size_t steps,bool tangent) {
+    if constexpr(has_held_tangent<Net>){
+        if(tangent)return net.trialWindowLinearized(h,commands,cfl,steps);
+    }else if(tangent)throw std::invalid_argument("Native 1D held-window tangent API unavailable");
+    return net.trialWindow(h,commands,cfl,steps);
+}
+template<class Result> Matrix native_volume_jacobian(const Result& r) {
+    if constexpr(requires {r.outwardVolumeJacobian;})return r.outwardVolumeJacobian;
+    return {};
+}
+}
 Cardio1DAdapter::Cardio1DAdapter(std::unique_ptr<eon::cardio1d::CoupledNetwork> net,
-    double cfl,std::size_t max_substeps):net_(std::move(net)),cfl_(cfl),max_substeps_(max_substeps) {
+    double cfl,std::size_t max_substeps,bool held_window_tangent):net_(std::move(net)),cfl_(cfl),max_substeps_(max_substeps),held_window_tangent_(held_window_tangent) {
     if(!net_||net_->hasTrial()||net_->ports().empty()||!std::isfinite(cfl_)||cfl_<=0||cfl_>1||!max_substeps_)
         throw std::invalid_argument("Invalid native 1D adapter");
+    if(held_window_tangent_&&!has_held_tangent<eon::cardio1d::CoupledNetwork>)
+        throw std::invalid_argument("Native 1D held-window tangent API unavailable");
 }
 std::size_t Cardio1DAdapter::port_count() const noexcept{return net_->ports().size();}
 std::unique_ptr<Model> Cardio1DAdapter::clone() const {
-    auto result=std::make_unique<Cardio1DAdapter>(net_->cloneCommitted(),cfl_,max_substeps_);
+    auto result=std::make_unique<Cardio1DAdapter>(net_->cloneCommitted(),cfl_,max_substeps_,held_window_tangent_);
     result->last_work_=last_work_;return result;
 }
 std::string Cardio1DAdapter::checkpoint() const {
@@ -92,7 +117,7 @@ Vector Cardio1DAdapter::advance(double t,double h,const Vector& p) {
     }
     Vector v(p.size()),work(p.size());Matrix tangent;
     try {
-        const auto r=net_->trialWindow(h,commands,cfl_,max_substeps_);
+        const auto r=native_window(*net_,h,commands,cfl_,max_substeps_,held_window_tangent_);
         if(r.ports.size()!=p.size()||r.startTime!=t||r.endTime!=t+h||r.volumeBefore!=net_->volume())
             throw std::logic_error("Native 1D exchange contract mismatch");
         if(!std::isfinite(r.volumeAfter)||r.volumeAfter<=0||!std::isfinite(r.volumeResidual))
@@ -125,6 +150,15 @@ Vector Cardio1DAdapter::advance(double t,double h,const Vector& p) {
                 tangent[j][j]=value;
             }
         }
+        auto window_jacobian=native_volume_jacobian(r);
+        if(r.substeps>1&&!window_jacobian.empty()){
+            if(window_jacobian.size()!=p.size())throw std::logic_error("Native arterial tangent shape");
+            tangent=std::move(window_jacobian);
+            for(auto& row:tangent){
+                if(row.size()!=p.size())throw std::logic_error("Native arterial tangent row shape");
+                for(auto& value:row){if(!std::isfinite(value))throw TrialFailure("Nonfinite native arterial tangent");value=-value;}
+            }
+        }
         net_->commit();last_work_.swap(work);trial_jacobian_.swap(tangent);last_substeps_=r.substeps;return v;
     } catch(const TrialFailure&) {net_->rollback();throw;}
       catch(const std::runtime_error& e) {net_->rollback();throw TrialFailure(std::string("1D integration failed: ")+e.what());}
@@ -143,7 +177,8 @@ Cardio1DWindowSensitivity Cardio1DAdapter::window_sensitivity_reference(double t
         std::size_t count;
     };
     auto evaluate=[&](const PressureWaveform& command){
-        auto copy=clone();auto& a=dynamic_cast<Cardio1DAdapter&>(*copy);
+        // The independent reference executes the ordinary native primal only.
+        Cardio1DAdapter a(net_->cloneCommitted(),cfl_,max_substeps_,false);
         auto v=a.advance_waveform(t,h,command);
         return Sample{std::move(v),a.last_work_,a.network().committedFields(),a.network().volume(),a.last_substeps_};
     };

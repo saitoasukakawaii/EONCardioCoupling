@@ -24,14 +24,13 @@ struct Cardio1DWindowSensitivity {
 class Cardio1DAdapter final : public Model {
 public:
     explicit Cardio1DAdapter(std::unique_ptr<eon::cardio1d::CoupledNetwork>,
-        double cfl_fraction=0.8, std::size_t max_substeps=10000);
+        double cfl_fraction=0.8, std::size_t max_substeps=10000, bool held_window_tangent=false);
     std::size_t port_count() const noexcept override;
     std::unique_ptr<Model> clone() const override;
     Vector advance(double t,double h,const Vector& p) override;
     Vector advance_waveform(double t,double h,const PressureWaveform&) override;
-    // Exact for a single native CFL substep (including one midpoint ramp
-    // subwindow). Multiple substeps require full history differentiation;
-    // this receipt is empty in that case and the coupler uses FD.
+    // Single-step characteristic tangent, or opt-in held single-vessel window
+    // derivative on supported differentiable branches. Other windows use FD.
     Matrix trial_volume_jacobian() const override {return trial_jacobian_;}
     // Independent centered full-window replay at two perturbation sizes.
     // Starts every evaluation from the same accepted network, including
@@ -48,6 +47,7 @@ public:
 private:
     std::unique_ptr<eon::cardio1d::CoupledNetwork> net_;
     double cfl_; std::size_t max_substeps_;
+    bool held_window_tangent_;
     Vector last_work_;
     Matrix trial_jacobian_;
     std::size_t last_substeps_=0;

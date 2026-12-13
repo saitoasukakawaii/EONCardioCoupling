@@ -43,7 +43,7 @@ diff --git a/include/eonsim/config.hpp b/include/eonsim/config.hpp
 diff --git a/include/eonsim/fsi.hpp b/include/eonsim/fsi.hpp
 --- a/include/eonsim/fsi.hpp
 +++ b/include/eonsim/fsi.hpp
-@@ -31,11 +31,38 @@
+@@ -31,11 +31,39 @@
      double capacitor_rate(double outlet_pressure) const { return static_cast<double>(rate_offset+rate_impedance*flow(outlet_pressure)); }
  };
  
@@ -64,6 +64,7 @@ diff --git a/include/eonsim/fsi.hpp b/include/eonsim/fsi.hpp
 +    // endpoint pressure (m3/Pa), actual native reduced Jacobian solves.
 +    std::vector<std::vector<double>> external_inward_volume_jacobian;
 +    double external_tangent_max_relative_residual=0.;
++    std::size_t external_tangent_action_calls=0;
 +};
  /// Pressure at absolute evaluation time; no trial-state dependence.
  double fsi_pressure(const FsiConfig& config,double time);
@@ -164,7 +165,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
      return config.pressure_time?config.pressure_time->value_at(config.pressure,time):config.pressure;
  }
  template<bool Elastic>
-@@ -169,6 +178,66 @@
+@@ -169,6 +178,65 @@
      if(mesh.reference_projection&&(!Elastic||bdf2||alpha))throw std::runtime_error("Reference projection FSI requires elastic backward Euler");
      const bool dual=!f.domains.solid_mesh.empty();
      auto domains=f.domains;
@@ -183,8 +184,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
 +            const double end=w.start_s+w.dt_s;
 +            if(!Elastic||!dual||mesh.reference_projection||config.inspect||
 +               (alpha&&f.svfsi_time_integration)||
-+               (f.external_exact_port_tangent&&(bdf2||alpha||
-+                execution.finite_difference||external_commands.size()>32))||
++               (f.external_exact_port_tangent&&(execution.finite_difference||external_commands.size()>32))||
 +               f.domains.mesh_interface_overrides_constraints||f.inlet||f.inlet_flow||
 +               f.pressure_time||!outlets.empty()||external_commands.empty()||
 +               domains.pressure_tags!=w.tags()||(!w.ports.empty()&&(w.tag!=0||w.pressure_pa!=0.))||
@@ -216,12 +216,12 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
 +                }else if(!fixed[static_cast<std::size_t>(axis)])
 +                    throw std::invalid_argument("External ALE port requires fixed normal mesh displacement");
 +            }
-+            if(external_commands.size()>(static_cast<std::size_t>(std::numeric_limits<int>::max())-3)/4)
++            if(external_commands.size()>(static_cast<std::size_t>(std::numeric_limits<int>::max())-3)/5)
 +                throw std::invalid_argument("External FSI port count exceeds MPI range");
 +        });
 +        std::vector<double> local{double(w.accepted_step),w.start_s,w.dt_s};
 +        for(const auto& port:external_commands)local.insert(local.end(),
-+            {double(port.tag),port.pressure_pa,port.start_pressure_pa.value_or(port.pressure_pa),double(normal_axis(port.tag))});
++            {double(port.tag),port.pressure_pa,port.start_pressure_pa.value_or(port.pressure_pa),double(port.start_pressure_pa.has_value()),double(normal_axis(port.tag))});
 +        std::vector<double> low(local.size()),high(local.size());
 +        const auto count=static_cast<int>(local.size());
 +        collective::check(comm,MPI_Allreduce(local.data(),low.data(),count,MPI_DOUBLE,MPI_MIN,comm));
@@ -231,7 +231,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
      if(f.inlet) {
          domains.fluid_constraints.push_back({f.inlet->tag,{0,1,2}});
          domains.mesh_constraints.push_back({f.inlet->tag,{0,1,2}});
-@@ -194,6 +263,8 @@
+@@ -194,6 +262,8 @@
      using Layout=CoupledLayout<Tet4Topology,Elastic>;
      constexpr int nc=Layout::components;
      const auto& layout=reduced.algebra;
@@ -240,7 +240,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
      std::map<Tri3Topology::Nodal<LocalId>,int> boundary;
      output_stage(comm,"boundary validation",[&] {
          for(const auto& face:mesh.boundary) {
-@@ -327,8 +398,14 @@
+@@ -327,8 +397,14 @@
                  if(!fluid_cell.back()) continue;
                  const auto tag=std::find(pressure_tags.begin(),pressure_tags.end(),boundary_face->second);
                  if(tag==pressure_tags.end()) continue;
@@ -257,7 +257,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
                      pressure_faces.push_back({element,static_cast<std::size_t>(tag-pressure_tags.begin()),skip});
              }
              e.inlet_pressure=f.pressure;
-@@ -344,6 +421,46 @@
+@@ -344,6 +420,46 @@
          if(global[0]||std::find(global.begin()+1,global.end(),0)!=global.end())
              throw std::runtime_error("FSI wall support requires a solid exterior tag on the partition");
      }
@@ -304,7 +304,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
      FsiAcceptedState accepted_state(mesh,reduced,f,Elastic,bdf2,alpha);
      auto& accepted=accepted_state.accepted;
      auto& physical=accepted_state.physical;
-@@ -390,7 +507,93 @@
+@@ -390,7 +506,93 @@
          collective::check(comm,MPI_Allreduce(local,low,5,MPI_DOUBLE,MPI_MIN,comm));
          collective::check(comm,MPI_Allreduce(local,high,5,MPI_DOUBLE,MPI_MAX,comm));
          if(!std::equal(low,low+5,high)) throw std::runtime_error("FSI checkpoint clocks or integration histories differ between ranks");
@@ -398,7 +398,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
      if(mesh.reference_projection&&!config.restart.empty())output_stage(comm,"reference projection restart trace",[&] {
          for(const auto& row:mesh.trace_projection)for(int c=0;c<3;++c) {
              double displacement=0,velocity=0;
-@@ -551,6 +754,7 @@
+@@ -551,6 +753,7 @@
          const int step=clock.step+1; const double dt=clock.dt(),time=clock.time+dt;
          const auto derivative=time_derivative(alpha?TimeScheme::backward_euler:config.time_integration.scheme,dt,physical_history.previous_dt);
          const bool alpha_step=alpha&&alpha_ready;
@@ -406,7 +406,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
          const double rho=config.time_integration.rho_infinity;
          const AlphaStep fluid_map(dt,rho,false),interior_mesh_map(dt,rho,true);
          const auto solid_map=f.svfsi_time_integration?AlphaStep::svfsi_wall(dt,rho):interior_mesh_map;
-@@ -558,7 +762,9 @@
+@@ -558,7 +761,9 @@
          const double evaluation_time=clock.time+af*dt;
          const double endpoint_inlet_scale=inlet_scale(time);
          const double stage_inlet_scale=(1-af)*inlet_scale(clock.time)+af*endpoint_inlet_scale;
@@ -417,7 +417,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
          const double integration_dt=alpha_step?fluid_map.effective_dt():derivative.effective_dt;
          const double stabilization_dt=f.stabilization_time_scale.value_or(f.regular_tet_stabilization?dt:integration_dt);
          const double solid_dt=alpha_step?solid_map.effective_dt():derivative.effective_dt;
-@@ -833,6 +1039,183 @@
+@@ -833,6 +1038,254 @@
                  for(double value:support_history) if(!std::isfinite(value))
                      throw std::runtime_error("Nonfinite FSI wall support history");
              }
@@ -468,9 +468,10 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
 +                if(f.external_exact_port_tangent){
 +                    // All physical residuals of conformal elastic dual FSI
 +                    // are cell contributions (no RCR or body scalars). Use
-+                    // exact local tangents at the accepted candidate, not a
-+                    // lagged SNES matrix or reduced PC. Re-assemble the
-+                    // constrained row/column mapping explicitly once.
++                    // local tangent at the converged stage, not a lagged
++                    // SNES matrix. In matrix-free mode A is the native exact
++                    // action; the assembled matrix below is only its PC.
++                    // The reduced PC drops only the upstream-selected terms.
 +                    PetscOwner<Mat,MatDestroy> A;
 +                    const auto dn=std::min<PetscInt>(64,layout.owned);
 +                    const auto on=std::min<PetscInt>(64,layout.global-layout.owned);
@@ -483,7 +484,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
 +                            const auto& cell=mesh.cells[e];
 +                            const auto active=assembly_plan.cells[e].active;
 +                            const int nd=active.dofs();
-+                            assembly.local_residual(e,next,true,active,er,ej,workspace.unmeasured,true);
++                            assembly.local_residual(e,next,true,active,er,ej,workspace.unmeasured,!execution.matrix_free);
 +                            if(ej.size()!=static_cast<std::size_t>(nd*nd))
 +                                throw std::runtime_error("External exact cell tangent shape");
 +                            for(int i=0;i<nd;++i){
@@ -510,8 +511,11 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
 +                    // B=-F_p on current geometry, C=dV_in/dx. For
 +                    // fixed-normal moving caps Q_mesh=0 identically on
 +                    // admissible variations; include d(area_vector).mean(u).
-+                    // The exact cell tangent already includes pressure-load
-+                    // geometry derivatives at the current pressure.
++                    // Stage unknowns and frozen history: use the same integral
++                    // weight as the native BE/BDF2/alpha transport map.
++                    const double volume_weight=alpha_step?dt*fluid_map.p.gamma/fluid_map.p.alpha_m:derivative.effective_dt;
++                    if(!std::isfinite(volume_weight)||volume_weight<=0.)
++                        throw StepRejected("Invalid external tangent time weight");
 +                    std::vector<PetscOwner<Vec,VecDestroy>> B(m),C(m);
 +                    PetscOwner<Vec,VecDestroy> dx,raw;
 +                    EONSIM_PETSC(MatCreateVecs(A.get(),dx.put(),raw.put()));
@@ -527,25 +531,26 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
 +                            ag::Triangle xyz{},velocity{};std::array<LocalId,3> nodes{};int j=0;
 +                            auto point=[&](LocalId n){
 +                                ag::Point p=mesh.nodes[n].position;
-+                                for(int c=0;c<3;++c)p[c]+=next_physical[Layout::dof(n,Layout::mesh_offset+c)];
++                                for(int c=0;c<3;++c)p[c]+=next[Layout::dof(n,Layout::mesh_offset+c)];
 +                                return p;
 +                            };
 +                            for(int a=0;a<4;++a)if(a!=face.opposite){
 +                                nodes[j]=cell.nodes[a];xyz[j]=point(nodes[j]);
-+                                for(int c=0;c<3;++c)velocity[j][c]=next_physical[Layout::dof(nodes[j],c)];
++                                for(int c=0;c<3;++c)velocity[j][c]=next[Layout::dof(nodes[j],c)];
 +                                ++j;
 +                            }
 +                            const auto interior=point(cell.nodes[face.opposite]);
 +                            const auto area=ag::outward_area(xyz,interior);
 +                            const auto k=face.tag_index;
++                            const double pressure_weight=external_commands[k].start_pressure_pa?af:1.;
 +                            for(auto n:nodes)for(int c=0;c<3;++c){
 +                                const double weight=area.vector[c]/3.;
 +                                const auto slot=reduced.slot(Layout::dof(n,c),mesh_dt);
 +                                slot.test([&](PetscInt row,double rw){
-+                                    EONSIM_PETSC(VecSetValue(B[k].get(),row,-rw*weight,ADD_VALUES));
++                                    EONSIM_PETSC(VecSetValue(B[k].get(),row,-pressure_weight*rw*weight,ADD_VALUES));
 +                                });
 +                                slot.trial([&](PetscInt col,double cw){
-+                                    EONSIM_PETSC(VecSetValue(C[k].get(),col,-dt*cw*weight,ADD_VALUES));
++                                    EONSIM_PETSC(VecSetValue(C[k].get(),col,-volume_weight*cw*weight,ADD_VALUES));
 +                                });
 +                            }
 +                            if(normal_axis(external_commands[k].tag)>=0){
@@ -554,7 +559,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
 +                                for(int a=0;a<3;++a)for(int c=0;c<3;++c)if(c!=axis){
 +                                    ag::Triangle direction{};direction[a][c]=1.;
 +                                    const auto da=ag::outward_area_direction(xyz,interior,direction);
-+                                    const double weight=-dt*ag::dot(da,u);
++                                    const double weight=-volume_weight*ag::dot(da,u);
 +                                    const auto slot=reduced.slot(Layout::dof(nodes[a],Layout::mesh_offset+c),mesh_dt);
 +                                    slot.trial([&](PetscInt col,double cw){
 +                                        EONSIM_PETSC(VecSetValue(C[k].get(),col,cw*weight,ADD_VALUES));
@@ -567,10 +572,71 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
 +                        EONSIM_PETSC(VecAssemblyBegin(B[k].get()));EONSIM_PETSC(VecAssemblyEnd(B[k].get()));
 +                        EONSIM_PETSC(VecAssemblyBegin(C[k].get()));EONSIM_PETSC(VecAssemblyEnd(C[k].get()));
 +                    }
++                    // Freeze the actual native action at the converged stage.
++                    // PETSc owns distributed rows; refresh only the native
++                    // reduced ghost slots for each direction. No global
++                    // gather or exact assembled operator in this mode.
++                    std::vector<double> direction(layout.local_to_global.size());
++                    PetscOwner<Vec,VecDestroy> ghost;
++                    PetscOwner<Mat,MatDestroy> shell;
++                    std::exception_ptr action_error;
++                    std::size_t action_calls=0;
++                    auto apply=[&](Vec in,Vec out)->PetscErrorCode {
++                        try {
++                            ++action_calls;
++                            EONSIM_PETSC(VecCopy(in,ghost.get()));
++                            EONSIM_PETSC(VecGhostUpdateBegin(ghost.get(),INSERT_VALUES,SCATTER_FORWARD));
++                            EONSIM_PETSC(VecGhostUpdateEnd(ghost.get(),INSERT_VALUES,SCATTER_FORWARD));
++                            // Native unweighted action deliberately inserts
++                            // negative row IDs for constrained physical slots.
++                            // Match Context::apply_direction; optimized PETSc
++                            // may otherwise access an invalid row.
++                            EONSIM_PETSC(VecSet(out,0.));
++                            EONSIM_PETSC(VecSetOption(out,VEC_IGNORE_NEGATIVE_INDICES,PETSC_TRUE));
++                            Vec local=nullptr;const PetscScalar* all=nullptr;
++                            EONSIM_PETSC(VecGhostGetLocalForm(ghost.get(),&local));
++                            EONSIM_PETSC(VecGetArrayRead(local,&all));
++                            if(!direction.empty())std::copy_n(all,direction.size(),direction.data());
++                            EONSIM_PETSC(VecRestoreArrayRead(local,&all));
++                            EONSIM_PETSC(VecGhostRestoreLocalForm(ghost.get(),&local));
++                            // Complete all off-rank insertions even when a
++                            // local action fails, as in the native SNES path.
++                            std::exception_ptr local_error;
++                            try{assembly.action_phase(direction,out,nullptr,false);}
++                            catch(...){local_error=std::current_exception();}
++                            int bad=local_error?1:0,any=0;
++                            collective::check(comm,MPI_Allreduce(&bad,&any,1,MPI_INT,MPI_MAX,comm));
++                            EONSIM_PETSC(VecAssemblyBegin(out));EONSIM_PETSC(VecAssemblyEnd(out));
++                            if(local_error)std::rethrow_exception(local_error);
++                            if(any)throw std::runtime_error("External FSI peer action failed");
++                            return 0;
++                        }catch(...){action_error=std::current_exception();return PETSC_ERR_LIB;}
++                    };
++                    if(execution.matrix_free){
++                        output_stage(comm,"external FSI action freeze",[&]{assembly.prepare_action(solved.values);});
++                        const auto ng=static_cast<PetscInt>(direction.size())-layout.owned;
++                        EONSIM_PETSC(VecCreateGhost(comm,layout.owned,layout.global,ng,
++                            ng?layout.local_to_global.data()+layout.owned:nullptr,ghost.put()));
++                        EONSIM_PETSC(MatCreateShell(comm,layout.owned,layout.owned,layout.global,layout.global,&apply,shell.put()));
++                        using Apply=decltype(apply);
++                        EONSIM_PETSC(MatShellSetOperation(shell.get(),MATOP_MULT,reinterpret_cast<void(*)(void)>(
++                            +[](Mat mat,Vec in,Vec out)->PetscErrorCode{
++                                void* ptr=nullptr;const auto err=MatShellGetContext(mat,&ptr);
++                                if(err)return err;
++                                return ptr?(*static_cast<Apply*>(ptr))(in,out):PETSC_ERR_ARG_NULL;
++                            })));
++                    }
++                    const auto op=execution.matrix_free?shell.get():A.get();
 +                    PetscOwner<KSP,KSPDestroy> ksp;
 +                    EONSIM_PETSC(KSPCreate(comm,ksp.put()));
-+                    EONSIM_PETSC(KSPSetOperators(ksp.get(),A.get(),A.get()));
-+                    EONSIM_PETSC(KSPSetType(ksp.get(),KSPPREONLY));
++                    EONSIM_PETSC(KSPSetOperators(ksp.get(),op,A.get()));
++                    EONSIM_PETSC(KSPSetType(ksp.get(),execution.matrix_free?KSPGMRES:KSPPREONLY));
++                    if(execution.matrix_free){
++                        EONSIM_PETSC(KSPSetPCSide(ksp.get(),PC_RIGHT));
++                        EONSIM_PETSC(KSPSetNormType(ksp.get(),KSP_NORM_UNPRECONDITIONED));
++                        EONSIM_PETSC(KSPGMRESSetRestart(ksp.get(),std::min<PetscInt>(50,layout.global)));
++                        EONSIM_PETSC(KSPSetTolerances(ksp.get(),1e-11,1e-14,PETSC_DEFAULT,300));
++                    }
 +                    PC pc=nullptr;EONSIM_PETSC(KSPGetPC(ksp.get(),&pc));
 +                    EONSIM_PETSC(PCSetType(pc,PCLU));
 +                    EONSIM_PETSC(PCFactorSetMatSolverType(pc,MATSOLVERMUMPS));
@@ -578,11 +644,13 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
 +                    result.external_inward_volume_jacobian.assign(m,std::vector<double>(m));
 +                    for(std::size_t j=0;j<m;++j){
 +                        EONSIM_PETSC(VecSet(dx.get(),0.));
-+                        EONSIM_PETSC(KSPSolve(ksp.get(),B[j].get(),dx.get()));
++                        const auto err=KSPSolve(ksp.get(),B[j].get(),dx.get());
++                        if(action_error)std::rethrow_exception(action_error);
++                        EONSIM_PETSC(err);
 +                        KSPConvergedReason reason;
 +                        EONSIM_PETSC(KSPGetConvergedReason(ksp.get(),&reason));
 +                        if(reason<=0)throw StepRejected("Exact external FSI tangent solve failed");
-+                        EONSIM_PETSC(MatMult(A.get(),dx.get(),raw.get()));
++                        EONSIM_PETSC(MatMult(op,dx.get(),raw.get()));
 +                        EONSIM_PETSC(VecAXPY(raw.get(),-1.,B[j].get()));
 +                        PetscReal nr=0,nb=0;
 +                        EONSIM_PETSC(VecNorm(raw.get(),NORM_2,&nr));EONSIM_PETSC(VecNorm(B[j].get(),NORM_2,&nb));
@@ -596,12 +664,15 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
 +                            result.external_inward_volume_jacobian[i][j]=value;
 +                        }
 +                    }
++                    if(execution.matrix_free&&action_calls==0)
++                        throw StepRejected("External matrix-free tangent did not exercise native action");
++                    result.external_tangent_action_calls=action_calls;
 +                }
 +            }
              body_power=Elastic?global[3]:(trial.balance+trial.fluid_force)*solved.values[reduced.body_local];
          } catch(const StepRejected& error) {
              clock.reject(error.what());
-@@ -841,6 +1224,7 @@
+@@ -841,6 +1294,7 @@
          }
          // No retry scope spans a commit, checkpoint or output publication.
          trial.commit(accepted_state,clock,next_reduced,next_physical,rcr_trial.state);
@@ -609,7 +680,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
          result.fluid_force=trial.fluid_force;
          result.balance=trial.balance;
          result.position=trial.position;
-@@ -935,6 +1319,9 @@
+@@ -935,6 +1389,9 @@
          if(history.is_open()) history.close();
          if(pressure_history.is_open()) pressure_history.close();
      });
@@ -619,7 +690,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
      if(snapshot_step!=clock.step) output_stage(comm,"final snapshot",snapshot);
      return result;
  }
-@@ -942,4 +1329,66 @@
+@@ -942,4 +1399,66 @@
  {
      return config.fsi.elastic?solve_fsi_impl<true>(comm,mesh,config):solve_fsi_impl<false>(comm,mesh,config);
  }

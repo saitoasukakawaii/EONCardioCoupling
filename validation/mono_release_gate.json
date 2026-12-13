@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "scope": "full MONO-10–18 production monolithic 0D–1D–3D FSI acceptance (not clinical validation)",
+  "requirements": [
+    {
+      "id": "MONO-10",
+      "implementation": "partial",
+      "candidate_prs": [
+        12,
+        14
+      ],
+      "audit": "mono10_native_fv.json",
+      "description": "Native multi-substep algorithmic sensitivity: artery, vein, junction and viscoelastic history; CFL and limiter branches; full-window field and exchange oracle.",
+      "blocker": "Native local FV/limiter/CFL derivatives are not implemented; reference replays and a general chain rule are not production tangents."
+    },
+    {
+      "id": "MONO-11",
+      "implementation": "partial",
+      "candidate_prs": [
+        13
+      ],
+      "audit": "mono11_native_fsi_action.json",
+      "description": "Converged native FSI exact field Jv and scalable preconditioning, including independent tangent and full linear residual comparisons.",
+      "blocker": "Candidate uses a bounded assembled MUMPS PC; scalable native field solve and outer integration still need qualification."
+    },
+    {
+      "id": "MONO-12",
+      "implementation": "partial",
+      "candidate_prs": [
+        12,
+        14
+      ],
+      "audit": "mono12_arbitrary_ale.json",
+      "description": "General moving native ALE ports, including normal translation, relative transport, pressure work and discrete geometry conservation derivatives.",
+      "blocker": "Native normal-moving ports are not enabled; standalone arbitrary-motion derivative is not native acceptance."
+    },
+    {
+      "id": "MONO-13",
+      "implementation": "in_review",
+      "candidate_prs": [
+        13
+      ],
+      "audit": "mono13_time_maps.json",
+      "description": "Native BDF2 and generalized-alpha consistent pressure/volume tangents, held/ramp, startup and history/restart, stationary and moving geometry.",
+      "blocker": "Candidate high-order port tangents await CI and full scope tests."
+    },
+    {
+      "id": "MONO-14",
+      "implementation": "partial",
+      "candidate_prs": [
+        14
+      ],
+      "audit": "mono14_nested_forcing.json",
+      "description": "Outer and inner inexact Newton tolerances, verified global forcing and consistent fixed/variable operator semantics.",
+      "blocker": "Outer forcing candidate exists; nested physical-domain tolerance control is not implemented."
+    },
+    {
+      "id": "MONO-15",
+      "implementation": "partial",
+      "candidate_prs": [
+        15
+      ],
+      "audit": "mono15_native_domain_teams.json",
+      "description": "Distributed interface with native multi-rank domain teams, explicit ownership, distributed Schur PC and coordinated failure/rollback.",
+      "blocker": "Rank-local synthetic domain actions only; native domain teams and distributed block Schur PC remain."
+    },
+    {
+      "id": "MONO-16",
+      "implementation": "partial",
+      "candidate_prs": [
+        14
+      ],
+      "audit": "mono16_full_monolithic_native.json",
+      "description": "Independent full-state Newton correction and physical conservation, nonlinear convergence, rollback and restart in the real three-domain system.",
+      "blocker": "Synthetic native port-ring verification is narrower than full-field monolithic nonlinear validation."
+    },
+    {
+      "id": "MONO-17",
+      "implementation": "partial",
+      "candidate_prs": [
+        15
+      ],
+      "audit": "mono17_controlled_scaling.json",
+      "description": "Controlled repeated strong and weak scaling with raw wall time, peak memory, iteration counts, accuracy and hardware/software identity.",
+      "blocker": "Synthetic MPI pressure-slot benchmark candidate; no controlled native performance runs or peak-memory evidence."
+    },
+    {
+      "id": "MONO-18",
+      "implementation": "partial",
+      "candidate_prs": [],
+      "audit": "mono18_release.json",
+      "description": "Integrated clean candidate build, versioned package/ABI, documentation and independently audited release evidence.",
+      "blocker": "This gate prevents release acceptance before all preceding requirements are implemented and verified."
+    }
+  ]
+}
