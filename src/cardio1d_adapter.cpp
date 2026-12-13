@@ -38,20 +38,25 @@ void Cardio1DAdapter::restore_checkpoint(const std::string& data) {
     in>>std::ws;if(!in.eof())throw std::invalid_argument("Trailing adapter checkpoint data");
     auto next=net_->cloneCommitted();next->restoreCommitted(payload);
     if((next->time()==0&&n!=0)||(next->time()>0&&n!=port_count()))throw std::invalid_argument("Checkpoint port history mismatch");
-    net_.swap(next);last_work_.swap(work);
+    net_.swap(next);last_work_.swap(work);trial_jacobian_.clear();
 }
 void Cardio1DAdapter::validate_checkpoint_time(double t) const {
     if(net_->time()!=t)throw std::invalid_argument("1D checkpoint clock differs from coupling clock");
 }
 Vector Cardio1DAdapter::advance_waveform(double t,double h,const PressureWaveform& w) {
     const double end=t+h;
-    if(w.start_pa.size()!=port_count()||w.end_pa.size()!=port_count()||
+    if((w.kind!=Waveform::held&&w.kind!=Waveform::linear)||
+       (w.kind==Waveform::held&&w.start_pa!=w.end_pa)||
+       w.start_pa.size()!=port_count()||w.end_pa.size()!=port_count()||
        !std::isfinite(t)||t!=net_->time()||!std::isfinite(h)||h<=0||!std::isfinite(end)||end<=t)
         throw std::invalid_argument("Invalid 1D pressure waveform interval");
     for(const auto* v:{&w.start_pa,&w.end_pa})for(double p:*v)if(!std::isfinite(p))throw TrialFailure("Nonfinite 1D waveform");
-    if(w.kind==Waveform::held||w.start_pa==w.end_pa)return advance(t,h,w.end_pa);
+    if(w.kind==Waveform::held)return advance(t,h,w.end_pa);
+    // Always use the same midpoint waveform grid, even at a flat ramp:
+    // collapsing a flat ramp to held would change the derivative/schedule
+    // discontinuously under an arbitrarily small endpoint perturbation.
     auto candidate=std::make_unique<Cardio1DAdapter>(net_->cloneCommitted(),cfl_,max_substeps_);
-    Vector volume(port_count()),work(port_count());
+    Vector volume(port_count()),work(port_count());Matrix tangent;
     for(std::size_t k=0;candidate->network().time()<end;++k){
         if(k>=max_substeps_)throw TrialFailure("1D waveform subwindow limit");
         const double start=candidate->network().time(),limit=.9*cfl_*candidate->network().maxDt();
@@ -62,13 +67,17 @@ Vector Cardio1DAdapter::advance_waveform(double t,double h,const PressureWavefor
         Vector p(port_count());
         for(std::size_t j=0;j<p.size();++j)p[j]=std::lerp(w.start_pa[j],w.end_pa[j],a);
         auto v=candidate->advance(start,dt,p);
+        if(k==0&&target==end){
+            tangent=candidate->trial_volume_jacobian();
+            for(auto& row:tangent)for(double& x:row)x*=a;
+        }else tangent.clear();
         for(std::size_t j=0;j<p.size();++j){
             volume[j]+=v[j];work[j]+=candidate->last_inward_pressure_work_j()[j];
             if(!std::isfinite(volume[j])||!std::isfinite(work[j]))throw TrialFailure("Nonfinite ramp exchange");
         }
         if(candidate->network().time()!=target)throw TrialFailure("1D waveform clock mismatch");
     }
-    net_.swap(candidate->net_);last_work_.swap(work);return volume;
+    net_.swap(candidate->net_);last_work_.swap(work);trial_jacobian_.swap(tangent);return volume;
 }
 Vector Cardio1DAdapter::advance(double t,double h,const Vector& p) {
     if(!std::isfinite(t)||t!=net_->time()||!std::isfinite(h)||h<=0||!std::isfinite(t+h)||t+h<=t||p.size()!=port_count())
@@ -79,7 +88,7 @@ Vector Cardio1DAdapter::advance(double t,double h,const Vector& p) {
         if(!std::isfinite(p[i])) throw TrialFailure("Nonfinite 1D pressure");
         commands.push_back({net_->ports()[i].node,eon::cardio1d::Control::pressure,p[i]});
     }
-    Vector v(p.size()),work(p.size());
+    Vector v(p.size()),work(p.size());Matrix tangent;
     try {
         const auto r=net_->trialWindow(h,commands,cfl_,max_substeps_);
         if(r.ports.size()!=p.size()||r.startTime!=t||r.endTime!=t+h||r.volumeBefore!=net_->volume())
@@ -98,7 +107,23 @@ Vector Cardio1DAdapter::advance(double t,double h,const Vector& p) {
         const double residual=r.volumeAfter-r.volumeBefore-std::accumulate(v.begin(),v.end(),0.);
         if(!std::isfinite(residual)||std::abs(residual)>tol||std::abs(r.volumeResidual)>tol)
             throw TrialFailure("Native 1D storage balance failed");
-        net_->commit();last_work_.swap(work);return v;
+        // The outgoing characteristic is frozen from the old reconstructed
+        // interior face for one explicit step. Cross-port responses therefore
+        // vanish for THIS substep only. Native dP/dQout includes the wall law
+        // and subcritical state, and Q_in=-Q_out. Do not re-use it for a
+        // subcycled macro window; its previous state depends on all ports.
+        if(r.substeps==1){
+            tangent.assign(p.size(),Vector(p.size()));
+            for(std::size_t j=0;j<p.size();++j){
+                const double d=r.ports[j].fluxState.dPressureDOutflow;
+                const double value=-h/d;
+                if(!(d<0.)||!std::isfinite(d)||!std::isfinite(value)||!(value>0.)){
+                    tangent.clear();break;
+                }
+                tangent[j][j]=value;
+            }
+        }
+        net_->commit();last_work_.swap(work);trial_jacobian_.swap(tangent);return v;
     } catch(const TrialFailure&) {net_->rollback();throw;}
       catch(const std::runtime_error& e) {net_->rollback();throw TrialFailure(std::string("1D integration failed: ")+e.what());}
       catch(...) {net_->rollback();throw;}

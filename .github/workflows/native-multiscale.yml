@@ -4,6 +4,10 @@ on:
     paths:
       - 'tests/native_multiscale/**'
       - 'src/cardio0d_adapter.cpp'
+      - 'src/cardio1d_adapter.cpp'
+      - 'include/eoncardiocoupling/cardio1d_adapter.hpp'
+      - 'include/eoncardiocoupling/coupling.hpp'
+      - 'src/coupling.cpp'
       - 'include/eoncardiocoupling/cardio0d_adapter.hpp'
       - 'include/eoncardiocoupling/linearization.hpp'
       - '.github/workflows/native-multiscale.yml'

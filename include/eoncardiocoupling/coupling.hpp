@@ -39,6 +39,12 @@ public:
     // Optional analytic d(inward volume)/d(end pressure), evaluated on the
     // committed state. Empty means use local finite differences.
     virtual Matrix volume_jacobian(double, double, const PressureWaveform&) const { return {}; }
+    // Optional exact derivative of the most recent successful trial on this
+    // candidate clone (the exact waveform supplied by Coupler). This is an
+    // ephemeral receipt, not accepted history; empty means unavailable.
+    // Coupler only queries it on the candidate of the current evaluation,
+    // and never asks it to differentiate a different interval or pressure.
+    virtual Matrix trial_volume_jacobian() const { return {}; }
     // Versioned, model-specific state AND configuration identity. Unsupported
     // models fail closed, rather than silently writing incomplete checkpoints.
     virtual std::string checkpoint() const;

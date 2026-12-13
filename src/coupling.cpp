@@ -194,6 +194,7 @@ StepReport Coupler::step(double h, const Options& o) {
         for(std::size_t i=0;i<models_.size();++i){
             const auto w=boundary(i,p);const auto m=w.end_pa.size();
             auto jac=o.analytic_jacobian?models_[i]->volume_jacobian(time_,h,w):Matrix{};
+            if(o.analytic_jacobian&&jac.empty())jac=e.models[i]->trial_volume_jacobian();
             if(jac.empty()){
                 jac.assign(m,Vector(m));
                 for(std::size_t k=0;k<m;++k){
