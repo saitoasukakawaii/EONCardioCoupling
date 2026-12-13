@@ -1,0 +1,120 @@
+#include <eoncardiocoupling/cardio0d_adapter.hpp>
+#include <cmath>
+#include <algorithm>
+#include <iomanip>
+#include <iostream>
+using namespace eon::cardio;
+using namespace eon::cardio::coupling;
+namespace li=eon::cardio::coupling::linearization;
+void require(bool b,const char* msg){if(!b)throw std::runtime_error(msg);}
+void near(double a,double b,double abs,double rel,const char* msg){
+    if(!std::isfinite(a)||!std::isfinite(b)||std::abs(a-b)>abs+rel*std::max(std::abs(a),std::abs(b)))
+        throw std::runtime_error(std::string(msg)+": "+std::to_string(a)+" vs "+std::to_string(b));
+}
+Config circuit(double initial=80.){
+    Config c;
+    auto reservoir=[](std::string name,double pressure){
+        Node n;n.name=std::move(name);n.activation=Activation::pressure;n.pext=pressure;return n;
+    };
+    auto storage=[](std::string name,double pressure,double e,double visc){
+        Node n;n.name=std::move(name);n.ep=e;n.s=visc;n.v0=5.;n.vinit=n.v0+pressure/e;return n;
+    };
+    Node j;j.name="J";j.activation=Activation::junction;j.qsource=.05;
+    c.nodes={reservoir("A",90.),storage("S",initial,.3,.03),j,
+             storage("T",65.,.5,.01),reservoir("B",70.),reservoir("fixed",60.)};
+    auto branch=[](std::string name,std::string a,std::string b,double R,double L=0.){
+        Branch x;x.name=std::move(name);x.from=std::move(a);x.to=std::move(b);x.r=R;x.l=L;return x;
+    };
+    c.branches={branch("proximal","A","S",.15,.002),branch("middle","S","J",.7),
+                branch("distal","J","B",.8),branch("side","J","T",1.2),
+                branch("fixed_return","T","fixed",4.),branch("inertial_bypass","T","B",.3,.001)};
+    return c;
+}
+void finite_difference(const Cardio0DAdapter& a,double time,double h,const PressureWaveform& wave){
+    const auto checkpoint=a.checkpoint();
+    const auto J=a.volume_jacobian(time,h,wave);
+    require(J.size()==2&&J[0].size()==2&&std::abs(J[0][1])>1e-14&&std::abs(J[1][0])>1e-14,
+            "analytic multiport response must include cross derivatives");
+    double max_error=0.;
+    constexpr double delta=.25;
+    for(std::size_t j=0;j<2;++j){
+        auto p=wave,m=wave;p.end_pa[j]+=delta;m.end_pa[j]-=delta;
+        if(wave.kind==Waveform::held){p.start_pa=p.end_pa;m.start_pa=m.end_pa;}
+        auto plus=a.clone(),minus=a.clone();
+        const auto vp=plus->advance_waveform(time,h,p),vm=minus->advance_waveform(time,h,m);
+        for(std::size_t i=0;i<2;++i){
+            const double fd=(vp[i]-vm[i])/(2*delta);
+            max_error=std::max(max_error,std::abs(J[i][j]-fd));
+            near(J[i][j],fd,2e-17,2e-6,"exact macro-volume sensitivity");
+        }
+    }
+    require(a.checkpoint()==checkpoint,"pure sensitivity mutated native state");
+    std::cout<<std::setprecision(17)<<"native BE "<<(wave.kind==Waveform::held?"held":"ramp")
+        <<" h="<<h<<" max_abs_J_error_m3_per_Pa="<<max_error<<'\n';
+}
+void residual_and_monolithic(){
+    Cardio0DAdapter a(circuit(),{"A","B"},.002),b(circuit(76.),{"A","B"},.002);
+    const double h=.002;const Vector p{12000.,9000.},pb{p[1],p[0]};
+    Vector x=a.state().p,y=b.state().p;
+    x[1]+=.2;y[3]-=.1;
+    auto aa=a.linearize_be(0.,h,x,p),bb=b.linearize_be(0.,h,y,pb);
+    constexpr double e=1e-3;
+    // Independent centered differentiation of the actual residual API.
+    for(std::size_t k=0;k<x.size();++k){
+        auto xp=x,xm=x;xp[k]+=e;xm[k]-=e;
+        const auto plus=a.linearize_be(0.,h,xp,p),minus=a.linearize_be(0.,h,xm,p);
+        for(std::size_t i=0;i<x.size();++i)near(aa.A[i][k],(plus.residual[i]-minus.residual[i])/(2*e),1e-8,1e-7,"native F_x");
+        for(std::size_t i=0;i<2;++i)near(aa.C[i][k],(plus.volume[i]-minus.volume[i])/(2*e),1e-16,1e-7,"native V_x");
+    }
+    for(std::size_t k=0;k<2;++k){
+        auto pp=p,pm=p;pp[k]+=e;pm[k]-=e;
+        const auto plus=a.linearize_be(0.,h,x,pp),minus=a.linearize_be(0.,h,x,pm);
+        for(std::size_t i=0;i<x.size();++i)near(aa.B[i][k],(plus.residual[i]-minus.residual[i])/(2*e),1e-10,1e-7,"native F_p");
+        for(std::size_t i=0;i<2;++i)near(aa.D[i][k],(plus.volume[i]-minus.volume[i])/(2*e),1e-16,1e-7,"native V_p");
+    }
+    const auto delta=li::solve_condensed({aa,bb},{{0,1},{1,0}},2);
+    Vector pressure=p;
+    for(std::size_t i=0;i<2;++i)pressure[i]+=delta.pressure_pa[i];
+    for(std::size_t i=0;i<x.size();++i){x[i]+=delta.state[0][i];y[i]+=delta.state[1][i];}
+    const Vector reverse{pressure[1],pressure[0]};
+    const auto ra=a.linearize_be(0.,h,x,pressure),rb=b.linearize_be(0.,h,y,reverse);
+    for(auto* z:{&ra,&rb})for(double q:z->residual)near(q,0.,2e-9,0.,"full native BE residual after correction");
+    for(std::size_t i=0;i<2;++i)near(ra.volume[i]+rb.volume[1-i],0.,1e-17,0.,"full native port residual after correction");
+    auto make=[&](){
+        std::vector<std::unique_ptr<Model>> m;m.push_back(a.clone());m.push_back(b.clone());
+        return Coupler(std::move(m),{{"A",{{0,0},{1,1}},p[0]},{"B",{{0,1},{1,0}},p[1]}});
+    };
+    auto exact=make(),fd=make();Options o;o.abs_flow_tol=1e-13;o.rel_flow_tol=1e-10;
+    auto opts=o;opts.analytic_jacobian=false;
+    auto ar=exact.step(h,o),br=fd.step(h,opts);
+    for(std::size_t i=0;i<2;++i){
+        near(ar.pressure_pa[i],pressure[i],1e-6,1e-10,"condensed full residual vs native trial Newton");
+        near(ar.pressure_pa[i],br.pressure_pa[i],1e-6,1e-10,"analytic vs FD native coupling pressure");
+        const auto& z=dynamic_cast<const Cardio0DAdapter&>(exact.model(i));
+        const auto& expected=i==0?x:y;
+        for(std::size_t j=0;j<expected.size();++j)near(z.state().p[j],expected[j],1e-8,1e-10,"recovered native nodal pressure");
+        for(std::size_t j=0;j<2;++j)near(ar.inward_volume_m3[i][j],br.inward_volume_m3[i][j],1e-15,1e-8,"native volume parity");
+    }
+    require(ar.model_trials<br.model_trials,"analytic native tangent did not save model trials");
+    std::cout<<"two native 0D domains: analytic model trials="<<ar.model_trials<<", FD model trials="<<br.model_trials<<'\n';
+}
+int main()try{
+    Cardio0DAdapter a(circuit(),{"A","B"},.002);
+    require(a.supports_linear_be(),"passive linear RLC support");
+    const Vector p{12000.,9000.},end{12400.,9300.};
+    finite_difference(a,0.,.006,{p,p,Waveform::held});
+    finite_difference(a,0.,.0073,{p,end,Waveform::linear});
+    finite_difference(a,0.,.006,{p,p,Waveform::linear});
+    a.advance(0.,.006,p);
+    finite_difference(a,.006,.005,{p,end,Waveform::linear});
+    residual_and_monolithic();
+    auto nonlinear=circuit();nonlinear.branches[0].k=.01;
+    Cardio0DAdapter unsupported(nonlinear,{"A","B"},.002);
+    require(!unsupported.supports_linear_be()&&unsupported.volume_jacobian(0.,.002,{p,p,Waveform::held}).empty(),
+            "unsupported nonlinear BE must use FD fallback");
+    bool refused=false;
+    try{unsupported.linearize_be(0.,.002,unsupported.state().p,p);}catch(const std::invalid_argument&){refused=true;}
+    require(refused,"nonlinear residual API should fail closed");
+    std::cout<<"native analytic macro tangent, internal residual and full correction parity passed\n";
+    return 0;
+}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
