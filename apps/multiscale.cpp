@@ -71,7 +71,7 @@ int main(int argc,char** argv)try{
     check(!fs::exists(out)||fs::is_empty(out),"output directory must be new or empty");
     fs::create_directories(out);
     if(s["periodic"]){
-        run_multiscale_periodic(c,junctions,ds,s,out);
+        run_multiscale_periodic(c,junctions,ds,s,out,zero_configs,config_index);
         return 0;
     }
     std::ofstream interfaces(out/"interfaces.csv"), fields(out/"fields.csv"), lumped(out/"lumped.csv"), ledger(out/"ledger.csv"), exchanges(out/"exchanges.csv");

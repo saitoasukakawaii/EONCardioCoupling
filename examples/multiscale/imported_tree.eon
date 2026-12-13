@@ -1,0 +1,133 @@
+{
+  "version": 2,
+  "settings": {
+    "duration_s": 0.004,
+    "macro_dt_s": 0.0004,
+    "field_stride": 1
+  },
+  "nodes": [
+    {
+      "id": "source",
+      "type": "Pressure",
+      "params": {
+        "P": 80
+      },
+      "x": 20,
+      "y": 100
+    },
+    {
+      "id": "inR",
+      "type": "R",
+      "params": {
+        "R": 0.1
+      },
+      "x": 180,
+      "y": 100
+    },
+    {
+      "id": "tree",
+      "type": "Network1D",
+      "params": {
+        "config": {
+          "blood": {
+            "rho": 1060,
+            "mu": 0.004,
+            "sigma": 0.5
+          },
+          "solver": {
+            "Period": 0.8,
+            "Ccfl": 0.5
+          },
+          "network": [
+            {
+              "label": "root",
+              "sn": 1,
+              "tn": 2,
+              "L": 0.1,
+              "M": 20,
+              "R0": 0.003,
+              "E": 700000,
+              "h0": 0.0003,
+              "Pd": 10000,
+              "inlet": "external"
+            },
+            {
+              "label": "distal",
+              "sn": 2,
+              "tn": 3,
+              "L": 0.1,
+              "M": 20,
+              "R0": 0.003,
+              "E": 700000,
+              "h0": 0.0003,
+              "Pd": 10000,
+              "outletType": "external"
+            }
+          ]
+        }
+      },
+      "x": 340,
+      "y": 100
+    },
+    {
+      "id": "outR",
+      "type": "R",
+      "params": {
+        "R": 0.2
+      },
+      "x": 500,
+      "y": 100
+    },
+    {
+      "id": "sink",
+      "type": "Pressure",
+      "params": {
+        "P": 70
+      },
+      "x": 660,
+      "y": 100
+    }
+  ],
+  "edges": [
+    {
+      "a": {
+        "node": "source",
+        "port": "p"
+      },
+      "b": {
+        "node": "inR",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "inR",
+        "port": "out"
+      },
+      "b": {
+        "node": "tree",
+        "port": "n1"
+      }
+    },
+    {
+      "a": {
+        "node": "tree",
+        "port": "n3"
+      },
+      "b": {
+        "node": "outR",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "outR",
+        "port": "out"
+      },
+      "b": {
+        "node": "sink",
+        "port": "p"
+      }
+    }
+  ]
+}

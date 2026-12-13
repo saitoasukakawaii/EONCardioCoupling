@@ -75,6 +75,33 @@ def audit(root, expect=None):
         need(math.isfinite(m["worst_scaled_error"]) and abs(worst-m["worst_scaled_error"])<=1e-11*max(1.,worst),"independently reconstructed error differs")
         if m["converged"]:need(worst<=1.,"converged flag contradicts waveform")
     else:need(m["worst_scaled_error"] is None and m["stable_cycles"]==0 and not m["converged"],"first beat incorrectly reported converged")
+    _,labels=read_csv(root/"periodic_labels.csv")
+    need([r["channel"] for r in labels]==channel and all(r["object"] for r in labels),"invalid native label map")
+    for r in labels:
+        if r["cell"]!="":
+            need(int(r["cell"])>=0 and math.isfinite(float(r["x_m"])),"invalid cell coordinate")
+    _,history=read_csv(root/"periodic_history.csv")
+    need(len(history)==m["cycles"],"incomplete convergence history")
+    stable=0;steps=0;rejected=0
+    for k,r in enumerate(history,1):
+        need(int(r["cycle"])==k,"history cycle order")
+        current_steps,current_rejected=int(r["accepted_steps"]),int(r["rejected_steps"])
+        need(current_steps>steps and current_rejected>=rejected,"invalid history step counters")
+        steps,rejected=current_steps,current_rejected
+        a,b,c=(float(r[key]) for key in ("inventory_change_m3","external_inward_m3","global_budget_m3"))
+        need(all(math.isfinite(v) for v in (a,b,c)) and abs(a-b-c)<1e-16 and abs(c)<1e-9,"history mass budget")
+        if k==1:
+            need(not r["worst_scaled_error"] and not r["worst_channel"] and not r["worst_phase"],"first beat compared")
+        else:
+            error=float(r["worst_scaled_error"])
+            need(math.isfinite(error) and error>=0 and r["worst_channel"] in channel and 1<=int(r["worst_phase"])<=m["phases"],"invalid history error")
+            stable=stable+1 if error<=1. else 0
+        need(int(r["stable_cycles"])==stable,"inconsistent history stable count")
+        need(stable<m["required_stable_cycles"] or k==m["cycles"],"continued beyond convergence")
+    need(stable==m["stable_cycles"] and steps==m["accepted_steps"] and rejected==m["rejected_steps"],"history summary mismatch")
+    need(abs(float(history[-1]["global_budget_m3"])-budget)<1e-16,"history final budget mismatch")
+    if worst is not None:
+        need(abs(float(history[-1]["worst_scaled_error"])-worst)<=1e-11*max(1.,worst),"history final error mismatch")
     need(max_mass<1e-10,"phase-average interface flow conservation failed")
     return {"status":"pass","converged":m["converged"],"cycles":m["cycles"],"phases":m["phases"],"channels":len(channel),
             "max_scaled_error":worst,"worst_channel":worst_name,"worst_phase_index":worst_phase,

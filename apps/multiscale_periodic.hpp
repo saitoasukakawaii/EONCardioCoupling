@@ -12,6 +12,7 @@
 #include <iostream>
 #include <map>
 #include <numeric>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -83,7 +84,8 @@ inline void write_cycle(const std::filesystem::path& path,const Matrix& rows,con
 } // namespace multiscale_detail
 
 inline void run_multiscale_periodic(Coupler& c,const std::vector<Junction>& junctions,
-    const YAML::Node& ds,const YAML::Node& s,const std::filesystem::path& out){
+    const YAML::Node& ds,const YAML::Node& s,const std::filesystem::path& out,
+    const std::vector<eon::cardio::Config>& zero_configs,const std::vector<std::size_t>& config_index){
     using namespace multiscale_detail;
     const auto cfg=s["periodic"];
     Tolerances a{cfg["pressure_abs_pa"].as<double>(),cfg["flow_abs_m3_s"].as<double>(),
@@ -112,6 +114,57 @@ inline void run_multiscale_periodic(Coupler& c,const std::vector<Junction>& junc
     for(std::size_t k=0;k<physical.values.size();++k)
         channels.push(physical.names[k],physical.kinds[k],physical.values[k],physical.abs[k]);
     if(channels.names.size()*p.phases>2000000)throw std::invalid_argument("Periodic channel budget");
+    // Labels are derived from the exact parsed native Config and the actual
+    // committed mesh order, never guessed from the input module order.
+    struct Label {std::string domain,object,cell,x;};
+    std::map<std::string,Label> labels;
+    auto label=[&](const std::string& key,std::string domain,std::string object,std::string cell={},std::string x={}){
+        for(const auto* value:{&domain,&object,&cell,&x})
+            if(value->find_first_of(",\r\n")!=std::string::npos)throw std::invalid_argument("Invalid periodic label");
+        if(!labels.emplace(key,Label{std::move(domain),std::move(object),std::move(cell),std::move(x)}).second)
+            throw std::logic_error("Duplicate periodic label");
+    };
+    for(const auto& j:junctions){
+        label("p_"+j.name,"",j.name);
+        for(const auto& port:j.ports)label("q_d"+std::to_string(port.model)+"_p"+std::to_string(port.port),
+            std::to_string(port.model),j.name+" / port "+std::to_string(port.port));
+    }
+    for(std::size_t i=0;i<ds.size();++i){
+        const auto d=std::to_string(i),prefix="d"+d+"_";
+        if(dynamic_cast<const Cardio0DAdapter*>(&c.model(i))){
+            const auto& cfg=zero_configs.at(config_index.at(i));
+            for(std::size_t k=0;k<cfg.nodes.size();++k){
+                label(prefix+"p_"+std::to_string(k),d,cfg.nodes[k].name);
+                label(prefix+"v_"+std::to_string(k),d,cfg.nodes[k].name);
+            }
+            for(std::size_t k=0;k<cfg.branches.size();++k)
+                label(prefix+"q_"+std::to_string(k),d,cfg.branches[k].name);
+        }else if(dynamic_cast<const PressureStorage*>(&c.model(i))){
+            const auto name=ds[i]["config"]["name"].as<std::string>();
+            label(prefix+"p_0",d,name);label(prefix+"v_0",d,name);
+        }else{
+            const auto& net=dynamic_cast<const Cardio1DAdapter&>(c.model(i)).network();
+            for(const auto& v:net.committedFields()){
+                const auto vp=prefix+v.label+"_";
+                auto cells=[&](const std::string& field,const Vector& values){
+                    for(std::size_t k=0;k<values.size();++k){
+                        std::ostringstream x;x<<std::setprecision(17)<<v.positionM.at(k);
+                        label(vp+field+std::to_string(k),d,v.label,std::to_string(k),x.str());
+                    }
+                };
+                cells("a_",v.area);cells("q_",v.flow);cells("p_",v.staticPressurePa);cells("prev_a_",v.previousArea);
+            }
+        }
+    }
+    if(labels.size()!=channels.names.size())throw std::logic_error("Periodic label count mismatch");
+    std::ofstream mapping(out/"periodic_labels.csv");
+    mapping<<"channel,domain,object,cell,x_m\n";
+    for(const auto& n:channels.names){
+        const auto& l=labels.at(n);mapping<<n<<','<<l.domain<<','<<l.object<<','<<l.cell<<','<<l.x<<'\n';
+    }
+    mapping.close();if(!mapping)throw std::runtime_error("Cannot write periodic labels");
+    std::ofstream history(out/"periodic_history.csv");
+    history<<std::setprecision(17)<<"cycle,stable_cycles,worst_scaled_error,worst_phase,worst_channel,accepted_steps,rejected_steps,inventory_change_m3,external_inward_m3,global_budget_m3\n";
     const auto start=inventory(c,ds.size());
     Matrix previous,last;
     Options o;o.abs_flow_tol=1e-13;o.rel_flow_tol=1e-9;o.flow_scale_m3_s=1e-5;
@@ -122,8 +175,18 @@ inline void run_multiscale_periodic(Coupler& c,const std::vector<Junction>& junc
     },o,[&](const PeriodicReport& r){
         if(r.accepted_steps>200000)throw TrialFailure("Periodic accepted-step budget");
         previous=std::move(last);last=r.last_cycle;
+        const auto inv=inventory(c,ds.size());
+        const double dv=inv.first-start.first,other=inv.second-start.second;
+        if(!std::isfinite(dv)||!std::isfinite(other))throw TrialFailure("Nonfinite periodic inventory");
+        history<<r.cycles<<','<<r.stable_cycles<<',';
+        if(std::isfinite(r.worst_scaled_error))
+            history<<r.worst_scaled_error<<','<<r.worst_phase+1<<','<<channels.names.at(r.worst_channel);
+        else history<<",,";
+        history<<','<<r.accepted_steps<<','<<r.rejected_steps<<','<<dv<<','<<other<<','<<dv-other<<'\n';
+        if(!history)throw std::runtime_error("Cannot write periodic convergence history");
         std::cout<<"progress "<<r.cycles<<'/'<<p.max_cycles<<std::endl;
     });
+    history.close();if(!history)throw std::runtime_error("Cannot write periodic convergence history");
     const auto stop=inventory(c,ds.size());
     const double budget=(stop.first-start.first)-(stop.second-start.second);
     if(!std::isfinite(budget))throw TrialFailure("Nonfinite periodic mass budget");

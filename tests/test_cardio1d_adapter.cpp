@@ -86,6 +86,182 @@ void multistep_reference(bool vein){
             <<", first volume derivative "<<r.columns[0].inward_volume[0]<<" m3/Pa\n";
     }
 }
+void single_vessel_window_tangent(bool venous,bool visco){
+    // Two cells exercise an interior HLL face, state-dependent CFL and,
+    // when selected, the native elastic-port viscoelastic diffusion solve.
+    auto c=config(venous);c["network"][0]["M"]=2;
+    if(visco){c["network"][0]["phi_visco"]=100.;c["solver"]["couplingElasticViscoPorts"]=true;}
+    auto net=std::make_unique<eon::cardio1d::CoupledNetwork>(c);
+    Cardio1DAdapter model(std::move(net),.8,10000,true);
+    const double h=.15*model.network().maxDt(),p=venous?60.:10000.,scale=venous?.001:1.;
+    for(int k=0;k<5;++k)model.advance(model.network().time(),h,{p+20.*scale,p-7.*scale});
+    const auto saved=model.checkpoint();const auto t=model.network().time();
+    const double window=1.25*model.network().maxDt();
+    PressureWaveform w{{p+25.*scale,p-11.*scale},{p+25.*scale,p-11.*scale},Waveform::held};
+    auto n=model.network().cloneCommitted();
+    using namespace eon::cardio1d;
+    std::vector<PortCommand> commands{{n->ports()[0].node,Control::pressure,w.end_pa[0]},
+                                      {n->ports()[1].node,Control::pressure,w.end_pa[1]}};
+    const auto r=n->trialWindowLinearized(window,commands,.8);
+    check(r.substeps>1&&r.outwardVolumeJacobian.size()==2&&r.areaSensitivity.size()==2&&
+          r.flowSensitivity.size()==2,"smooth single-vessel multi-step tangent unavailable");
+    n->rollback();
+    const auto fd=model.window_sensitivity_reference(t,window,w,{.05*scale,.05*scale});
+    auto trial=model.clone();trial->advance(t,window,w.end_pa);
+    const auto J=trial->trial_volume_jacobian();
+    check(J.size()==2&&fd.primal_substeps==r.substeps,"production single-vessel window tangent receipt");
+    for(std::size_t j=0;j<2;++j){
+        for(std::size_t i=0;i<2;++i){
+            check(J[i][j]==-r.outwardVolumeJacobian[i][j],"native outward sign");
+            const double ref=fd.columns[j].inward_volume[i];
+            check(std::abs(J[i][j]-ref)<=1e-17+2e-3*std::abs(ref),"native multi-step exchange derivative");
+        }
+        const auto& f=fd.columns[j].fields[0];
+        check((r.previousAreaSensitivity.size()==2)==visco,"native visco history receipt");
+        for(std::size_t i=0;i<f.area.size();++i){
+            check(std::abs(r.areaSensitivity[j][i]-f.area[i])<=1e-13+2e-3*std::abs(f.area[i]),"native multi-step area derivative");
+            check(std::abs(r.flowSensitivity[j][i]-f.flow[i])<=1e-13+2e-3*std::abs(f.flow[i]),"native multi-step flow derivative");
+            if(visco)check(std::abs(r.previousAreaSensitivity[j][i]-f.previousArea[i])<=1e-13+2e-3*std::abs(f.previousArea[i]),"native visco previous area derivative");
+        }
+    }
+    check(model.checkpoint()==saved&&trial->clone()->trial_volume_jacobian().empty(),"single-vessel tangent transaction");
+    // A resting venous state has a tied active HLL/CFL branch under
+    // independent pressure perturbation; do not publish a nonsmooth tangent.
+    if(venous&&!visco){
+        auto vein=std::make_unique<CoupledNetwork>(config(true));
+        Cardio1DAdapter resting(std::move(vein),.8,10000,true);
+        resting.advance(0,1.3*resting.network().maxDt(),{60.,60.});
+        check(resting.trial_volume_jacobian().empty(),"resting nonsmooth venous window must retain FD fallback");
+    }
+    std::cout<<"native "<<(venous?"venous":"arterial")<<(visco?" viscoelastic":" elastic")<<" "<<r.substeps
+        <<" CFL steps: state, history and signed volume tangent vs centered replay passed\n";
+}
+void ramp_window_tangent(bool venous,bool visco){
+    auto c=config(venous);c["network"][0]["M"]=2;
+    if(visco){c["network"][0]["phi_visco"]=100.;c["solver"]["couplingElasticViscoPorts"]=true;}
+    using namespace eon::cardio1d;
+    auto net=std::make_unique<CoupledNetwork>(c);
+    Cardio1DAdapter model(std::move(net),.8,10000,true);
+    const double p=venous?60.:10000.,scale=venous?.001:1.,h=.15*model.network().maxDt();
+    for(int k=0;k<5;++k)model.advance(model.network().time(),h,{p+20.*scale,p-7.*scale});
+    const double time=model.network().time(),window=1.25*model.network().maxDt();
+    const auto saved=model.checkpoint();
+    for(bool flat:{false,true}){
+        PressureWaveform w{{p+20.*scale,p-7.*scale},{p+25.*scale,p-11.*scale},Waveform::linear};
+        if(flat)w.start_pa=w.end_pa;
+        Cardio1DAdapter plain(model.network().cloneCommitted(),.8,10000,false);
+        auto copy=model.clone();
+        const auto v=copy->advance_waveform(time,window,w),reference=plain.advance_waveform(time,window,w);
+        const auto& actual=dynamic_cast<const Cardio1DAdapter&>(*copy);
+        check(actual.last_native_substeps()>1&&actual.last_native_substeps()==plain.last_native_substeps(),"ramp substep count parity");
+        check(copy->checkpoint()==plain.checkpoint(),"native ramp transaction differs from legacy midpoint path");
+        for(std::size_t i=0;i<2;++i)check(std::abs(v[i]-reference[i])<1e-19,"native ramp primal exchange parity");
+        auto n=model.network().cloneCommitted();
+        std::vector<PortCommand> commands{{n->ports()[1].node,Control::pressure,w.end_pa[1]},
+                                         {n->ports()[0].node,Control::pressure,w.end_pa[0]}};
+        const auto r=n->trialRampLinearized(window,commands,w.start_pa,.8);
+        n->rollback();
+        const auto J=copy->trial_volume_jacobian();
+        check(J.size()==2&&r.outwardVolumeJacobian.size()==2&&r.outwardWorkJacobian.size()==2&&
+              r.areaSensitivity.size()==2&&r.flowSensitivity.size()==2,"native ramp tangent missing");
+        const auto fd=model.window_sensitivity_reference(time,window,w,{.05*scale,.05*scale});
+        for(std::size_t j=0;j<2;++j){
+            for(std::size_t i=0;i<2;++i){
+                check(J[i][j]==-r.outwardVolumeJacobian[i][j],"native ramp derivative sign");
+                const double ref=fd.columns[j].inward_volume[i],work=fd.columns[j].pressure_work[i];
+                check(std::abs(J[i][j]-ref)<=1e-17+2e-3*std::abs(ref),"native ramp volume derivative");
+                check(std::abs(-r.outwardWorkJacobian[i][j]-work)<=1e-13+2e-3*std::abs(work),"native ramp pressure-work derivative");
+            }
+            const auto& f=fd.columns[j].fields[0];
+            for(std::size_t i=0;i<f.area.size();++i){
+                check(std::abs(r.areaSensitivity[j][i]-f.area[i])<=1e-13+2e-3*std::abs(f.area[i]),"native ramp area derivative");
+                check(std::abs(r.flowSensitivity[j][i]-f.flow[i])<=1e-13+2e-3*std::abs(f.flow[i]),"native ramp flow derivative");
+                if(visco)check(std::abs(r.previousAreaSensitivity[j][i]-f.previousArea[i])<=1e-13+2e-3*std::abs(f.previousArea[i]),"native ramp history derivative");
+            }
+        }
+        check(model.checkpoint()==saved&&copy->clone()->trial_volume_jacobian().empty(),"native ramp reference isolation");
+        std::cout<<"native "<<(venous?"venous":"arterial")<<(visco?" visco":" elastic")
+                 <<(flat?" flat":" linear")<<" ramp: "<<r.substeps<<" substeps, state/volume/work tangent passed\n";
+    }
+}
+void junction_tangent(){
+    using namespace eon::cardio1d;
+    // Independently solve the full nonlinear 2n+1 system for a constant
+    // wave-speed law. The oracle does not call the scalar head elimination.
+    for(std::size_t n:{2u,3u,4u}){
+        std::vector<JunctionLinearizationFace> faces(n);Vector base(2*n+1),w(n);
+        double total=0.;
+        for(std::size_t i=0;i<n;++i){
+            const double A=.9+.1*i,c=2.+.2*i,R=.15*i,q=i+1<n?.07*(i+1):-total;
+            if(i+1<n)total+=q;
+            w[i]=q/A+c*std::log(A);
+            const double H=1.1;
+            faces[i]={{A,q,c,w[i],w[i],H},1.,R,A,q,c,"synthetic",End::outlet};
+            base[i]=A;base[n+i]=q;base[2*n]=H;
+        }
+        auto residual=[&](const Vector& x,const Vector& wi){
+            Vector r(2*n+1);
+            for(std::size_t i=0;i<n;++i){
+                const auto& f=faces[i];const auto& z=f.state;
+                const double offset=z.head-z.waveSpeed*z.waveSpeed*std::log(z.area)+
+                    f.resistance*z.outflow-.5*std::pow(z.outflow/z.area,2);
+                const double a=x[i],q=x[n+i],u=q/a;
+                r[i]=u+z.waveSpeed*std::log(a)-wi[i];
+                r[n+i]=offset+z.waveSpeed*z.waveSpeed*std::log(a)-f.resistance*q+.5*u*u-x[2*n];
+                r[2*n]+=q;
+            }
+            return r;
+        };
+        auto root=[&](const Vector& wi){
+            auto x=base;for(int k=0;k<8;++k){
+                auto r=residual(x,wi);double norm=0.;for(double a:r)norm=std::max(norm,std::abs(a));
+                if(norm<1e-13)return x;
+                Matrix J(x.size(),Vector(x.size()));
+                for(std::size_t j=0;j<x.size();++j){
+                    auto lo=x,hi=x;lo[j]-=1e-6;hi[j]+=1e-6;
+                    const auto l=residual(lo,wi),h=residual(hi,wi);
+                    for(std::size_t i=0;i<x.size();++i)J[i][j]=(h[i]-l[i])/2e-6;
+                }
+                for(auto& a:r)a=-a;
+                const auto dx=solveDense(J,r);
+                for(std::size_t i=0;i<x.size();++i)x[i]+=dx[i];
+            }
+            throw std::runtime_error("independent nonlinear junction oracle failed");
+        };
+        const auto tangent=linearizeJunction(2,faces);
+        for(std::size_t j=0;j<n;++j){
+            auto lo=w,hi=w;lo[j]-=1e-5;hi[j]+=1e-5;
+            const auto l=root(lo),h=root(hi);
+            for(std::size_t i=0;i<n;++i){
+                check(std::abs(tangent.area[i][j]-(h[i]-l[i])/2e-5)<2e-8,"implicit junction area vs nonlinear replay");
+                check(std::abs(tangent.outflow[i][j]-(h[n+i]-l[n+i])/2e-5)<2e-8,"implicit junction flow vs nonlinear replay");
+            }
+            check(std::abs(tangent.commonHead[j]-(h[2*n]-l[2*n])/2e-5)<2e-8,"implicit junction head vs nonlinear replay");
+        }
+    }
+    // Actual native bifurcation receipt at the accepted local root.
+    auto c=YAML::Load(R"(
+blood: {rho: 1060, mu: 0.004, sigma: 0.5}
+solver: {Period: 1.0, Ccfl: 0.5}
+network:
+  - {label: parent, sn: 1, tn: 2, L: 0.1, M: 2, R0: 0.003, E: 700000, h0: 0.0003, Pd: 10000, inlet: external}
+  - {label: daughter1, sn: 2, tn: 3, L: 0.1, M: 2, R0: 0.003, E: 700000, h0: 0.0003, Pd: 10000, outletType: external}
+  - {label: daughter2, sn: 2, tn: 4, L: 0.1, M: 2, R0: 0.003, E: 700000, h0: 0.0003, Pd: 10000, outletType: external}
+)");
+    CoupledNetwork net(c);
+    std::vector<PortCommand> commands;
+    for(const auto& p:net.ports())commands.push_back({p.node,Control::pressure,10000.});
+    const auto before=net.checkpointCommitted();const double dt=.15*net.maxDt();
+    const auto r=net.trialWindowLinearized(dt,commands,.8);
+    check(r.lastJunctionTangentsComplete&&r.lastJunctionTangents.size()==1,"native bifurcation tangent missing");
+    const auto& j=r.lastJunctionTangents[0];
+    check(j.node==2&&j.faces.size()==3&&j.area.size()==3&&j.outflow.size()==3,"native bifurcation topology");
+    check(j.faces[0].vessel=="parent"&&j.faces[0].end==End::outlet,"native parent sign");
+    check(j.faces[1].end==End::inlet&&j.faces[2].end==End::inlet,"native daughter signs");
+    check(r.outwardVolumeJacobian.empty(),"local junction receipt must not masquerade as network-window tangent");
+    net.rollback();check(net.checkpointCommitted()==before,"native bifurcation receipt rollback");
+    std::cout<<"native junction local implicit tangent: 2/3/4-face nonlinear oracle and actual bifurcation receipt passed\n";
+}
 void native(bool vein) {
     auto net=std::make_unique<eon::cardio1d::CoupledNetwork>(config(vein));
     const double p=vein?60.:10000.,dp=vein?0.02:10.,v0=net->volume();
@@ -169,4 +345,4 @@ void native(bool vein) {
                       dynamic_cast<const Cardio1DAdapter&>(restarted.model(0))),"coupled restart physical fields");
     std::cout<<(vein?"vein":"artery")<<" native tests passed, residual "<<final_residual<<" m3\n";
 }
-int main()try{exact_single_substep(false);exact_single_substep(true);multistep_reference(false);multistep_reference(true);native(false);native(true);return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+int main()try{exact_single_substep(false);exact_single_substep(true);multistep_reference(false);multistep_reference(true);single_vessel_window_tangent(false,false);single_vessel_window_tangent(true,false);single_vessel_window_tangent(false,true);single_vessel_window_tangent(true,true);ramp_window_tangent(false,false);ramp_window_tangent(true,false);ramp_window_tangent(false,true);ramp_window_tangent(true,true);junction_tangent();native(false);native(true);return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

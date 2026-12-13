@@ -8,6 +8,8 @@ on:
       - 'tests/*multiscale_gui*'
       - 'tests/test_multiscale_graph.py'
       - 'tests/test_multiscale_storage.cpp'
+      - 'tests/audit_multiscale_two_beat.py'
+      - 'src/cardio1d_adapter.cpp'
       - 'include/eoncardiocoupling/storage_port.hpp'
       - 'CMakeLists.txt'
       - '.github/workflows/multiscale-gui.yml'
@@ -48,6 +50,13 @@ jobs:
       - run: python3 tools/multiscale_graph.py examples/multiscale/direct_storage.eon --out direct-storage.json
       - run: build/eon-multiscale direct-storage.json direct-storage-output
       - run: python3 tests/audit_multiscale_gui.py direct-storage-output
+      - run: python3 tools/multiscale_graph.py examples/multiscale/imported_tree.eon --out tree.json
+      - run: build/eon-multiscale tree.json tree-output
+      - run: python3 tests/audit_multiscale_gui.py tree-output
+      - run: python3 tools/multiscale_graph.py examples/multiscale/two_beat_closed_loop.eon --out two-beat.json
+      - run: build/eon-multiscale two-beat.json two-beat-output
+      - run: python3 tests/audit_multiscale_gui.py two-beat-output
+      - run: python3 tests/audit_multiscale_two_beat.py two-beat-output
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -61,3 +70,7 @@ jobs:
             closed-loop-output/
             direct-storage.json
             direct-storage-output/
+            tree.json
+            tree-output/
+            two-beat.json
+            two-beat-output/
