@@ -47,13 +47,14 @@ int main(int argc,char** argv)try{
     }
     Coupler c(std::move(models),junctions);
     fs::path out(argv[2]);fs::create_directories(out);
-    std::ofstream interfaces(out/"interfaces.csv"), fields(out/"fields.csv"), lumped(out/"lumped.csv"), ledger(out/"ledger.csv");
-    check(interfaces&&fields&&lumped&&ledger,"cannot open output");
-    for(auto* f:{&interfaces,&fields,&lumped,&ledger})*f<<std::setprecision(17);
+    std::ofstream interfaces(out/"interfaces.csv"), fields(out/"fields.csv"), lumped(out/"lumped.csv"), ledger(out/"ledger.csv"), exchanges(out/"exchanges.csv");
+    check(interfaces&&fields&&lumped&&ledger&&exchanges,"cannot open output");
+    for(auto* f:{&interfaces,&fields,&lumped,&ledger,&exchanges})*f<<std::setprecision(17);
     interfaces<<"time_s,junction,pressure_pa,residual_m3,iterations,rejected_steps\n";
     fields<<"time_s,domain,vessel,cell,x_m,area_m2,flow_m3_s,pressure_pa\n";
     lumped<<"time_s,domain,name,quantity,value_si\n";
     ledger<<"t0_s,t1_s,domain,delta_storage_m3,port_inward_m3,other_inward_m3,residual_m3\n";
+    exchanges<<"t0_s,t1_s,junction,domain,port,inward_volume_m3\n";
     auto inventory=[&](){
         std::vector<double> v;
         for(std::size_t i=0;i<ds.size();++i){
@@ -96,6 +97,8 @@ int main(int argc,char** argv)try{
             const auto after=inventory();check(r.end_s<=target&&r.end_s>r.start_s,"invalid accepted clock");
             for(std::size_t j=0;j<junctions.size();++j)
                 interfaces<<r.end_s<<','<<junctions[j].name<<','<<r.pressure_pa.at(j)<<','<<r.junction_volume_residual_m3.at(j)<<','<<r.newton_iterations<<','<<r.rejected_steps<<'\n';
+            for(const auto& j:junctions)for(const auto& e:j.ports)
+                exchanges<<r.start_s<<','<<r.end_s<<','<<j.name<<','<<e.model<<','<<e.port<<','<<r.inward_volume_m3.at(e.model).at(e.port)<<'\n';
             for(std::size_t i=0;i<ds.size();++i){
                 const auto& v=r.inward_volume_m3.at(i);const double q=std::accumulate(v.begin(),v.end(),0.);
                 const double dv=after[i]-before[i],other=external(i)-ex[i];
@@ -106,8 +109,8 @@ int main(int argc,char** argv)try{
         std::cout<<"progress "<<k<<'/'<<windows<<std::endl;
     }
     check(c.time_s()==end,"incomplete time horizon");
-    interfaces.close();fields.close();lumped.close();ledger.close();
-    check(interfaces&&fields&&lumped&&ledger,"output write failure");
+    interfaces.close();fields.close();lumped.close();ledger.close();exchanges.close();
+    check(interfaces&&fields&&lumped&&ledger&&exchanges,"output write failure");
     std::ofstream done(out/"complete.json");done<<"{\"status\":\"completed\",\"accepted_steps\":"<<count<<"}\n";done.close();
     check(bool(done),"completion receipt write failed");return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
