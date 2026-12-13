@@ -41,7 +41,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: saitoasukakawaii/EONCardio1D
-          ref: caad57ca3867f4d99970c590519f59176d390bbc
+          ref: 2515d1f1d9487499c12ac8f14ae8bebbd9868ba6
           path: upstream-cardio1d
           persist-credentials: false
       - uses: actions/checkout@v4
@@ -50,10 +50,10 @@ jobs:
           ref: 01d285332ca03dda19558f3aeb7b230e3ce13f57
           path: upstream-cardio0d
           persist-credentials: false
-      - name: Apply accepted-state clone overlay
+      - name: Apply accepted-state clone and restart overlay
         run: |
-          git -C upstream-cardio1d apply --check "$PWD/patches/cardio1d-clone-6e477b82.patch"
-          git -C upstream-cardio1d apply "$PWD/patches/cardio1d-clone-6e477b82.patch"
+          git -C upstream-cardio1d apply --check "$PWD/patches/cardio1d-state-2515d1f1.patch"
+          git -C upstream-cardio1d apply "$PWD/patches/cardio1d-state-2515d1f1.patch"
       - run: sudo apt-get update && sudo apt-get install -y gfortran libeigen3-dev libfftw3-dev libyaml-cpp-dev libjsoncpp-dev pkg-config
       - run: cmake -S . -B build-native -DCMAKE_BUILD_TYPE=Release -DEON_CARDIO1D_SOURCE_DIR="$PWD/upstream-cardio1d" -DEON_CARDIO0D_SOURCE_DIR="$PWD/upstream-cardio0d" -DHREATS_NATIVE=OFF -DHREATS_STRICT_FP=ON -DUSE_OpenMP=OFF -DEONCARDIO1D_ALLOW_FETCH_DEPS=OFF
       - run: cmake --build build-native --target test_cardio1d_adapter test_native_closed_loop --parallel 2

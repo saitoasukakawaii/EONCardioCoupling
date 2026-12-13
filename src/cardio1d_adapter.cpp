@@ -4,6 +4,9 @@
 #include <limits>
 #include <numeric>
 #include <utility>
+#include <iomanip>
+#include <locale>
+#include <sstream>
 
 namespace eon::cardio::coupling {
 Cardio1DAdapter::Cardio1DAdapter(std::unique_ptr<eon::cardio1d::CoupledNetwork> net,
@@ -15,6 +18,30 @@ std::size_t Cardio1DAdapter::port_count() const noexcept{return net_->ports().si
 std::unique_ptr<Model> Cardio1DAdapter::clone() const {
     auto result=std::make_unique<Cardio1DAdapter>(net_->cloneCommitted(),cfl_,max_substeps_);
     result->last_work_=last_work_;return result;
+}
+std::string Cardio1DAdapter::checkpoint() const {
+    std::ostringstream out;out.imbue(std::locale::classic());
+    out<<std::setprecision(std::numeric_limits<double>::max_digits10)
+       <<"CARDIO1D 1 "<<cfl_<<' '<<max_substeps_<<' '<<last_work_.size()<<' ';
+    for(double x:last_work_){if(!std::isfinite(x))throw std::runtime_error("Nonfinite port work");out<<x<<' ';}
+    out<<std::quoted(net_->checkpointCommitted());
+    return out.str();
+}
+void Cardio1DAdapter::restore_checkpoint(const std::string& data) {
+    std::istringstream in(data);in.imbue(std::locale::classic());
+    std::string tag,payload;int version=0;double cfl=0;std::size_t max_steps=0,n=0;
+    if(!(in>>tag>>version>>cfl>>max_steps>>n)||tag!="CARDIO1D"||version!=1||
+       cfl!=cfl_||max_steps!=max_substeps_||(n!=0&&n!=port_count()))
+        throw std::invalid_argument("Incompatible 1D adapter checkpoint");
+    Vector work(n);for(double& x:work)if(!(in>>x)||!std::isfinite(x))throw std::invalid_argument("Invalid port work");
+    if(!(in>>std::quoted(payload)))throw std::invalid_argument("Missing native 1D checkpoint");
+    in>>std::ws;if(!in.eof())throw std::invalid_argument("Trailing adapter checkpoint data");
+    auto next=net_->cloneCommitted();next->restoreCommitted(payload);
+    if((next->time()==0&&n!=0)||(next->time()>0&&n!=port_count()))throw std::invalid_argument("Checkpoint port history mismatch");
+    net_.swap(next);last_work_.swap(work);
+}
+void Cardio1DAdapter::validate_checkpoint_time(double t) const {
+    if(net_->time()!=t)throw std::invalid_argument("1D checkpoint clock differs from coupling clock");
 }
 Vector Cardio1DAdapter::advance_waveform(double t,double h,const PressureWaveform& w) {
     const double end=t+h;
