@@ -70,7 +70,7 @@ jobs:
             -DEON_COUPLING_EONSIM_SOURCE_DIR="$PWD/upstream-eonsim" \
             -DEON_CARDIO0D_SOURCE_DIR="$PWD/upstream-cardio0d" -DEON_CARDIO0D_NUMERIC_ONLY=ON \
             -DEON_CARDIO1D_SOURCE_DIR="$PWD/upstream-cardio1d" \
-            -DEON_MULTISCALE_RUNTIME_ROOT="$CONDA_PREFIX" \
+            -DEON_MULTISCALE_RUNTIME_ROOT="$CONDA_PREFIX" -DEON_COUPLING_PETSC=ON \
             -DEONCARDIO1D_EIGEN_INCLUDE_DIR=/usr/include/eigen3 -DEONCARDIO1D_ALLOW_FETCH_DEPS=OFF \
             -DHREATS_NATIVE=OFF -DHREATS_STRICT_FP=ON -DUSE_OpenMP=OFF -DUSE_TRANSPORT=OFF -DUSE_ADIOS2=OFF \
             -DEONSIM_VERIFY_LOCKED_RUNTIME=ON -DEONSIM_BLAS_LAPACK_PROVIDER=OPENBLAS \
@@ -90,8 +90,8 @@ jobs:
           PY
           python3 upstream-eonsim/cases/fsi/generate_domains.py --output build-multiscale/case
           python3 tools/generate_fsi_multiport.py build-multiscale/case build-multiscale/case-multi
-          mpiexec -n 1 build-multiscale/test_native_multiscale build-multiscale/case-multi/case.yaml build-multiscale/rank1
-          mpiexec -n 2 build-multiscale/test_native_multiscale build-multiscale/case-multi/case.yaml build-multiscale/rank2
+          mpiexec -n 1 build-multiscale/test_native_multiscale build-multiscale/case-multi/case.yaml build-multiscale/rank1 petsc-schur
+          mpiexec -n 2 build-multiscale/test_native_multiscale build-multiscale/case-multi/case.yaml build-multiscale/rank2 petsc-schur
           python3 tests/native_multiscale/audit.py build-multiscale/rank1/multiscale.csv build-multiscale/rank2/multiscale.csv build-multiscale/audit.json
       - uses: actions/upload-artifact@v4
         if: always()

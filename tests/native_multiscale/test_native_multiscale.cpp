@@ -48,7 +48,9 @@ network:
 )"));
 }
 int main(int argc,char** argv){
-    if(argc!=3)return 2;
+    if(argc!=3&&argc!=4)return 2;
+    const bool use_schur=argc==4&&std::string(argv[3])=="petsc-schur";
+    if(argc==4&&!use_schur)return 2;
     const auto file=fs::absolute(argv[1]),root=fs::absolute(argv[2]);
     if(PetscInitialize(&argc,&argv,nullptr,nullptr))return 2;
     MPI_Comm comm=PETSC_COMM_WORLD;int rank=0,size=0,status=0;
@@ -74,12 +76,24 @@ int main(int argc,char** argv){
                 {"arterial_1d_fsi",{{1,1},{2,0}},.15},{"return_fsi_0d",{{2,1},{0,1}},.10}});
         };
         auto c=make(),replay=make();
+        // New solver path is compared to a full reduced dense reference,
+        // not just accepted on the basis of a small preconditioned residual.
+        std::unique_ptr<Coupler> dense;
+        if(use_schur)dense=std::make_unique<Coupler>(make());
         const auto one_volume=[](const Coupler& x){return dynamic_cast<const Cardio1DAdapter&>(x.model(1)).network().volume();};
         const auto zero_volume=[](const Coupler& x){return dynamic_cast<const Cardio0DAdapter&>(x.model(0)).storage_change_m3();};
         const double initial_1d=one_volume(c);
         double initial_3d=0.,last_3d=0.,total_budget=0.,max_global=0.,activity_1d=0.,activity_3d=0.;
         Options o;o.pressure_scale_pa=1.;o.flow_scale_m3_s=.01;
         o.abs_flow_tol=1e-10;o.rel_flow_tol=1e-8;o.fd_relative_step=1e-5;
+        const auto dense_options=o;
+        if(use_schur){
+            o.linear_solver=LinearSolver::petsc_gmres;
+            o.petsc_preconditioner=PetscPreconditioner::interface_schur;
+            o.schur_retained_junctions={1,2}; // both native FSI attachments
+            o.schur_interior_block_size=1;
+        }
+        std::size_t linear_iterations=0;
         std::ofstream raw;
         if(rank==0){
             raw.open(root/"multiscale.csv");
@@ -92,6 +106,16 @@ int main(int argc,char** argv){
             if(k==2){std::stringstream cp;c.save_checkpoint(cp);replay.load_checkpoint(cp);}
             const double z0=zero_volume(c),v0=one_volume(c);
             const auto r=c.step(h,o);
+            linear_iterations+=r.linear_iterations;
+            if(dense){
+                const auto d=dense->step(h,dense_options);
+                require(d.pressure_pa.size()==r.pressure_pa.size(),"dense/Schur interface shape");
+                for(std::size_t j=0;j<r.pressure_pa.size();++j)
+                    require(std::abs(r.pressure_pa[j]-d.pressure_pa[j])<1e-6,"native Schur pressure differs from dense");
+                for(std::size_t i=0;i<r.inward_volume_m3.size();++i)
+                    for(std::size_t k=0;k<r.inward_volume_m3[i].size();++k)
+                        require(std::abs(r.inward_volume_m3[i][k]-d.inward_volume_m3[i][k])<1e-11,"native Schur volume differs from dense");
+            }
             const auto& z=dynamic_cast<const Cardio0DAdapter&>(c.model(0));
             const auto& one=dynamic_cast<const Cardio1DAdapter&>(c.model(1));
             const auto& fsi=dynamic_cast<const EonSimFsiAdapter&>(c.model(2));
@@ -145,7 +169,9 @@ int main(int argc,char** argv){
             ++k;
         }
         require(activity_1d>1e-9&&activity_3d>1e-9,"nontrivial native transport through both spatial models");
-        if(rank==0){raw.close();require(bool(raw),"raw multiscale evidence write");
+        if(use_schur)require(linear_iterations>0,"native PETSc interface Schur was not exercised");
+        if(rank==0){
+            if(use_schur)std::cout<<"native three-domain PETSc Schur vs dense passed, linear_iterations="<<linear_iterations<<'\n';raw.close();require(bool(raw),"raw multiscale evidence write");
             std::cout<<std::setprecision(17)<<"native 0D-1D-3D ring, four windows, ranks="<<size
                 <<" max_inventory_drift_m3="<<max_global<<" activity_1d_m3="<<activity_1d
                 <<" activity_3d_m3="<<activity_3d<<" cumulative_budget_m3="<<total_budget<<'\n';}

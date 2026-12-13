@@ -28,7 +28,9 @@ void validate(const Options& o) {
         (o.waveform != Waveform::held && o.waveform != Waveform::linear) ||
         (o.linear_solver != LinearSolver::dense && o.linear_solver != LinearSolver::sparse_gmres &&
          o.linear_solver != LinearSolver::petsc_gmres) ||
-        (o.petsc_preconditioner!=PetscPreconditioner::jacobi&&o.petsc_preconditioner!=PetscPreconditioner::ilu))
+        (o.petsc_preconditioner!=PetscPreconditioner::jacobi&&o.petsc_preconditioner!=PetscPreconditioner::ilu&&
+         o.petsc_preconditioner!=PetscPreconditioner::interface_schur) ||
+        (o.sparse_preconditioner!=SparsePreconditioner::jacobi&&o.sparse_preconditioner!=SparsePreconditioner::interface_schur))
         throw std::invalid_argument("Invalid coupling Newton options");
 #ifndef EON_COUPLING_HAS_PETSC
     if(o.linear_solver==LinearSolver::petsc_gmres)throw std::invalid_argument("PETSc backend was not built");
@@ -122,6 +124,14 @@ StepReport Coupler::step(double h, const Options& o) {
         throw std::invalid_argument("Unrepresentable coupling interval");
     h = end - time_;
     const std::size_t n = junctions_.size();
+    const bool sparse_schur=o.sparse_preconditioner==SparsePreconditioner::interface_schur;
+    const bool petsc_schur=o.petsc_preconditioner==PetscPreconditioner::interface_schur;
+    if((sparse_schur&&o.linear_solver!=LinearSolver::sparse_gmres)||
+       (petsc_schur&&o.linear_solver!=LinearSolver::petsc_gmres))
+        throw std::invalid_argument("Schur preconditioner selected for inactive linear solver");
+    if(sparse_schur||petsc_schur)detail::InterfaceSchur::validate(n,o);
+    else if(!o.schur_retained_junctions.empty())
+        throw std::invalid_argument("Retained junctions require the interface Schur preconditioner");
     std::size_t evaluations = 0, model_trials = 0, linear_iterations = 0;
     auto boundary = [&](std::size_t i,const Vector& p) {
         PressureWaveform w;w.kind=o.waveform;
