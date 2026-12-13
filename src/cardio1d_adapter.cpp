@@ -9,10 +9,46 @@
 #include <sstream>
 
 namespace eon::cardio::coupling {
+namespace {
+// Upstream releases with native committed-state APIs need not contain the
+// optional MONO held-window tangent overlay. Preserve the ordinary primal
+// path and reject an explicit unsupported opt-in, rather than silently
+// claiming an analytic multi-step derivative.
+template<class Net> constexpr bool has_held_tangent = requires(Net& n,
+    double h,const std::vector<eon::cardio1d::PortCommand>& commands,
+    double cfl,std::size_t steps) {
+    n.trialWindowLinearized(h,commands,cfl,steps).outwardVolumeJacobian;
+};
+template<class Net> constexpr bool has_ramp_tangent = requires(Net& n,
+    double h,const std::vector<eon::cardio1d::PortCommand>& commands,
+    const Vector& start,double cfl,std::size_t steps) {
+    n.trialRampLinearized(h,commands,start,cfl,steps).outwardVolumeJacobian;
+};
+template<class Net> auto native_ramp(Net& net,double h,
+    const std::vector<eon::cardio1d::PortCommand>& commands,const Vector& start,
+    double cfl,std::size_t steps) -> decltype(net.trialWindow(h,commands,cfl,steps)) {
+    if constexpr(has_ramp_tangent<Net>)return net.trialRampLinearized(h,commands,start,cfl,steps);
+    else throw std::invalid_argument("Native 1D ramp tangent API unavailable");
+}
+template<class Net> auto native_window(Net& net,double h,
+    const std::vector<eon::cardio1d::PortCommand>& commands,double cfl,
+    std::size_t steps,bool tangent) {
+    if constexpr(has_held_tangent<Net>){
+        if(tangent)return net.trialWindowLinearized(h,commands,cfl,steps);
+    }else if(tangent)throw std::invalid_argument("Native 1D held-window tangent API unavailable");
+    return net.trialWindow(h,commands,cfl,steps);
+}
+template<class Result> Matrix native_volume_jacobian(const Result& r) {
+    if constexpr(requires {r.outwardVolumeJacobian;})return r.outwardVolumeJacobian;
+    return {};
+}
+}
 Cardio1DAdapter::Cardio1DAdapter(std::unique_ptr<eon::cardio1d::CoupledNetwork> net,
     double cfl,std::size_t max_substeps,bool window_tangent):net_(std::move(net)),cfl_(cfl),max_substeps_(max_substeps),window_tangent_(window_tangent) {
     if(!net_||net_->hasTrial()||net_->ports().empty()||!std::isfinite(cfl_)||cfl_<=0||cfl_>1||!max_substeps_)
         throw std::invalid_argument("Invalid native 1D adapter");
+    if(window_tangent_&&(!has_held_tangent<eon::cardio1d::CoupledNetwork>||!has_ramp_tangent<eon::cardio1d::CoupledNetwork>))
+        throw std::invalid_argument("Native 1D window tangent APIs unavailable");
 }
 std::size_t Cardio1DAdapter::port_count() const noexcept{return net_->ports().size();}
 std::unique_ptr<Model> Cardio1DAdapter::clone() const {
@@ -89,7 +125,7 @@ Vector Cardio1DAdapter::advance_linearized_ramp(double t,double h,const Pressure
         commands.push_back({net_->ports()[i].node,eon::cardio1d::Control::pressure,w.end_pa[i]});
     Vector v(n),work(n);Matrix tangent;
     try{
-        const auto r=net_->trialRampLinearized(h,commands,w.start_pa,cfl_,max_substeps_);
+        const auto r=native_ramp(*net_,h,commands,w.start_pa,cfl_,max_substeps_);
         if(r.startTime!=t||r.endTime!=t+h||r.volumeBefore!=net_->volume()||r.ports.size()!=n||!r.substeps)
             throw std::logic_error("Native 1D ramp contract mismatch");
         if(!std::isfinite(r.volumeAfter)||r.volumeAfter<=0.||!std::isfinite(r.volumeResidual))
@@ -112,9 +148,9 @@ Vector Cardio1DAdapter::advance_linearized_ramp(double t,double h,const Pressure
                 if(!(d<0.)||!std::isfinite(d)||!std::isfinite(value)||!(value>0.)){tangent.clear();break;}
                 tangent[j][j]=value;
             }
-        }else if(!r.outwardVolumeJacobian.empty()){
-            if(r.outwardVolumeJacobian.size()!=n)throw std::logic_error("Native ramp tangent shape");
-            tangent=r.outwardVolumeJacobian;
+        }else if(auto jacobian=native_volume_jacobian(r);!jacobian.empty()){
+            if(jacobian.size()!=n)throw std::logic_error("Native ramp tangent shape");
+            tangent=std::move(jacobian);
             for(auto& row:tangent){
                 if(row.size()!=n)throw std::logic_error("Native ramp tangent row shape");
                 for(auto& x:row){if(!std::isfinite(x))throw TrialFailure("Nonfinite native ramp tangent");x=-x;}
@@ -136,7 +172,7 @@ Vector Cardio1DAdapter::advance(double t,double h,const Vector& p) {
     }
     Vector v(p.size()),work(p.size());Matrix tangent;
     try {
-        const auto r=window_tangent_?net_->trialWindowLinearized(h,commands,cfl_,max_substeps_):net_->trialWindow(h,commands,cfl_,max_substeps_);
+        const auto r=native_window(*net_,h,commands,cfl_,max_substeps_,window_tangent_);
         if(r.ports.size()!=p.size()||r.startTime!=t||r.endTime!=t+h||r.volumeBefore!=net_->volume())
             throw std::logic_error("Native 1D exchange contract mismatch");
         if(!std::isfinite(r.volumeAfter)||r.volumeAfter<=0||!std::isfinite(r.volumeResidual))
@@ -169,9 +205,10 @@ Vector Cardio1DAdapter::advance(double t,double h,const Vector& p) {
                 tangent[j][j]=value;
             }
         }
-        if(r.substeps>1&&!r.outwardVolumeJacobian.empty()){
-            if(r.outwardVolumeJacobian.size()!=p.size())throw std::logic_error("Native arterial tangent shape");
-            tangent=r.outwardVolumeJacobian;
+        auto window_jacobian=native_volume_jacobian(r);
+        if(r.substeps>1&&!window_jacobian.empty()){
+            if(window_jacobian.size()!=p.size())throw std::logic_error("Native arterial tangent shape");
+            tangent=std::move(window_jacobian);
             for(auto& row:tangent){
                 if(row.size()!=p.size())throw std::logic_error("Native arterial tangent row shape");
                 for(auto& value:row){if(!std::isfinite(value))throw TrialFailure("Nonfinite native arterial tangent");value=-value;}

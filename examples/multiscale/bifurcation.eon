@@ -1,0 +1,203 @@
+{
+  "version": 2,
+  "settings": {
+    "duration_s": 0.004,
+    "macro_dt_s": 0.0004,
+    "field_stride": 1
+  },
+  "nodes": [
+    {
+      "id": "up",
+      "type": "Pressure",
+      "params": {
+        "P": 80
+      },
+      "x": 30,
+      "y": 35
+    },
+    {
+      "id": "inR",
+      "type": "R",
+      "params": {
+        "R": 0.1
+      },
+      "x": 205,
+      "y": 35
+    },
+    {
+      "id": "root",
+      "type": "TaperedVessel1D",
+      "params": {
+        "L": 0.01,
+        "M": 10,
+        "Rp": 0.003,
+        "Rd": 0.0028
+      },
+      "x": 380,
+      "y": 35
+    },
+    {
+      "id": "fork",
+      "type": "Junction",
+      "params": {},
+      "x": 555,
+      "y": 35
+    },
+    {
+      "id": "left",
+      "type": "Vessel1D",
+      "params": {
+        "L": 0.01,
+        "M": 10,
+        "R0": 0.0028
+      },
+      "x": 730,
+      "y": 35
+    },
+    {
+      "id": "right",
+      "type": "Vessel1D",
+      "params": {
+        "L": 0.01,
+        "M": 10,
+        "R0": 0.0028
+      },
+      "x": 30,
+      "y": 135
+    },
+    {
+      "id": "leftRCR",
+      "type": "RCR",
+      "params": {
+        "Rp": 0.1,
+        "Rd": 0.8,
+        "C": 1,
+        "Vinit": 75
+      },
+      "x": 205,
+      "y": 135
+    },
+    {
+      "id": "rightRCR",
+      "type": "RCR",
+      "params": {
+        "Rp": 0.1,
+        "Rd": 0.9,
+        "C": 1,
+        "Vinit": 75
+      },
+      "x": 380,
+      "y": 135
+    },
+    {
+      "id": "sinkL",
+      "type": "Pressure",
+      "params": {
+        "P": 70
+      },
+      "x": 555,
+      "y": 135
+    },
+    {
+      "id": "sinkR",
+      "type": "Pressure",
+      "params": {
+        "P": 70
+      },
+      "x": 730,
+      "y": 135
+    }
+  ],
+  "edges": [
+    {
+      "a": {
+        "node": "up",
+        "port": "p"
+      },
+      "b": {
+        "node": "inR",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "inR",
+        "port": "out"
+      },
+      "b": {
+        "node": "root",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "root",
+        "port": "out"
+      },
+      "b": {
+        "node": "fork",
+        "port": "p"
+      }
+    },
+    {
+      "a": {
+        "node": "fork",
+        "port": "p"
+      },
+      "b": {
+        "node": "left",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "fork",
+        "port": "p"
+      },
+      "b": {
+        "node": "right",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "left",
+        "port": "out"
+      },
+      "b": {
+        "node": "leftRCR",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "right",
+        "port": "out"
+      },
+      "b": {
+        "node": "rightRCR",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "leftRCR",
+        "port": "out"
+      },
+      "b": {
+        "node": "sinkL",
+        "port": "p"
+      }
+    },
+    {
+      "a": {
+        "node": "rightRCR",
+        "port": "out"
+      },
+      "b": {
+        "node": "sinkR",
+        "port": "p"
+      }
+    }
+  ]
+}
