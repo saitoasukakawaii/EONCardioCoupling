@@ -1,0 +1,7 @@
+# COUPLE-16–25 development qualification
+
+The baseline COUPLE-01–15 PR was merged after its four CI jobs passed. The native source import is now available: EONCardio1D caad57ca3867f4d99970c590519f59176d390bbc (full source snapshot), with the accepted-state clone patch applied only in the test checkout. Native source is not vendored. EONCardio0D stays pinned at 01d285332ca03dda19558f3aeb7b230e3ce13f57.
+
+This change adds native build/adapter and one-period synthetic biventricular artery/vein closed-loop CI. The test checks port ordering, synchronized time, finite-volume storage balance, junction volume residual and net directional transport. Qualification is pending until CI completes; this is not periodic steady state or published physiological validation. The native 1D main branch is not modified.
+
+Remaining: phase-matched periodic convergence, native high-order waveform and internal-state checkpoint, published waveform reproduction, PETSc backend, real EONSim-new CFD/FSI integration. Do not claim these based on generic mocks.
