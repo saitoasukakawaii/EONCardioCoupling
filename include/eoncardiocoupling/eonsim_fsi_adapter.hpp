@@ -6,7 +6,7 @@
 #include <optional>
 
 namespace eon::cardio::coupling {
-// Native MPI-collective, single fixed pressure port, BE only.
+// Native MPI-collective, ordered fixed pressure ports, BE only.
 // Every clone owns an independent accepted-generation descriptor. Existing
 // native checkpoint roots are immutable; each candidate writes a new root.
 // All communicator ranks must execute the same Coupler sequence and use
@@ -15,7 +15,10 @@ class EonSimFsiAdapter final : public Model {
 public:
     EonSimFsiAdapter(MPI_Comm comm,std::shared_ptr<const eonsim::MeshPartition> mesh,
                      eonsim::Config config,int port_tag,std::filesystem::path workspace);
-    std::size_t port_count() const noexcept override {return 1;}
+    EonSimFsiAdapter(MPI_Comm comm,std::shared_ptr<const eonsim::MeshPartition> mesh,
+                     eonsim::Config config,std::vector<int> port_tags,std::filesystem::path workspace);
+    std::size_t port_count() const noexcept override;
+    const std::vector<int>& port_tags() const noexcept;
     bool supports_parallel_trials() const noexcept override {return false;}
     std::unique_ptr<Model> clone() const override;
     Vector advance(double t,double h,const Vector& pressure_pa) override;
@@ -28,7 +31,9 @@ public:
     double time_s() const noexcept{return time_;}
     int accepted_step() const noexcept{return step_;}
     const std::filesystem::path& checkpoint_directory()const noexcept{return checkpoint_;}
+    // Legacy single-port accessor; empty for multiport domains.
     const std::optional<eonsim::FsiExternalExchange>& exchange()const noexcept{return exchange_;}
+    const std::vector<eonsim::FsiExternalExchange>& exchanges()const noexcept{return exchanges_;}
 private:
     struct Context;
     std::shared_ptr<Context> ctx_;
@@ -36,5 +41,6 @@ private:
     int step_=0;
     std::filesystem::path checkpoint_;
     std::optional<eonsim::FsiExternalExchange> exchange_;
+    std::vector<eonsim::FsiExternalExchange> exchanges_;
 };
 }
