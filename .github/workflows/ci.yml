@@ -21,6 +21,9 @@ jobs:
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build --config Release --parallel
       - run: ctest --test-dir build -C Release --output-on-failure
+      - name: MONO release gate logic tests
+        if: matrix.os == 'ubuntu-latest'
+        run: python3 tools/test_mono_release_gate.py
   cardio0d:
     # Keep dependency-bearing jobs on the same supported image as 1D/PETSc.
     runs-on: ubuntu-24.04
