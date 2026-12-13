@@ -251,7 +251,7 @@ network:
     CoupledNetwork net(c);
     std::vector<PortCommand> commands;
     for(const auto& p:net.ports())commands.push_back({p.node,Control::pressure,10000.});
-    const auto before=net.checkpointCommitted(),dt=.15*net.maxDt();
+    const auto before=net.checkpointCommitted();const double dt=.15*net.maxDt();
     const auto r=net.trialWindowLinearized(dt,commands,.8);
     check(r.lastJunctionTangentsComplete&&r.lastJunctionTangents.size()==1,"native bifurcation tangent missing");
     const auto& j=r.lastJunctionTangents[0];

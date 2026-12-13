@@ -670,11 +670,12 @@ diff --git a/include/eoncardio1d/JunctionTangent.hpp b/include/eoncardio1d/Junct
 new file mode 100644
 --- /dev/null
 +++ b/include/eoncardio1d/JunctionTangent.hpp
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,96 @@
 +#pragma once
 +#include "JunctionAudit.hpp"
 +#include "Multiport.hpp"
 +#include "Port.hpp"
++#include <string>
 +
 +namespace eon::cardio1d {
 +// Frozen actual numerical-flux state of one face. Both flow directions
