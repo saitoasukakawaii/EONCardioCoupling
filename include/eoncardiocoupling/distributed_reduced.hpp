@@ -23,6 +23,8 @@ struct DistributedReducedResult {
     std::size_t first_junction=0;
     Vector owned_pressure_pa,owned_junction_residual_m3;
     std::vector<Vector> local_state,local_internal_residual;
+    // Local domain port corrections in the supplied map order, including aliases.
+    std::vector<Vector> local_port_pressure_pa;
     double global_true_residual_m3=0.,global_full_junction_residual_m3=0.;
     std::size_t iterations=0,matvecs=0,local_pressure_slots=0;
 };
