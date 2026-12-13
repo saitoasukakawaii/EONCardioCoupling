@@ -1,0 +1,8 @@
+execute_process(COMMAND "${EXE}" "${CASE}" OUTPUT_FILE "${CSV}" RESULT_VARIABLE run)
+if(NOT run EQUAL 0)
+  message(FATAL_ERROR "Closed-loop execution failed: ${run}")
+endif()
+execute_process(COMMAND "${PYTHON}" "${VERIFY}" "${CSV}" RESULT_VARIABLE check)
+if(NOT check EQUAL 0)
+  message(FATAL_ERROR "Independent ledger check failed: ${check}")
+endif()

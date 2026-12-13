@@ -1,0 +1,56 @@
+--- a/include/eoncardio1d/CoupledNetwork.hpp
++++ b/include/eoncardio1d/CoupledNetwork.hpp
+@@ -39,6 +39,9 @@
+     double volume() const noexcept;   // committed blood volume, m^3
+     double maxDt() const noexcept;    // committed state CFL limit, including Ccfl
+     bool hasTrial() const noexcept;
++    // Independent snapshot of accepted state, with freshly owned storage.
++    // Reject a pending trial: its mutable fields are not accepted state.
++    std::unique_ptr<CoupledNetwork> cloneCommitted() const;
+     StepResult trialStep(double dt, std::span<const PortCommand> commands);
+     // Piecewise constant commands over an entire macro-step, with CFL subcycling.
+     StepResult trialWindow(double dt, std::span<const PortCommand> commands,
+--- a/CoupledNetwork.cpp
++++ b/CoupledNetwork.cpp
+@@ -91,6 +91,7 @@
+ } // namespace
+ 
+ struct CoupledNetwork::Impl {
++    YAML::Node configuration; // immutable, owned copy for cloning topology
+     std::unique_ptr<VesselPlan> plan;
+     std::vector<NetNode> nodes;
+     std::vector<PortInfo> ports;
+@@ -116,7 +117,7 @@
+         if (!std::isfinite(dt) || dt<=0) throw std::runtime_error("invalid committed CFL limit");
+         return dt;
+     }
+-    explicit Impl(const YAML::Node& config) {
++    explicit Impl(const YAML::Node& config) : configuration(YAML::Clone(config)) {
+ #if defined(USE_TRANSPORT) || defined(USE_ADIOS2)
+         throw std::invalid_argument("transactional adapter requires transport and ADIOS2 disabled");
+ #endif
+@@ -151,6 +152,24 @@
+ double CoupledNetwork::volume() const noexcept { return impl->acceptedVolume; }
+ double CoupledNetwork::maxDt() const noexcept { return impl->acceptedDt; }
+ bool CoupledNetwork::hasTrial() const noexcept { return impl->trial.has_value(); }
++std::unique_ptr<CoupledNetwork> CoupledNetwork::cloneCommitted() const {
++    if (hasTrial()) throw std::logic_error("clone requires accepted 1D state");
++    auto result=std::make_unique<CoupledNetwork>(impl->configuration);
++    auto& dst=*result->impl;
++    const auto& src=*impl;
++    if (dst.plan->view().size()!=src.plan->view().size())
++        throw std::logic_error("cloned 1D topology mismatch");
++    for (std::size_t k=0;k<src.plan->view().size();++k) {
++        SavedVessel saved(*src.plan->view()[k]);
++        saved.restore(*dst.plan->view()[k]);
++    }
++    // Supported nodes are topology-only; dynamic stenosis is rejected.
++    // Do not copy inactive, potentially uninitialized stenosis fields.
++    dst.clock=src.clock;
++    dst.acceptedVolume=src.acceptedVolume;
++    dst.acceptedDt=src.acceptedDt;
++    return result;
++}
+ void CoupledNetwork::rollback() noexcept {
+     auto& i=*impl;
+     if (!i.trial) return;

@@ -1,0 +1,52 @@
+#include <eoncardiocoupling/cardio1d_adapter.hpp>
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <numeric>
+#include <utility>
+
+namespace eon::cardio::coupling {
+Cardio1DAdapter::Cardio1DAdapter(std::unique_ptr<eon::cardio1d::CoupledNetwork> net,
+    double cfl,std::size_t max_substeps):net_(std::move(net)),cfl_(cfl),max_substeps_(max_substeps) {
+    if(!net_||net_->hasTrial()||net_->ports().empty()||!std::isfinite(cfl_)||cfl_<=0||cfl_>1||!max_substeps_)
+        throw std::invalid_argument("Invalid native 1D adapter");
+}
+std::size_t Cardio1DAdapter::port_count() const noexcept{return net_->ports().size();}
+std::unique_ptr<Model> Cardio1DAdapter::clone() const {
+    auto result=std::make_unique<Cardio1DAdapter>(net_->cloneCommitted(),cfl_,max_substeps_);
+    result->last_work_=last_work_;return result;
+}
+Vector Cardio1DAdapter::advance(double t,double h,const Vector& p) {
+    if(!std::isfinite(t)||t!=net_->time()||!std::isfinite(h)||h<=0||!std::isfinite(t+h)||t+h<=t||p.size()!=port_count())
+        throw std::invalid_argument("Invalid 1D interval or port count");
+    std::vector<eon::cardio1d::PortCommand> commands;
+    commands.reserve(port_count());
+    for(std::size_t i=0;i<p.size();++i) {
+        if(!std::isfinite(p[i])) throw TrialFailure("Nonfinite 1D pressure");
+        commands.push_back({net_->ports()[i].node,eon::cardio1d::Control::pressure,p[i]});
+    }
+    Vector v(p.size()),work(p.size());
+    try {
+        const auto r=net_->trialWindow(h,commands,cfl_,max_substeps_);
+        if(r.ports.size()!=p.size()||r.startTime!=t||r.endTime!=t+h||r.volumeBefore!=net_->volume())
+            throw std::logic_error("Native 1D exchange contract mismatch");
+        if(!std::isfinite(r.volumeAfter)||r.volumeAfter<=0||!std::isfinite(r.volumeResidual))
+            throw TrialFailure("Nonfinite native 1D inventory");
+        for(std::size_t i=0;i<p.size();++i) {
+            const auto& port=r.ports[i];
+            if(port.node!=net_->ports()[i].node)throw std::logic_error("Native 1D port ordering changed");
+            if(!std::isfinite(port.meanPressure)||std::abs(port.meanPressure-p[i])>1e-6+1e-8*std::abs(p[i]))
+                throw TrialFailure("Native 1D static pressure mismatch");
+            v[i]=-port.outwardVolume;work[i]=-port.outwardPressureWork;
+            if(!std::isfinite(v[i])||!std::isfinite(work[i]))throw TrialFailure("Nonfinite native 1D exchange");
+        }
+        const double tol=1e-16+1e-10*std::max(r.volumeBefore,r.volumeAfter);
+        const double residual=r.volumeAfter-r.volumeBefore-std::accumulate(v.begin(),v.end(),0.);
+        if(!std::isfinite(residual)||std::abs(residual)>tol||std::abs(r.volumeResidual)>tol)
+            throw TrialFailure("Native 1D storage balance failed");
+        net_->commit();last_work_.swap(work);return v;
+    } catch(const TrialFailure&) {net_->rollback();throw;}
+      catch(const std::runtime_error& e) {net_->rollback();throw TrialFailure(std::string("1D integration failed: ")+e.what());}
+      catch(...) {net_->rollback();throw;}
+}
+}

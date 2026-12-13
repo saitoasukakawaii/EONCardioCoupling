@@ -1,0 +1,33 @@
+name: Coupling CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  core:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build --config Release --parallel
+      - run: ctest --test-dir build -C Release --output-on-failure
+  cardio0d:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONCardio0D
+          ref: 01d285332ca03dda19558f3aeb7b230e3ce13f57
+          path: upstream-cardio0d
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y libyaml-cpp-dev libjsoncpp-dev pkg-config
+      - run: cmake -S . -B build -DEON_CARDIO0D_SOURCE_DIR="$PWD/upstream-cardio0d" -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build --target test_cardio0d_adapter test_cardio0d_closed_loop --config Release --parallel
+      - run: ctest --test-dir build -C Release -R coupling_cardio0d --output-on-failure -V

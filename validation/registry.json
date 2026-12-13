@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {"id": "reference_closed_loop", "status": "locally_verified", "config": "cases/closed_loop.case", "verifier": "tools/verify_closed_loop.py", "metrics": "validation/closed_loop.json"},
+    {"id": "boileau2015", "status": "not_reproduced", "doi": "10.1002/cnm.2732", "dataset_doi": "10.6084/m9.figshare.1586944", "requires": ["published_dataset", "native_1d_solver"]},
+    {"id": "muller_toro2014", "status": "not_reproduced", "requires": ["native_arterial_venous_solver", "published_reference_waveforms"]}
+  ]
+}

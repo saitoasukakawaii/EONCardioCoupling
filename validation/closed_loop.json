@@ -1,0 +1,13 @@
+{
+  "rows": 3000,
+  "end_s": 3.0,
+  "max_junction_residual_m3": 1.6670170884781167e-18,
+  "max_domain_balance_m3": 5.3416015236224315e-20,
+  "max_total_inventory_drift_m3": 1.0842021724855044e-17,
+  "max_cumulative_ledger_error_m3": 1.203025692265062e-18,
+  "min_chamber_m3": 6.172431466779628e-05,
+  "pressure_range_pa": [
+    2834.972897431157,
+    10349.464112165182
+  ]
+}
