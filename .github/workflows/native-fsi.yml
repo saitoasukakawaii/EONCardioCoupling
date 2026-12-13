@@ -111,6 +111,7 @@ jobs:
             mpiexec -n 2 build-fsi/test_eonsim_fsi_tangent build-fsi/case-multi/case.yaml "build-fsi/tangent-${mode}2" "$mode"
             python3 tools/verify_fsi_tangent.py "build-fsi/tangent-${mode}1/tangent.csv" "build-fsi/tangent-${mode}2/tangent.csv" "build-fsi/tangent_${mode}_audit.json" "native FSI port tangent $mode"
           done
+          python3 tools/verify_fsi_tangent.py build-fsi/tangent1/tangent.csv build-fsi/tangent-matrixfree1/tangent.csv build-fsi/tangent_assembled_vs_action_audit.json 'assembled vs native exact action BE tangent'
       - uses: actions/upload-artifact@v4
         if: always()
         with:

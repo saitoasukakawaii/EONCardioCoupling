@@ -242,7 +242,9 @@ Vector EonSimFsiAdapter::advance_waveform(double t,double h,const PressureWavefo
     if(!std::isfinite(r.external_tangent_max_relative_residual)||r.external_tangent_max_relative_residual<0.)
         tangent_ok=false;
     require_all(c.comm,tangent_ok,"Native FSI exact tangent receipt mismatch");
-    if(!entries.empty())agree(c.comm,entries);
+    entries.push_back(r.external_tangent_max_relative_residual);
+    entries.push_back(double(r.external_tangent_action_calls));
+    agree(c.comm,entries);
     // Allocation/validation precedes publishing the local accepted descriptor.
     auto generation=c.published(candidate);
     std::optional<eonsim::FsiExternalExchange> single;
