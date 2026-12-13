@@ -1,0 +1,78 @@
+{
+  "version": 2,
+  "settings": {
+    "duration_s": 0.004,
+    "macro_dt_s": 0.0004,
+    "field_stride": 1
+  },
+  "nodes": [
+    {
+      "id": "supply",
+      "type": "C",
+      "params": {
+        "C": 1,
+        "Vinit": 75,
+        "V0": 0
+      },
+      "x": 50,
+      "y": 100
+    },
+    {
+      "id": "artery",
+      "type": "Vessel1D",
+      "params": {},
+      "x": 250,
+      "y": 100
+    },
+    {
+      "id": "outR",
+      "type": "R",
+      "params": {
+        "R": 0.2
+      },
+      "x": 450,
+      "y": 100
+    },
+    {
+      "id": "sink",
+      "type": "Pressure",
+      "params": {
+        "P": 70
+      },
+      "x": 650,
+      "y": 100
+    }
+  ],
+  "edges": [
+    {
+      "a": {
+        "node": "supply",
+        "port": "p"
+      },
+      "b": {
+        "node": "artery",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "artery",
+        "port": "out"
+      },
+      "b": {
+        "node": "outR",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "outR",
+        "port": "out"
+      },
+      "b": {
+        "node": "sink",
+        "port": "p"
+      }
+    }
+  ]
+}

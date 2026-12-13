@@ -1,7 +1,14 @@
 diff --git a/include/eoncardio1d/CoupledNetwork.hpp b/include/eoncardio1d/CoupledNetwork.hpp
 --- a/include/eoncardio1d/CoupledNetwork.hpp
 +++ b/include/eoncardio1d/CoupledNetwork.hpp
-@@ -19,6 +19,10 @@
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include "Port.hpp"
++#include "JunctionTangent.hpp"
+ #include "Multiport.hpp"
+ #include "Exchange.hpp"
+ #include <memory>
+@@ -19,6 +20,13 @@
      double outwardVolume, volumeResidual; // V_after - V_before + outwardVolume
      std::vector<PortResult> ports;
      std::size_t substeps=0;
@@ -9,10 +16,13 @@ diff --git a/include/eoncardio1d/CoupledNetwork.hpp b/include/eoncardio1d/Couple
 +    // Port Jacobian rows are outward volumes; state matrices are [pressure column][cell].
 +    Matrix outwardVolumeJacobian, areaSensitivity, flowSensitivity, previousAreaSensitivity;
 +    Matrix outwardWorkJacobian;
++    // Local last-substep implicit junction receipts only; not the macro-window network Jacobian.
++    std::vector<JunctionTangent> lastJunctionTangents;
++    bool lastJunctionTangentsComplete=false;
      PortWindowExchange exchange(std::size_t k) const {
          const auto& p=ports.at(k);
          return {startTime,endTime,p.outwardVolume,p.meanPressure,p.outwardPressureWork};
-@@ -43,10 +47,21 @@
+@@ -43,10 +51,21 @@
      bool hasTrial() const noexcept;
      // Copies physical cell fields and viscoelastic history; never exposes a trial.
      std::vector<VesselSnapshot> committedFields() const;
@@ -34,7 +44,7 @@ diff --git a/include/eoncardio1d/CoupledNetwork.hpp b/include/eoncardio1d/Couple
      // Full-window mean static pressure derivatives w.r.t. outward flow.
      // All ports must be flow-controlled. Leaves no pending trial.
      Matrix flowResponse(double dt, const Vector& flows, const Vector& scales,
-@@ -57,7 +72,8 @@
+@@ -57,7 +76,8 @@
      void commitPrepared() noexcept;
  private:
      StepResult trialImpl(double dt, std::span<const PortCommand> commands,
@@ -64,7 +74,46 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
  
  namespace eon::cardio1d {
  namespace {
-@@ -123,6 +127,8 @@
+@@ -77,10 +81,16 @@
+ }
+ // Legacy junction kernels only print some root failures. Independently
+ // check the actual numerical-flux states before the finite-volume update.
+-void auditInternalNodes(const VesselPlan& plan,const std::vector<NetNode>& nodes,double dt,double cfl) {
++void auditInternalNodes(const VesselPlan& plan,const std::vector<NetNode>& nodes,double dt,double cfl,
++    StepResult* receipt=nullptr) {
++    if(receipt){receipt->lastJunctionTangents.clear();receipt->lastJunctionTangentsComplete=true;}
++    bool record=receipt!=nullptr;
++    std::size_t nodeId=0;
+     for(const auto& node:nodes) {
++        ++nodeId;
+         if(node.boundaryType==NodeBase::COUPLED) continue;
+         std::array<JunctionFace,4> faces{};
++        std::vector<JunctionLinearizationFace> linearFaces;
+         std::size_t count=0;
+         auto add=[&](int id,bool inlet) {
+             auto& v=*plan.view().at(id);
+@@ -99,10 +109,20 @@
+             if(!std::isfinite(speed) || speed<=0 || dt>cfl*v.dx/speed)
+                 throw std::runtime_error("internal junction face CFL violation");
+             faces.at(count++)={a,q,c,q/a+v.characteristic(a,face),qi/ai+v.characteristic(ai,face),head};
++            if(record){
++                const double ci=v.getWaveSpeed(ai,v.A0Interface[face],v.betaInterface[face],v.rho);
++                linearFaces.push_back({faces[count-1],v.rho,r,ai,qi,ci,v.name,
++                                       inlet?End::inlet:End::outlet});
++            }
+         };
+         for(int id:node.fatherArteries) add(id,false);
+         for(int id:node.daughterArteries) add(id,true);
+         auditJunction(std::span<const JunctionFace>(faces.data(),count));
++        if(record)try{
++            receipt->lastJunctionTangents.push_back(linearizeJunction(nodeId,std::move(linearFaces)));
++        }catch(const std::runtime_error&){
++            receipt->lastJunctionTangents.clear();receipt->lastJunctionTangentsComplete=false;record=false;
++        }
+     }
+ }
+ PortSample resolve(Artery& v, End end, const PortCommand& command) {
+@@ -123,6 +143,8 @@
  } // namespace
  
  struct CoupledNetwork::Impl {
@@ -73,7 +122,7 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
      std::unique_ptr<VesselPlan> plan;
      std::vector<NetNode> nodes;
      std::vector<PortInfo> ports;
-@@ -148,7 +154,7 @@
+@@ -148,7 +170,7 @@
          if (!std::isfinite(dt) || dt<=0) throw std::runtime_error("invalid committed CFL limit");
          return dt;
      }
@@ -82,7 +131,7 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
  #if defined(USE_TRANSPORT) || defined(USE_ADIOS2)
          throw std::invalid_argument("transactional adapter requires transport and ADIOS2 disabled");
  #endif
-@@ -197,6 +203,69 @@
+@@ -197,6 +219,69 @@
      }
      return snapshots;
  }
@@ -152,7 +201,7 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
  void CoupledNetwork::rollback() noexcept {
      auto& i=*impl;
      if (!i.trial) return;
-@@ -220,8 +289,16 @@
+@@ -220,8 +305,16 @@
                                         double cflFraction, std::size_t maxSubsteps) {
      return trialImpl(dt,commands,true,cflFraction,maxSubsteps);
  }
@@ -170,7 +219,7 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
      rollback(); // all trials start from the same accepted state
      auto& i=*impl;
      const double target=time()+dt;
-@@ -237,6 +314,16 @@
+@@ -237,6 +330,16 @@
              throw std::invalid_argument("unknown, duplicate or nonfinite port command");
          ordered[pos-i.ports.begin()]=&command;
      }
@@ -187,7 +236,7 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
      Impl::Trial saved;
      saved.next=i.clock;
      saved.saved.reserve(i.plan->view().size());
-@@ -246,15 +333,62 @@
+@@ -246,15 +349,62 @@
          StepResult result{time(),target,volume(),0,0,0,{}};
          result.ports.resize(i.ports.size());
          double limit=i.acceptedDt;
@@ -253,8 +302,12 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
              next.dt=h; next.tstart=end; ++next.step;
              auto boundaries=[&] {
                  for (auto* v : i.plan->view()) {
-@@ -269,7 +403,9 @@
-                 auditInternalNodes(*i.plan,i.nodes,h,i.clock.CFL);
+@@ -266,10 +416,12 @@
+                     }
+                 }
+                 solveNodesInTeam(i.plan->data(),i.nodes,next,{},true);
+-                auditInternalNodes(*i.plan,i.nodes,h,i.clock.CFL);
++                auditInternalNodes(*i.plan,i.nodes,h,i.clock.CFL,linearize?&result:nullptr);
                  for (std::size_t k=0;k<i.ports.size();++k) {
                      const auto& port=i.ports[k];
 -                    const auto sample=resolve(*i.plan->view()[i.vesselIds[k]],port.end,*ordered[k]);
@@ -264,7 +317,7 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
                      const auto& v=*i.plan->view()[i.vesselIds[k]];
                      const double faceLimit=i.clock.CFL*v.dx/(std::abs(sample.outflow/sample.area)+sample.waveSpeed);
                      if (!std::isfinite(faceLimit) || h>faceLimit)
-@@ -283,9 +419,33 @@
+@@ -283,9 +435,33 @@
              else i.plan->advanceOneStepSerial(h,boundaries);
              i.plan->validateState(next);
              limit=i.limit(); ++result.substeps;
@@ -613,3 +666,104 @@ new file mode 100644
 +    return value;
 +}
 +} // namespace eon::cardio1d::arterial_tangent
+diff --git a/include/eoncardio1d/JunctionTangent.hpp b/include/eoncardio1d/JunctionTangent.hpp
+new file mode 100644
+--- /dev/null
++++ b/include/eoncardio1d/JunctionTangent.hpp
+@@ -0,0 +1,96 @@
++#pragma once
++#include "JunctionAudit.hpp"
++#include "Multiport.hpp"
++#include "Port.hpp"
++#include <string>
++
++namespace eon::cardio1d {
++// Frozen actual numerical-flux state of one face. Both flow directions
++// point from the vessel into its internal junction, at either axial end.
++struct JunctionLinearizationFace {
++    JunctionFace state;
++    double rho=0., resistance=0.;
++    double interiorArea=0.,interiorOutflow=0.,interiorWaveSpeed=0.;
++    std::string vessel;
++    End end=End::inlet;
++};
++struct JunctionTangent {
++    std::size_t node=0;
++    std::vector<JunctionLinearizationFace> faces;
++    Matrix area, outflow; // rows: faces; columns: outgoing characteristic w
++    Vector commonHead;
++    // Max dimensionless residual of the independently reconstructed local
++    // mass, characteristic and total-head differential equations.
++    double maxRelativeResidual=0.;
++};
++
++// Implicit derivative at a converged subcritical junction root. Use
++// w=q/A+I(A), H=(P-Rq)/rho+0.5(q/A)^2, sum q=0,
++// I'(A)=c/A and P'(A)=rho*c^2/A. Eliminate each area and
++// flow via one shared total-head direction. No nonlinear replay, FD,
++// or dependence on the native root solver's iterative history.
++inline JunctionTangent linearizeJunction(std::size_t node,
++    std::vector<JunctionLinearizationFace> faces){
++    if(faces.size()<2||faces.size()>4)throw std::invalid_argument("unsupported junction degree");
++    const auto n=faces.size();
++    std::vector<JunctionFace> primal;primal.reserve(n);
++    for(const auto& f:faces)primal.push_back(f.state);
++    auditJunction(primal);
++    Vector u(n),k(n),b(n),a(n),g(n);
++    double sum=0.;
++    for(std::size_t i=0;i<n;++i){
++        const auto& f=faces[i];const auto& z=f.state;
++        if(!std::isfinite(f.rho)||f.rho<=0.||!std::isfinite(f.resistance)||f.resistance<0.||
++           !std::isfinite(f.interiorArea)||f.interiorArea<=0.||
++           !std::isfinite(f.interiorOutflow)||!std::isfinite(f.interiorWaveSpeed)||
++           f.interiorWaveSpeed<=0.||std::abs(f.interiorOutflow/f.interiorArea)>=f.interiorWaveSpeed)
++            throw std::runtime_error("invalid junction tangent material/interior state");
++        u[i]=z.outflow/z.area;
++        if(z.waveSpeed-std::abs(u[i])<=1e-8*z.waveSpeed)
++            throw std::runtime_error("junction tangent too near sonic branch");
++        const double r=f.resistance/f.rho,den=z.waveSpeed+r*z.area;
++        k[i]=z.area/den; // positive conductance -dq/dH
++        b[i]=u[i]-r*z.area;
++        a[i]=(z.waveSpeed-u[i])*(den/z.area);
++        g[i]=z.area*((z.waveSpeed+u[i])/den);
++        if(!std::isfinite(k[i])||k[i]<=0.||!std::isfinite(a[i])||a[i]<=0.||
++           !std::isfinite(b[i])||!std::isfinite(g[i])||g[i]<=0.)
++            throw std::runtime_error("invalid junction tangent coefficients");
++        sum+=k[i];
++    }
++    if(!std::isfinite(sum)||sum<=0.)throw std::runtime_error("singular junction head response");
++    JunctionTangent result;result.node=node;
++    result.area.assign(n,Vector(n));result.outflow.assign(n,Vector(n));result.commonHead.resize(n);
++    const auto eps=256.*std::numeric_limits<double>::epsilon();
++    auto residual=[&](double error,double scale){
++        if(!std::isfinite(error)||!std::isfinite(scale)||scale<0.)
++            throw std::runtime_error("nonfinite junction tangent residual");
++        const double norm=std::abs(error)/std::max(scale,std::numeric_limits<double>::min());
++        if(!std::isfinite(norm)||norm>eps)throw std::runtime_error("inconsistent junction tangent");
++        result.maxRelativeResidual=std::max(result.maxRelativeResidual,norm);
++    };
++    for(std::size_t j=0;j<n;++j){
++        const double dh=g[j]/sum;result.commonHead[j]=dh;
++        double mass=0.,scale=0.;
++        for(std::size_t i=0;i<n;++i){
++            const auto& f=faces[i];const auto& z=f.state;
++            const double dw=i==j?1.:0.;
++            const double dA=(dh-b[i]*dw)/a[i];
++            const double dQ=g[i]*dw-k[i]*dh;
++            result.area[i][j]=dA;result.outflow[i][j]=dQ;
++            if(!std::isfinite(dA)||!std::isfinite(dQ)||!std::isfinite(dh))
++                throw std::runtime_error("nonfinite junction response");
++            mass+=dQ;scale+=std::abs(dQ);
++            // Reconstruct the uneliminated equations using the original
++            // variables, not the scalar Schur elimination above.
++            const double wa=(z.waveSpeed-u[i])/z.area*dA,wq=dQ/z.area;
++            residual(wa+wq-dw,std::abs(wa)+std::abs(wq)+std::abs(dw));
++            const double ha=(z.waveSpeed*z.waveSpeed-u[i]*u[i])/z.area*dA;
++            const double hq=(u[i]/z.area-f.resistance/f.rho)*dQ;
++            residual(ha+hq-dh,std::abs(ha)+std::abs(hq)+std::abs(dh));
++        }
++        residual(mass,scale);
++    }
++    result.faces=std::move(faces);return result;
++}
++} // namespace eon::cardio1d
