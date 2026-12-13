@@ -11,7 +11,8 @@ using Vector = std::vector<double>;
 using Matrix = std::vector<Vector>;
 enum class Waveform { held, linear };
 enum class LinearSolver { dense, sparse_gmres, petsc_gmres };
-enum class PetscPreconditioner { jacobi, ilu };
+enum class PetscPreconditioner { jacobi, ilu, interface_schur };
+enum class SparsePreconditioner { jacobi, interface_schur };
 struct PressureWaveform { Vector start_pa, end_pa; Waveform kind = Waveform::held; };
 // All coupling quantities are SI; positive volume enters the model.
 inline constexpr double pa_per_mmhg = 133.322387415;
@@ -67,6 +68,12 @@ struct Options {
     double gmres_relative_tol = 1e-10;
     bool analytic_jacobian = true;
     PetscPreconditioner petsc_preconditioner = PetscPreconditioner::jacobi;
+    SparsePreconditioner sparse_preconditioner = SparsePreconditioner::jacobi;
+    // Explicit global junction indices retained in the dense reduced Schur
+    // block. Remaining junctions are grouped by graph adjacency into bounded
+    // eliminated blocks. Only cross-eliminated-block entries are dropped in PC.
+    std::vector<std::size_t> schur_retained_junctions;
+    std::size_t schur_interior_block_size = 16, schur_max_retained = 256;
 };
 struct StepReport {
     double start_s, end_s;

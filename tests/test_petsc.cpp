@@ -23,16 +23,18 @@ int main(int argc,char** argv){
     if(PetscInitialize(&argc,&argv,nullptr,nullptr))return 1;
     int status=0;
     try{
-        auto dense=network(),jac=network(),ilu=network();
+        auto dense=network(),jac=network(),ilu=network(),schur=network();
         Options d;d.abs_flow_tol=1e-14;d.rel_flow_tol=1e-10;
         p=d;p.linear_solver=LinearSolver::petsc_gmres;auto q=p;q.petsc_preconditioner=PetscPreconditioner::ilu;
+        auto s=p;s.petsc_preconditioner=PetscPreconditioner::interface_schur;s.schur_interior_block_size=1;
+        for(std::size_t j=1;j<32;j+=2)s.schur_retained_junctions.push_back(j);
         for(int k=0;k<3;++k){
-            auto a=dense.step(.01,d),b=jac.step(.01,p),c=ilu.step(.01,q);
+            auto a=dense.step(.01,d),b=jac.step(.01,p),c=ilu.step(.01,q),e=schur.step(.01,s);
             for(std::size_t i=0;i<a.pressure_pa.size();++i)
-                if(std::abs(a.pressure_pa[i]-b.pressure_pa[i])>1e-5||std::abs(a.pressure_pa[i]-c.pressure_pa[i])>1e-5)
+                if(std::abs(a.pressure_pa[i]-b.pressure_pa[i])>1e-5||std::abs(a.pressure_pa[i]-c.pressure_pa[i])>1e-5||std::abs(a.pressure_pa[i]-e.pressure_pa[i])>1e-5)
                     throw std::runtime_error("PETSc interface differs from dense reference");
-            if(!b.linear_iterations||!c.linear_iterations)throw std::runtime_error("PETSc GMRES not exercised");
-            std::cout<<"PETSc 32 ports: Jacobi "<<b.linear_iterations<<", ILU "<<c.linear_iterations<<" iterations\n";
+            if(!b.linear_iterations||!c.linear_iterations||!e.linear_iterations||e.linear_iterations>=b.linear_iterations)throw std::runtime_error("PETSc GMRES not exercised");
+            std::cout<<"PETSc 32 ports: Jacobi "<<b.linear_iterations<<", ILU "<<c.linear_iterations<<", Schur "<<e.linear_iterations<<" iterations\n";
         }
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';status=1;}
     if(PetscFinalize())return 1;

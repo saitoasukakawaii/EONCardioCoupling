@@ -26,12 +26,42 @@ struct PetscSolveObjects {
     PetscSolveObjects(const PetscSolveObjects&)=delete;
     PetscSolveObjects& operator=(const PetscSolveObjects&)=delete;
 };
+// C callback boundary: never unwind a C++ exception through PETSc.
+struct SchurShell {
+    InterfaceSchur factor;
+    std::string error;
+    SchurShell(const Sparse& A,const Options& o):factor(A,o){}
+};
+inline PetscErrorCode apply_schur_shell(PC pc,Vec input,Vec output) noexcept{
+    void* pointer=nullptr;
+    if(auto err=PCShellGetContext(pc,&pointer))return err;
+    if(!pointer)return PETSC_ERR_ARG_NULL;
+    auto& ctx=*static_cast<SchurShell*>(pointer);
+    try{
+        PetscInt n=0;
+        if(auto err=VecGetLocalSize(input,&n))return err;
+        Vector b(static_cast<std::size_t>(n));const PetscScalar* in=nullptr;
+        if(auto err=VecGetArrayRead(input,&in))return err;
+        std::copy_n(in,b.size(),b.begin());
+        if(auto err=VecRestoreArrayRead(input,&in))return err;
+        const auto x=ctx.factor.apply(b);PetscScalar* out=nullptr;
+        if(auto err=VecGetArray(output,&out))return err;
+        std::copy(x.begin(),x.end(),out);
+        return VecRestoreArray(output,&out);
+    }catch(const std::exception& e){
+        try{ctx.error=e.what();}catch(...){}
+        return PETSC_ERR_LIB;
+    }catch(...){return PETSC_ERR_LIB;}
+}
 // The interface is currently replicated and assembled on the owner thread.
 // PETSC_COMM_SELF is intentional: this is not a distributed Jacobian claim.
 inline Vector petsc_gmres(const Sparse& A,const Vector& rhs,const Options& o,std::size_t& iterations){
     require_petsc();
     const auto n=petsc_index(rhs.size());
     if(n<=0||A.size()!=rhs.size())throw std::invalid_argument("Invalid PETSc interface matrix");
+    // Destroy the KSP/PC before the borrowed callback context.
+    std::unique_ptr<SchurShell> shell;
+    if(o.petsc_preconditioner==PetscPreconditioner::interface_schur)shell=std::make_unique<SchurShell>(A,o);
     PetscSolveObjects z;
     std::vector<PetscInt> nnz(rhs.size());
     for(std::size_t i=0;i<A.size();++i){
@@ -60,11 +90,17 @@ inline Vector petsc_gmres(const Sparse& A,const Vector& rhs,const Options& o,std
     petsc_check(KSPSetType(z.ksp,KSPGMRES),"KSPSetType");
     petsc_check(KSPGMRESSetRestart(z.ksp,petsc_index(std::min(rhs.size(),o.gmres_restart))),"KSPGMRESSetRestart");
     PC pc=nullptr;petsc_check(KSPGetPC(z.ksp,&pc),"KSPGetPC");
-    petsc_check(PCSetType(pc,o.petsc_preconditioner==PetscPreconditioner::ilu?PCILU:PCJACOBI),"PCSetType");
+    if(shell){
+        petsc_check(PCSetType(pc,PCSHELL),"PCSetType PCSHELL");
+        petsc_check(PCShellSetContext(pc,shell.get()),"PCShellSetContext");
+        petsc_check(PCShellSetApply(pc,apply_schur_shell),"PCShellSetApply");
+    }else petsc_check(PCSetType(pc,o.petsc_preconditioner==PetscPreconditioner::ilu?PCILU:PCJACOBI),"PCSetType");
     petsc_check(KSPSetPCSide(z.ksp,PC_RIGHT),"KSPSetPCSide");
     petsc_check(KSPSetNormType(z.ksp,KSP_NORM_UNPRECONDITIONED),"KSPSetNormType");
     petsc_check(KSPSetTolerances(z.ksp,o.gmres_relative_tol,PETSC_DEFAULT,PETSC_DEFAULT,petsc_index(o.gmres_max_iterations)),"KSPSetTolerances");
-    petsc_check(KSPSolve(z.ksp,z.b,z.x),"KSPSolve");
+    const auto solve_error=KSPSolve(z.ksp,z.b,z.x);
+    if(solve_error&&shell&&!shell->error.empty())throw TrialFailure("Interface Schur PC: "+shell->error);
+    petsc_check(solve_error,"KSPSolve");
     KSPConvergedReason reason;PetscInt used=0;
     petsc_check(KSPGetConvergedReason(z.ksp,&reason),"KSPGetConvergedReason");
     petsc_check(KSPGetIterationNumber(z.ksp,&used),"KSPGetIterationNumber");
