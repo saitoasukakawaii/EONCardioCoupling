@@ -1,4 +1,5 @@
 #include <eoncardiocoupling/reference_models.hpp>
+#include <eoncardiocoupling/reduced_petsc.hpp>
 #include <petscsys.h>
 #include <cmath>
 #include <iostream>
@@ -15,6 +16,88 @@ Coupler network(){
     }
     return Coupler(std::move(m),std::move(j));
 }
+
+void reduced_tests(){
+    using namespace eon::cardio::coupling::linearization;
+    if(!reduced_petsc_available())throw std::runtime_error("PETSc reduced support missing");
+    constexpr std::size_t n=32;
+    std::vector<DomainBlock> blocks;
+    std::vector<DomainActions> actions;
+    std::vector<std::vector<std::size_t>> map;
+    ReducedPetscOptions opts;
+    opts.approximate.resize(n);
+    // Independent ring stencil: local Schur = [[2.7,-.1],[-.6,1.9]].
+    for(std::size_t i=0;i<n;++i){
+        const auto j=(i+1)%n;
+        DomainBlock b{{.1+double(i%7)*.03},{.2,-.3},{{2.}},
+            {{1.,-1.}},{{.6},{-.2}},{{3.,-.4},{-.7,2.}}};
+        blocks.push_back(b);actions.push_back(make_dense_actions(b));map.push_back({i,j});
+        opts.approximate[i][i]+=2.7;opts.approximate[i][j]-=.1;
+        opts.approximate[j][i]-=.6;opts.approximate[j][j]+=1.9;
+        if(i%2)opts.schur_retained_junctions.push_back(i);
+    }
+    ReducedOperator op(actions,map,n);
+    const auto reference=solve_condensed(blocks,map,n);
+    auto check=[&](const ReducedPetscResult& r){
+        if(!r.iterations||!r.matvecs||r.true_reduced_residual_m3>1e-9)
+            throw std::runtime_error("Missing reduced PETSc convergence receipt");
+        for(std::size_t i=0;i<n;++i){
+            if(std::abs(r.correction.pressure_pa[i]-reference.pressure_pa[i])>1e-9||
+               std::abs(r.correction.state[i][0]-reference.state[i][0])>1e-9||
+               std::abs(r.full_residual.internal[i][0])>1e-12||
+               std::abs(r.full_residual.junction[i])>1e-9)
+                throw std::runtime_error("MatShell correction differs from dense block reference");
+        }
+    };
+    const auto plain=solve_reduced_petsc(op);check(plain);
+    if(plain.pc_applications)throw std::runtime_error("PCNONE unexpectedly applied a shell");
+    auto jac=opts;jac.preconditioner=ReducedPC::jacobi;jac.schur_retained_junctions.clear();
+    check(solve_reduced_petsc(op,jac));
+    opts.preconditioner=ReducedPC::interface_schur;opts.schur_interior_block_size=1;
+    const auto schur=solve_reduced_petsc(op,opts);check(schur);
+    if(schur.iterations!=1||schur.iterations>=plain.iterations||
+       !schur.pc_applications||schur.schur_blocks!=n/2||schur.schur_dropped_entries!=0)
+        throw std::runtime_error("Exact ring Schur preconditioner not exercised");
+    // Intentionally use a different approximate matrix from the exact shell.
+    // Omit one cross-port contribution; the physical solution must not change.
+    auto approximate=opts;approximate.approximate[0].erase(1);
+    check(solve_reduced_petsc(op,approximate));
+    ReducedPetscOptions flexible;flexible.method=ReducedKrylov::fgmres;
+    flexible.preconditioner=ReducedPC::custom;
+    std::size_t applications=0;
+    flexible.custom_inverse=[&](const Vector& x){
+        Vector y=x;const double scale=(++applications%2?1.:.5)/4.6;
+        for(auto& v:y)v*=scale;return y;
+    };
+    const auto fg=solve_reduced_petsc(op,flexible);check(fg);
+    if(applications<2||fg.pc_applications!=applications)
+        throw std::runtime_error("Variable PC was not exercised");
+    bool rejected=false;
+    auto invalid=flexible;invalid.method=ReducedKrylov::gmres;
+    try{solve_reduced_petsc(op,invalid);}catch(const std::invalid_argument&){rejected=true;}
+    if(!rejected)throw std::runtime_error("Variable PC accepted by ordinary GMRES");
+    rejected=false;invalid=jac;invalid.approximate[0].erase(0);
+    try{solve_reduced_petsc(op,invalid);}catch(const TrialFailure&){rejected=true;}
+    if(!rejected)throw std::runtime_error("Missing Jacobi diagonal accepted");
+    // A failure inside the C callback must return to C++ without unwinding
+    // through PETSc. The test owns the temporary error-handler override.
+    auto throwing=flexible;
+    throwing.custom_inverse=[](const Vector&)->Vector{throw TrialFailure("injected PC callback failure");};
+    if(PetscPushErrorHandler(PetscReturnErrorHandler,nullptr))throw std::runtime_error("Push error handler failed");
+    rejected=false;
+    try{solve_reduced_petsc(op,throwing);}
+    catch(const TrialFailure& e){rejected=std::string(e.what())=="injected PC callback failure";}
+    catch(...){PetscPopErrorHandler();throw;}
+    if(PetscPopErrorHandler()||!rejected)throw std::runtime_error("PC callback failure not preserved");
+    DomainBlock zero{{},{0.,0.},{},{},{{},{}},{{1.,0.},{0.,1.}}};
+    ReducedOperator z({make_dense_actions(zero)},{{0,0}},1);
+    const auto zr=solve_reduced_petsc(z);
+    if(zr.correction.pressure_pa[0]!=0.||zr.true_reduced_residual_m3!=0.)
+        throw std::runtime_error("Zero reduced RHS failed");
+    std::cout<<"MatShell ring: GMRES "<<plain.iterations<<", exact Schur "<<schur.iterations
+             <<", flexible "<<fg.iterations<<" iterations; callback and residual checks passed\n";
+}
+
 int main(int argc,char** argv){
     Options p;p.linear_solver=LinearSolver::petsc_gmres;
     // The library does not implicitly initialize or finalize PETSc.
@@ -23,6 +106,7 @@ int main(int argc,char** argv){
     if(PetscInitialize(&argc,&argv,nullptr,nullptr))return 1;
     int status=0;
     try{
+        reduced_tests();
         auto dense=network(),jac=network(),ilu=network(),schur=network();
         Options d;d.abs_flow_tol=1e-14;d.rel_flow_tol=1e-10;
         p=d;p.linear_solver=LinearSolver::petsc_gmres;auto q=p;q.petsc_preconditioner=PetscPreconditioner::ilu;
