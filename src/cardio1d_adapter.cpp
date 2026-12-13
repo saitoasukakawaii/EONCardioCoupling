@@ -16,6 +16,33 @@ std::unique_ptr<Model> Cardio1DAdapter::clone() const {
     auto result=std::make_unique<Cardio1DAdapter>(net_->cloneCommitted(),cfl_,max_substeps_);
     result->last_work_=last_work_;return result;
 }
+Vector Cardio1DAdapter::advance_waveform(double t,double h,const PressureWaveform& w) {
+    const double end=t+h;
+    if(w.start_pa.size()!=port_count()||w.end_pa.size()!=port_count()||
+       !std::isfinite(t)||t!=net_->time()||!std::isfinite(h)||h<=0||!std::isfinite(end)||end<=t)
+        throw std::invalid_argument("Invalid 1D pressure waveform interval");
+    for(const auto* v:{&w.start_pa,&w.end_pa})for(double p:*v)if(!std::isfinite(p))throw TrialFailure("Nonfinite 1D waveform");
+    if(w.kind==Waveform::held||w.start_pa==w.end_pa)return advance(t,h,w.end_pa);
+    auto candidate=std::make_unique<Cardio1DAdapter>(net_->cloneCommitted(),cfl_,max_substeps_);
+    Vector volume(port_count()),work(port_count());
+    for(std::size_t k=0;candidate->network().time()<end;++k){
+        if(k>=max_substeps_)throw TrialFailure("1D waveform subwindow limit");
+        const double start=candidate->network().time(),limit=.9*cfl_*candidate->network().maxDt();
+        if(!std::isfinite(limit)||limit<=0)throw TrialFailure("Invalid 1D waveform CFL");
+        const double target=end-start<=limit?end:start+limit,dt=target-start;
+        if(!(dt>0)||target>end)throw TrialFailure("Unrepresentable 1D waveform subwindow");
+        const double a=((start-t)+.5*dt)/(end-t);
+        Vector p(port_count());
+        for(std::size_t j=0;j<p.size();++j)p[j]=std::lerp(w.start_pa[j],w.end_pa[j],a);
+        auto v=candidate->advance(start,dt,p);
+        for(std::size_t j=0;j<p.size();++j){
+            volume[j]+=v[j];work[j]+=candidate->last_inward_pressure_work_j()[j];
+            if(!std::isfinite(volume[j])||!std::isfinite(work[j]))throw TrialFailure("Nonfinite ramp exchange");
+        }
+        if(candidate->network().time()!=target)throw TrialFailure("1D waveform clock mismatch");
+    }
+    net_.swap(candidate->net_);last_work_.swap(work);return volume;
+}
 Vector Cardio1DAdapter::advance(double t,double h,const Vector& p) {
     if(!std::isfinite(t)||t!=net_->time()||!std::isfinite(h)||h<=0||!std::isfinite(t+h)||t+h<=t||p.size()!=port_count())
         throw std::invalid_argument("Invalid 1D interval or port count");

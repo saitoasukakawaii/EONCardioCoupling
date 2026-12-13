@@ -282,7 +282,7 @@ void Coupler::load_checkpoint(std::istream& in){
         if(!(in>>std::quoted(name)>>p>>np)||name!=junctions_[j].name||!finite(p)||np!=junctions_[j].ports.size())throw std::invalid_argument("Checkpoint junction mismatch");
         for(auto expected:junctions_[j].ports){Endpoint e{};if(!(in>>e.model>>e.port)||e.model!=expected.model||e.port!=expected.port)throw std::invalid_argument("Checkpoint topology mismatch");}c.pressure_[j]=p;
     }
-    for(auto& m:c.models_){std::string payload;if(!(in>>std::quoted(payload)))throw std::invalid_argument("Truncated checkpoint");m->restore_checkpoint(payload);}
+    for(auto& m:c.models_){std::string payload;if(!(in>>std::quoted(payload)))throw std::invalid_argument("Truncated checkpoint");m->restore_checkpoint(payload);m->validate_checkpoint_time(t);}
     in>>std::ws;if(!in.eof())throw std::invalid_argument("Trailing checkpoint data");
     models_.swap(c.models_);pressure_.swap(c.pressure_);time_=c.time_;
 }

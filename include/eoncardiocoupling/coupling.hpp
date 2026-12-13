@@ -39,6 +39,8 @@ public:
     // models fail closed, rather than silently writing incomplete checkpoints.
     virtual std::string checkpoint() const;
     virtual void restore_checkpoint(const std::string&);
+    // Clock-aware models reject a mismatched outer checkpoint clock.
+    virtual void validate_checkpoint_time(double) const {}
 
 };
 struct Endpoint { std::size_t model, port; };

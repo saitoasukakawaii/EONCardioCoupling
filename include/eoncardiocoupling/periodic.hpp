@@ -61,7 +61,10 @@ inline PeriodicReport run_periodic(Coupler& c,const PeriodicOptions& p,
             std::size_t phase_steps=0;
             while(trial.time_s()<target){
                 if(++phase_steps>p.max_steps_per_phase)throw TrialFailure("Periodic phase step limit");
-                const double dt=std::min(p.max_step_s,target-trial.time_s());
+                const double remaining=target-trial.time_s();
+                // Avoid an extra roundoff-sized step at a nominal phase boundary.
+                const double slack=8*std::numeric_limits<double>::epsilon()*std::max(std::abs(target),p.max_step_s);
+                const double dt=remaining<=p.max_step_s+slack?remaining:p.max_step_s;
                 auto r=trial.step_with_retry(dt,std::min(dt,p.min_step_s),o);
                 if(!(r.end_s>r.start_s)||r.end_s>target)throw TrialFailure("Periodic phase overshoot");
                 ++steps;rejected+=r.rejected_steps;

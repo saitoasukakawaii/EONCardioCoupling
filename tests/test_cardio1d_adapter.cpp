@@ -23,6 +23,14 @@ void native(bool vein) {
     Cardio1DAdapter a(std::move(net));
     auto rest=a.advance(0,h,{p,p});
     check(std::abs(rest[0])+std::abs(rest[1])<1e-15,"rest exchange");
+    auto ramp_clone=a.clone(),mid_clone=a.clone();
+    auto& ramp=dynamic_cast<Cardio1DAdapter&>(*ramp_clone);
+    auto& mid=dynamic_cast<Cardio1DAdapter&>(*mid_clone);
+    auto wr=ramp.advance_waveform(h,h,{{p,p},{p+2*dp,p-2*dp},Waveform::linear});
+    auto wm=mid.advance(h,h,{p+dp,p-dp});
+    for(std::size_t j=0;j<wr.size();++j)
+        check(std::abs(wr[j]-wm[j])<1e-17,"single CFL window ramp midpoint");
+    check(std::abs(ramp.network().volume()-mid.network().volume())<1e-17,"ramp state consistency");
     auto clone=a.clone();
     auto& b=dynamic_cast<Cardio1DAdapter&>(*clone);
     auto va=a.advance(h,h,{p+dp,p-dp});

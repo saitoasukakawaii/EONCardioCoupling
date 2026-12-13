@@ -36,7 +36,7 @@ int main()try{
     require(next.converged&&next.cycles==3,"repeat stable orbit");
     // A drifting amplitude has identical integer-period endpoints but differs
     // at internal phases. Full-cycle comparison must reject false convergence.
-    auto d=make();auto q=p;q.max_cycles=4;q.state_abs={.001,.001};
+    auto d=c.clone();auto q=p;q.max_cycles=4;q.state_abs={.001,.001};
     auto drift=[&](const Coupler& z){
         auto s=state(z);s.push_back(z.time_s()*std::sin(2*std::acos(-1.)*z.time_s()/p.period_s));return s;
     };
