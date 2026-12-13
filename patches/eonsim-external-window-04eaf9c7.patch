@@ -1,13 +1,20 @@
 diff --git a/include/eonsim/config.hpp b/include/eonsim/config.hpp
 --- a/include/eonsim/config.hpp
 +++ b/include/eonsim/config.hpp
-@@ -149,7 +149,26 @@
+@@ -149,7 +149,36 @@
      int axis=0; ///< Cartesian axis, or -1 for an oriented circle with unit direction in inlet.value.
      Space3::Vector<double> lower{},upper{}; ///< Fixed axis-aligned rectangular inlet bounds.
  };
 +// Runtime-only coupling command; deliberately not accepted by the YAML parser.
 +// Immutable case physics and fixed port tag are still checkpoint-bound.
-+struct FsiExternalPortCommand { int tag=0; double pressure_pa=0; };
++struct FsiExternalPortCommand {
++    int tag=0; double pressure_pa=0; // endpoint
++    std::optional<double> start_pressure_pa;
++    double at(double fraction) const {
++        if(!start_pressure_pa||fraction==1.)return pressure_pa;
++        return (1.-fraction)*(*start_pressure_pa)+fraction*pressure_pa;
++    }
++};
 +struct FsiExternalWindow {
 +    int tag=0, accepted_step=0;
 +    double start_s=0, dt_s=0, pressure_pa=0;
@@ -25,23 +32,30 @@ diff --git a/include/eonsim/config.hpp b/include/eonsim/config.hpp
 +};
  struct FsiConfig {
 +    std::optional<FsiExternalWindow> external_window;
++    // Runtime-only geometry policy: listed ports have a fixed Cartesian
++    // normal coordinate and may deform tangentially. Unlisted ports are fixed.
++    std::map<int,int> external_normal_axes;
      std::optional<FsiFlowRate> inlet_flow;
      std::optional<FluidBoundary> inlet; ///< Fixed external affine velocity, smooth startup.
      std::optional<FsiPressureTime> pressure_time;
 diff --git a/include/eonsim/fsi.hpp b/include/eonsim/fsi.hpp
 --- a/include/eonsim/fsi.hpp
 +++ b/include/eonsim/fsi.hpp
-@@ -31,11 +31,29 @@
+@@ -31,11 +31,33 @@
      double capacitor_rate(double outlet_pressure) const { return static_cast<double>(rate_offset+rate_impedance*flow(outlet_pressure)); }
  };
  
 -struct FsiResult { MeshPartition current_mesh,solid_mesh; std::vector<PointField> fields,solid_fields; double position=0,velocity=0,fluid_force=0,balance=0; };
-+// Backward-Euler endpoint quadrature at a fixed ALE port. Outward signed
-+// fluid volume/work; the two current fluid volumes are independently integrated.
++// Time-map-consistent exchange at a fixed/fixed-normal ALE port. Endpoint
++// observed flow is distinct from the integral's algorithmic endpoint rate.
++// The first native BE startup has order 1; BDF2/alpha continuation order 2.
 +struct FsiExternalExchange {
 +    int step=0,tag=0;
 +    double start_s=0,end_s=0,dt_s=0,pressure_pa=0,area_m2=0,outward_flow_m3_s=0,
 +           outward_volume_m3=0,outward_pressure_work_j=0,volume_before_m3=0,volume_after_m3=0;
++    int time_order=1;
++    double evaluation_s=0,stage_pressure_pa=0,stage_outward_flow_m3_s=0,
++           integral_rate_m3_s=0,integral_power_w=0;
 +};
 +struct FsiResult { MeshPartition current_mesh,solid_mesh; std::vector<PointField> fields,solid_fields; double position=0,velocity=0,fluid_force=0,balance=0; std::optional<FsiExternalExchange> external_exchange; std::vector<FsiExternalExchange> external_exchanges; };
  /// Pressure at absolute evaluation time; no trial-state dependence.
@@ -54,18 +68,26 @@ diff --git a/include/eonsim/fsi.hpp b/include/eonsim/fsi.hpp
 +/// Caller supplies the immutable base case and fixed tag, not a trial command.
 +std::uint64_t fsi_external_checkpoint_signature(const MeshPartition& mesh,const Config& config,int tag);
 +std::uint64_t fsi_external_checkpoint_signature(const MeshPartition& mesh,const Config& config,const std::vector<int>& tags);
-+/// Collective read-only validation of a concrete BE checkpoint generation.
++/// Collective read-only validation of a concrete native checkpoint generation.
 +/// Checks native rank-local field shapes, physics/layout signature and clock;
 +/// does not advance or publish any state.
-+void validate_fsi_external_checkpoint(MPI_Comm comm,const MeshPartition& mesh,const Config& config,
++std::vector<double> validate_fsi_external_checkpoint(MPI_Comm comm,const MeshPartition& mesh,const Config& config,
 +    int tag,const std::filesystem::path& generation,int step,double time);
-+void validate_fsi_external_checkpoint(MPI_Comm comm,const MeshPartition& mesh,const Config& config,
++std::vector<double> validate_fsi_external_checkpoint(MPI_Comm comm,const MeshPartition& mesh,const Config& config,
 +    const std::vector<int>& tags,const std::filesystem::path& generation,int step,double time);
  }
 diff --git a/src/physics/fsi/state.cpp b/src/physics/fsi/state.cpp
 --- a/src/physics/fsi/state.cpp
 +++ b/src/physics/fsi/state.cpp
-@@ -214,6 +214,16 @@
+@@ -13,6 +13,7 @@
+       fluid_rate(alpha?solid_d.size():0,0),mesh_velocity(fluid_rate),mesh_acceleration(fluid_rate),
+       solid_acceleration(alpha&&Elastic?solid_d.size():0,0),alpha_ready(f.svfsi_time_integration),
+       physical_history(bdf2?physical.size():0),displacement_history(bdf2?solid_d.size():0),body_history(bdf2?2:0) {
++    if(f.external_window&&(bdf2||alpha))external_transport.assign(4*f.external_window->commands().size(),0.);
+     const auto& outlets=f.domains.rcr_outlets;
+     for(std::size_t i=0;i<outlets.size();++i) {
+         const double initial=outlets[i].initial_capacitor_pressure;
+@@ -214,6 +215,22 @@
          if(f.domains.reference_projection)signature_values.insert(signature_values.end(),
              {20520.,double(f.domains.fluid_interface),double(f.domains.solid_interface),f.domains.match_tolerance});
      }
@@ -79,36 +101,81 @@ diff --git a/src/physics/fsi/state.cpp b/src/physics/fsi/state.cpp
 +            for(int tag:tags)signature_values.push_back(tag);
 +        }
 +    }
++    if(f.external_window&&!f.external_normal_axes.empty()){
++        signature_values.insert(signature_values.end(),{20603.,double(f.external_normal_axes.size())});
++        for(const auto& [tag,axis]:f.external_normal_axes)
++            signature_values.insert(signature_values.end(),{double(tag),double(axis)});
++    }
++    if(f.external_window&&(bdf2||alpha))signature_values.push_back(20604.); // time-integral history schema
      if(bdf2) signature_values.insert(signature_values.end(),{20501.,2.});
      if(alpha) signature_values.insert(signature_values.end(),{20501.,3.,config.time_integration.rho_infinity});
      if(f.svfsi_time_integration) signature_values.push_back(20520.);
+@@ -278,12 +295,14 @@
+     std::map<std::string,std::size_t> sizes{{"reduced",accepted.size()},
+         {"physical",physical.size()},{"solid_displacement",solid_d.size()},{"rigid",2}};
+     if(!outlets.empty()) sizes["rcr_capacitor"]=3*outlets.size();
++    if(!external_transport.empty())sizes["external_transport"]=external_transport.size();
+     if(bdf2) { sizes["previous_physical"]=physical.size(); sizes["previous_displacement"]=solid_d.size(); sizes["previous_rigid"]=2; sizes["time_metadata"]=1; }
+     if(alpha) {
+         sizes["fluid_rate"]=fluid_rate.size(); sizes["mesh_velocity"]=mesh_velocity.size(); sizes["mesh_acceleration"]=mesh_acceleration.size(); sizes["time_metadata"]=2;
+         if(Elastic) sizes["solid_acceleration"]=solid_acceleration.size();
+     }
+     const auto saved=read_checkpoint(config.restart,mesh,signature,sizes);
++    if(!external_transport.empty())external_transport=saved.fields.at("external_transport");
+     accepted=saved.fields.at("reduced"); physical=saved.fields.at("physical"); solid_d=saved.fields.at("solid_displacement");
+     if(!outlets.empty()) {
+         const auto& values=saved.fields.at("rcr_capacitor");
+@@ -315,6 +334,7 @@
+     const bool bdf2=config.time_integration.scheme==TimeScheme::bdf2;
+     const bool alpha=config.time_integration.scheme==TimeScheme::generalized_alpha;
+     Checkpoint saved{step,{{"reduced",accepted},{"physical",physical},{"solid_displacement",solid_d},{"rigid",{body.position,body.velocity}}},clock.time,clock.next_dt};
++    if(!external_transport.empty())saved.fields["external_transport"]=external_transport;
+     if(!outlets.empty()) {
+         auto& values=saved.fields["rcr_capacitor"];
+         for(const auto& state:outlet_state) values.insert(values.end(),{state.capacitor,state.previous,state.rate});
 diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
 --- a/src/physics/fsi.cpp
 +++ b/src/physics/fsi.cpp
-@@ -150,6 +150,11 @@
+@@ -1,4 +1,6 @@
+ #include "eonsim/fsi.hpp"
++#include <eoncardiocoupling/ale_face.hpp>
++#include <eoncardiocoupling/time_exchange.hpp>
+ #include "fsi/assembly.hpp"
+ #include "fsi/power_audit.hpp"
+ #include "fsi/state.hpp"
+@@ -150,6 +152,13 @@
  }
  } // namespace
  double fsi_pressure(const FsiConfig& config,double time) {
 +    if(config.external_window){
 +        const auto& w=*config.external_window;
 +        // Legacy scalar diagnostic. Per-port loads are assigned below.
-+        return w.ports.empty()?w.pressure_pa:w.ports.front().pressure_pa;
++        if(w.ports.empty())return w.pressure_pa;
++        const double fraction=time>=w.start_s+w.dt_s?1.:std::max(0.,(time-w.start_s)/w.dt_s);
++        return w.ports.front().at(fraction);
 +    }
      return config.pressure_time?config.pressure_time->value_at(config.pressure,time):config.pressure;
  }
  template<bool Elastic>
-@@ -169,6 +174,48 @@
+@@ -169,6 +178,64 @@
      if(mesh.reference_projection&&(!Elastic||bdf2||alpha))throw std::runtime_error("Reference projection FSI requires elastic backward Euler");
      const bool dual=!f.domains.solid_mesh.empty();
      auto domains=f.domains;
 +    const auto external_commands=f.external_window?f.external_window->commands():std::vector<FsiExternalPortCommand>{};
++    if(!f.external_window&&!f.external_normal_axes.empty())
++        throw std::invalid_argument("External ALE geometry policy requires an external window");
++    const auto normal_axis=[&](int tag){
++        const auto it=f.external_normal_axes.find(tag);
++        return it==f.external_normal_axes.end()?-1:it->second;
++    };
 +    if(f.external_window) {
-+        // Independent fixed fluid pressure faces, no built-in RCR or other inlet,
-+        // no internal retries, and exactly one accepted BE step.
++        // Independent fixed/fixed-normal pressure faces, no built-in RCR
++        // or separate inlet, no internal retries; one native time-map step.
 +        const auto& w=*f.external_window;
 +        output_stage(comm,"external FSI window configuration",[&] {
 +            const double end=w.start_s+w.dt_s;
-+            if(!Elastic||!dual||mesh.reference_projection||bdf2||alpha||config.inspect||
++            if(!Elastic||!dual||mesh.reference_projection||config.inspect||
++               (alpha&&f.svfsi_time_integration)||
 +               f.domains.mesh_interface_overrides_constraints||f.inlet||f.inlet_flow||
 +               f.pressure_time||!outlets.empty()||external_commands.empty()||
 +               domains.pressure_tags!=w.tags()||(!w.ports.empty()&&(w.tag!=0||w.pressure_pa!=0.))||
@@ -122,21 +189,30 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
 +               !config.time_control.events.empty()||!config.time_control.step_sizes.empty()||
 +               config.time_control.max_retries!=0)
 +                throw std::invalid_argument("Unsupported external FSI window configuration");
++            for(const auto& [tag,axis]:f.external_normal_axes)
++                if(axis<0||axis>2||std::find(domains.pressure_tags.begin(),domains.pressure_tags.end(),tag)==domains.pressure_tags.end())
++                    throw std::invalid_argument("Invalid external ALE normal-axis policy");
 +            std::set<int> unique;
 +            for(const auto& port:external_commands){
 +                if(port.tag<=0||port.tag==domains.fluid_interface||!std::isfinite(port.pressure_pa)||
++                   (port.start_pressure_pa&&!std::isfinite(*port.start_pressure_pa))||
 +                   !unique.insert(port.tag).second)throw std::invalid_argument("Invalid external FSI port");
 +                std::array<bool,3> fixed{};
 +                for(const auto& bc:domains.mesh_constraints)if(bc.tag==port.tag)
 +                    for(int c:bc.components)if(c>=0&&c<3)fixed[static_cast<std::size_t>(c)]=true;
-+                if(!std::all_of(fixed.begin(),fixed.end(),[](bool x){return x;}))
-+                    throw std::invalid_argument("External FSI port requires all mesh components fixed");
++                const int axis=normal_axis(port.tag);
++                if(axis<0){
++                    if(!std::all_of(fixed.begin(),fixed.end(),[](bool x){return x;}))
++                        throw std::invalid_argument("External FSI port requires all mesh components fixed");
++                }else if(!fixed[static_cast<std::size_t>(axis)])
++                    throw std::invalid_argument("External ALE port requires fixed normal mesh displacement");
 +            }
-+            if(external_commands.size()>(static_cast<std::size_t>(std::numeric_limits<int>::max())-3)/2)
++            if(external_commands.size()>(static_cast<std::size_t>(std::numeric_limits<int>::max())-3)/4)
 +                throw std::invalid_argument("External FSI port count exceeds MPI range");
 +        });
 +        std::vector<double> local{double(w.accepted_step),w.start_s,w.dt_s};
-+        for(const auto& port:external_commands)local.insert(local.end(),{double(port.tag),port.pressure_pa});
++        for(const auto& port:external_commands)local.insert(local.end(),
++            {double(port.tag),port.pressure_pa,port.start_pressure_pa.value_or(port.pressure_pa),double(normal_axis(port.tag))});
 +        std::vector<double> low(local.size()),high(local.size());
 +        const auto count=static_cast<int>(local.size());
 +        collective::check(comm,MPI_Allreduce(local.data(),low.data(),count,MPI_DOUBLE,MPI_MIN,comm));
@@ -146,7 +222,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
      if(f.inlet) {
          domains.fluid_constraints.push_back({f.inlet->tag,{0,1,2}});
          domains.mesh_constraints.push_back({f.inlet->tag,{0,1,2}});
-@@ -327,8 +374,14 @@
+@@ -327,8 +394,14 @@
                  if(!fluid_cell.back()) continue;
                  const auto tag=std::find(pressure_tags.begin(),pressure_tags.end(),boundary_face->second);
                  if(tag==pressure_tags.end()) continue;
@@ -163,21 +239,78 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
                      pressure_faces.push_back({element,static_cast<std::size_t>(tag-pressure_tags.begin()),skip});
              }
              e.inlet_pressure=f.pressure;
-@@ -391,6 +444,61 @@
+@@ -344,6 +417,46 @@
+         if(global[0]||std::find(global.begin()+1,global.end(),0)!=global.end())
+             throw std::runtime_error("FSI wall support requires a solid exterior tag on the partition");
+     }
++    if(f.external_window&&!f.external_normal_axes.empty()){
++        namespace ag=eon::cardio::coupling::ale;
++        const double inf=std::numeric_limits<double>::infinity();
++        const auto n=external_commands.size();
++        std::vector<double> low(2*n,inf),high(2*n,-inf);
++        std::vector<int> free_normal(n,0);
++        output_stage(comm,"external ALE reference plane validation",[&] {
++            for(const auto& face:pressure_faces){
++                const auto k=face.tag_index;
++                const int axis=normal_axis(external_commands.at(k).tag);
++                if(axis<0)continue;
++                const auto& cell=mesh.cells[face.cell];
++                ag::Triangle xyz{};int j=0;
++                for(int a=0;a<4;++a)if(a!=face.opposite){
++                    const auto node=cell.nodes[a];
++                    xyz[j++]=mesh.nodes[node].position;
++                    if(reduced.global[Layout::dof(node,Layout::mesh_offset+axis)]>=0)
++                        throw std::invalid_argument("External ALE normal mesh DOF is not constrained");
++                    if(reduced.global[Layout::dof(node,axis)]>=0)free_normal[k]=1;
++                    const double coordinate=mesh.nodes[node].position[axis];
++                    low[2*k]=std::min(low[2*k],coordinate);high[2*k]=std::max(high[2*k],coordinate);
++                }
++                const auto area=ag::outward_area(xyz,mesh.nodes[cell.nodes[face.opposite]].position);
++                // First native mode requires an exact Cartesian plane. This
++                // makes tangential motion and zero normal mesh flux explicit.
++                for(int c=0;c<3;++c)if(c!=axis&&area.vector[c]!=0.)
++                    throw std::invalid_argument("External ALE reference face is not an axis-aligned plane");
++                const double sign=area.vector[axis]>0?1.:-1.;
++                low[2*k+1]=std::min(low[2*k+1],sign);high[2*k+1]=std::max(high[2*k+1],sign);
++            }
++        });
++        collective::check(comm,MPI_Allreduce(MPI_IN_PLACE,low.data(),static_cast<int>(low.size()),MPI_DOUBLE,MPI_MIN,comm));
++        collective::check(comm,MPI_Allreduce(MPI_IN_PLACE,high.data(),static_cast<int>(high.size()),MPI_DOUBLE,MPI_MAX,comm));
++        collective::check(comm,MPI_Allreduce(MPI_IN_PLACE,free_normal.data(),static_cast<int>(n),MPI_INT,MPI_MAX,comm));
++        for(std::size_t k=0;k<n;++k)if(normal_axis(external_commands[k].tag)>=0){
++            if(!free_normal[k]||!std::isfinite(low[2*k])||low[2*k]!=high[2*k]||
++               low[2*k+1]!=high[2*k+1]||std::abs(low[2*k+1])!=1.)
++                throw std::invalid_argument("External ALE port requires a single oriented plane with free normal fluid flow");
++        }
++    }
+     FsiAcceptedState accepted_state(mesh,reduced,f,Elastic,bdf2,alpha);
+     auto& accepted=accepted_state.accepted;
+     auto& physical=accepted_state.physical;
+@@ -390,7 +503,93 @@
+         collective::check(comm,MPI_Allreduce(local,low,5,MPI_DOUBLE,MPI_MIN,comm));
          collective::check(comm,MPI_Allreduce(local,high,5,MPI_DOUBLE,MPI_MAX,comm));
          if(!std::equal(low,low+5,high)) throw std::runtime_error("FSI checkpoint clocks or integration histories differ between ranks");
++        const auto& history=accepted_state.external_transport;
++        if(!history.empty()){
++            std::vector<double> lo(history.size()),hi(history.size());
++            collective::check(comm,MPI_Allreduce(history.data(),lo.data(),static_cast<int>(history.size()),MPI_DOUBLE,MPI_MIN,comm));
++            collective::check(comm,MPI_Allreduce(history.data(),hi.data(),static_cast<int>(history.size()),MPI_DOUBLE,MPI_MAX,comm));
++            if(lo!=hi)throw std::runtime_error("External FSI transport history differs between ranks");
++        }
      }
 +    if(f.external_window) {
 +        const auto& w=*f.external_window;
 +        if(clock.step!=w.accepted_step||clock.time!=w.start_s)
 +            throw std::invalid_argument("External FSI accepted clock mismatch");
++        if(bdf2&&physical_history.previous_dt>0&&w.dt_s>2*physical_history.previous_dt)
++            throw StepRejected("External BDF2 port step ratio exceeds 2");
 +        clock.next_dt=w.dt_s;
 +        if(!clock.active(config.stop_after)||clock.dt()!=w.dt_s)
 +            throw std::invalid_argument("External FSI window must be one exact step inside the case horizon");
 +    }
 +    // Independent fixed-port geometry/flux and fluid inventory, evaluated
 +    // on the candidate endpoint before publishing any native checkpoint.
-+    const auto external_observation=[&](const std::vector<double>& values) {
++    const auto external_observation=[&](const std::vector<double>& values,const std::vector<double>& previous,double dt) {
 +        // One fluid inventory, then independent (area, outward flow) pairs.
 +        std::vector<double> local(1+2*external_commands.size(),0.);
 +        output_stage(comm,"external FSI port observation",[&] {
@@ -193,24 +326,46 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
 +            }
 +            for(const auto& face:pressure_faces){
 +                const auto& cell=mesh.cells[face.cell];
-+                Tet4Topology::Nodal<Point> xyz,u;
++                const int axis=normal_axis(external_commands.at(face.tag_index).tag);
++                Tet4Topology::Nodal<Point> xyz,u,old_xyz;
 +                Tet4Topology::Nodal<double> p;
 +                for(int a=0;a<4;++a){
 +                    const auto n=cell.nodes[a];
 +                    for(int c=0;c<3;++c){
 +                        const auto d=values[Layout::dof(n,Layout::mesh_offset+c)];
-+                        // On the three face nodes require actual fixed mesh,
-+                        // not merely the configured boundary label.
-+                        if(a!=face.opposite&&(interface[n]||d!=0.))
-+                            throw std::runtime_error("External port has moving or interface node");
++                        const auto d0=previous[Layout::dof(n,Layout::mesh_offset+c)];
++                        if(a!=face.opposite){
++                            if(axis<0&&(interface[n]||d!=0.||d0!=0.))
++                                throw std::runtime_error("External port has moving or interface node");
++                            if(axis==c&&(d!=0.||d0!=0.))
++                                throw std::runtime_error("External ALE port has nonzero normal mesh displacement");
++                        }
 +                        xyz[a][c]=mesh.nodes[n].position[c]+d;
++                        old_xyz[a][c]=mesh.nodes[n].position[c]+d0;
 +                        u[a][c]=values[Layout::dof(n,c)];
 +                    }
 +                    p[a]=values[Layout::dof(n,Layout::pressure)];
 +                }
 +                const auto q=fsi_pressure_face_integrals(xyz,u,p,face.opposite,f.viscosity);
 +                const auto offset=1+2*face.tag_index;
-+                local.at(offset)+=q[0];local.at(offset+1)+=q[3];
++                if(axis<0){
++                    local.at(offset)+=q[0];local.at(offset+1)+=q[3];
++                }else{
++                    namespace ag=eon::cardio::coupling::ale;
++                    ag::Triangle x0{},x1{},v{};int j=0;
++                    for(int a=0;a<4;++a)if(a!=face.opposite){
++                        x0[j]=old_xyz[a];x1[j]=xyz[a];v[j]=u[a];++j;
++                    }
++                    const auto exchange=ag::be_face_exchange(x0,x1,old_xyz[face.opposite],xyz[face.opposite],v,dt);
++                    if(exchange.mesh_outward_m3_s!=0.||exchange.swept_mesh_volume_m3!=0.||
++                       exchange.spatial_outward_m3_s!=exchange.relative_outward_m3_s)
++                        throw std::runtime_error("Fixed-normal ALE port has nonzero mesh transport");
++                    const auto close=[](double a,double b){return std::abs(a-b)<=1e-12*std::max({1.,std::abs(a),std::abs(b)});};
++                    if(!close(q[0],exchange.area_m2)||!close(q[3],exchange.spatial_outward_m3_s))
++                        throw std::runtime_error("Independent ALE face integral differs from native observation");
++                    local.at(offset)+=exchange.area_m2;
++                    local.at(offset+1)+=exchange.relative_outward_m3_s;
++                }
 +            }
 +            for(double v:local)if(!std::isfinite(v))throw std::runtime_error("Nonfinite external FSI integral");
 +        });
@@ -225,30 +380,86 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
      if(mesh.reference_projection&&!config.restart.empty())output_stage(comm,"reference projection restart trace",[&] {
          for(const auto& row:mesh.trace_projection)for(int c=0;c<3;++c) {
              double displacement=0,velocity=0;
-@@ -833,6 +941,22 @@
+@@ -551,6 +750,7 @@
+         const int step=clock.step+1; const double dt=clock.dt(),time=clock.time+dt;
+         const auto derivative=time_derivative(alpha?TimeScheme::backward_euler:config.time_integration.scheme,dt,physical_history.previous_dt);
+         const bool alpha_step=alpha&&alpha_ready;
++        auto external_transport_next=accepted_state.external_transport;
+         const double rho=config.time_integration.rho_infinity;
+         const AlphaStep fluid_map(dt,rho,false),interior_mesh_map(dt,rho,true);
+         const auto solid_map=f.svfsi_time_integration?AlphaStep::svfsi_wall(dt,rho):interior_mesh_map;
+@@ -558,7 +758,9 @@
+         const double evaluation_time=clock.time+af*dt;
+         const double endpoint_inlet_scale=inlet_scale(time);
+         const double stage_inlet_scale=(1-af)*inlet_scale(clock.time)+af*endpoint_inlet_scale;
+-        const double pressure=fsi_pressure(f,evaluation_time);
++        const double pressure=f.external_window?external_commands.front().at(af):fsi_pressure(f,evaluation_time);
++        if(f.external_window)for(const auto& face:pressure_faces)
++            data[face.cell].inlet_face_pressures[face.opposite]=external_commands.at(face.tag_index).at(af);
+         const double integration_dt=alpha_step?fluid_map.effective_dt():derivative.effective_dt;
+         const double stabilization_dt=f.stabilization_time_scale.value_or(f.regular_tet_stabilization?dt:integration_dt);
+         const double solid_dt=alpha_step?solid_map.effective_dt():derivative.effective_dt;
+@@ -833,6 +1035,51 @@
                  for(double value:support_history) if(!std::isfinite(value))
                      throw std::runtime_error("Nonfinite FSI wall support history");
              }
 +            if(f.external_window){
-+                const auto before=external_observation(physical),after=external_observation(next_physical);
++                const auto before=external_observation(physical,physical,dt),
++                           after=external_observation(next_physical,physical,dt);
++                const auto stage=alpha_step?external_observation(next,physical,af*dt):after;
 +                result.external_exchanges.clear();
 +                for(std::size_t k=0;k<external_commands.size();++k){
 +                    const auto a=1+2*k,q=a+1;
-+                    if(std::abs(before[a]-after[a])>1e-12*before[a])
-+                        throw std::runtime_error("Fixed external FSI port area changed");
 +                    const auto& command=external_commands[k];
-+                    const double dv=dt*after[q],work=command.pressure_pa*dv;
-+                    if(!std::isfinite(dv)||!std::isfinite(work))
-+                        throw std::runtime_error("Nonfinite external FSI exchange");
++                    if(normal_axis(command.tag)<0&&std::abs(before[a]-after[a])>1e-12*before[a])
++                        throw std::runtime_error("Fixed external FSI port area changed");
++                    // Integrate accumulated signed volume and material work
++                    // with the native time map, not endpoint Q*dt for order 2.
++                    namespace ti=eon::cardio::coupling::temporal;
++                    const double pstage=command.at(af),qstage=stage[q],power=pstage*qstage;
++                    const auto offset=4*k;
++                    const auto& history=accepted_state.external_transport;
++                    ti::IntegralHistory old_v{},old_w{};
++                    if(!history.empty()){
++                        old_v={history[offset],history[offset+1]};
++                        old_w={history[offset+2],history[offset+3]};
++                    }
++                    auto v=ti::be(dt,qstage,old_v),w=ti::be(dt,power,old_w);
++                    int order=1;
++                    if(alpha_step){
++                        v=ti::generalized_alpha(dt,qstage,fluid_map.p.alpha_m,fluid_map.p.gamma,old_v);
++                        w=ti::generalized_alpha(dt,power,fluid_map.p.alpha_m,fluid_map.p.gamma,old_w);
++                        order=2;
++                    }else if(derivative.order==2){
++                        v=ti::bdf2(dt,physical_history.previous_dt,qstage,old_v);
++                        w=ti::bdf2(dt,physical_history.previous_dt,power,old_w);
++                        order=2;
++                    }else w.increment=pstage*v.increment; // preserve legacy BE arithmetic
++                    if(!std::isfinite(w.increment))throw std::runtime_error("Nonfinite external FSI work");
++                    if(!history.empty()){
++                        external_transport_next[offset]=v.increment;
++                        external_transport_next[offset+1]=v.rate;
++                        external_transport_next[offset+2]=w.increment;
++                        external_transport_next[offset+3]=w.rate;
++                    }
 +                    result.external_exchanges.push_back({step,command.tag,clock.time,time,dt,
-+                        command.pressure_pa,after[a],after[q],dv,work,before[0],after[0]});
++                        command.pressure_pa,after[a],after[q],v.increment,w.increment,before[0],after[0],
++                        order,evaluation_time,pstage,qstage,v.rate,w.rate});
 +                }
 +                if(result.external_exchanges.size()==1)result.external_exchange=result.external_exchanges.front();
 +            }
              body_power=Elastic?global[3]:(trial.balance+trial.fluid_force)*solved.values[reduced.body_local];
          } catch(const StepRejected& error) {
              clock.reject(error.what());
-@@ -935,6 +1059,9 @@
+@@ -841,6 +1088,7 @@
+         }
+         // No retry scope spans a commit, checkpoint or output publication.
+         trial.commit(accepted_state,clock,next_reduced,next_physical,rcr_trial.state);
++        accepted_state.external_transport.swap(external_transport_next);
+         result.fluid_force=trial.fluid_force;
+         result.balance=trial.balance;
+         result.position=trial.position;
+@@ -935,6 +1183,9 @@
          if(history.is_open()) history.close();
          if(pressure_history.is_open()) pressure_history.close();
      });
@@ -258,7 +469,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
      if(snapshot_step!=clock.step) output_stage(comm,"final snapshot",snapshot);
      return result;
  }
-@@ -942,4 +1069,40 @@
+@@ -942,4 +1193,66 @@
  {
      return config.fsi.elastic?solve_fsi_impl<true>(comm,mesh,config):solve_fsi_impl<false>(comm,mesh,config);
  }
@@ -272,16 +483,18 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
 +    tagged.fsi.external_window=std::move(w);
 +    return fsi_detail::fsi_state_signature(mesh,tagged,true);
 +}
-+void validate_fsi_external_checkpoint(MPI_Comm comm,const MeshPartition& mesh,const Config& config,
++std::vector<double> validate_fsi_external_checkpoint(MPI_Comm comm,const MeshPartition& mesh,const Config& config,
 +    int tag,const std::filesystem::path& generation,int step,double time) {
-+    validate_fsi_external_checkpoint(comm,mesh,config,std::vector<int>{tag},generation,step,time);
++    return validate_fsi_external_checkpoint(comm,mesh,config,std::vector<int>{tag},generation,step,time);
 +}
-+void validate_fsi_external_checkpoint(MPI_Comm comm,const MeshPartition& mesh,const Config& config,
++std::vector<double> validate_fsi_external_checkpoint(MPI_Comm comm,const MeshPartition& mesh,const Config& config,
 +    const std::vector<int>& tags,const std::filesystem::path& generation,int step,double time) {
 +    const auto& f=config.fsi;
++    const bool bdf2=config.time_integration.scheme==TimeScheme::bdf2;
++    const bool alpha=config.time_integration.scheme==TimeScheme::generalized_alpha;
 +    output_stage(comm,"external FSI restart configuration",[&] {
 +        if(!f.elastic||f.domains.solid_mesh.empty()||mesh.reference_projection||
-+           config.time_integration.scheme!=TimeScheme::backward_euler||
++           (alpha&&f.svfsi_time_integration)||
 +           f.inlet||f.inlet_flow||f.pressure_time||!f.domains.rcr_outlets.empty()||
 +           f.domains.pressure_tags!=tags||tags.empty()||
 +           std::any_of(tags.begin(),tags.end(),[](int tag){return tag<=0;})||
@@ -289,14 +502,38 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
 +            throw std::invalid_argument("Unsupported external FSI restart");
 +    });
 +    const auto layout=make_dual_fsi_layout(comm,mesh,f.domains,false,false,f.mesh_elasticity_poisson.has_value());
-+    const FsiAcceptedState shape(mesh,layout,f,true,false,false);
++    const FsiAcceptedState shape(mesh,layout,f,true,bdf2,alpha);
++    std::vector<double> transport;
 +    output_stage(comm,"external FSI accepted generation validation",[&] {
-+        const std::map<std::string,std::size_t> sizes{{"reduced",shape.accepted.size()},
++        std::map<std::string,std::size_t> sizes{{"reduced",shape.accepted.size()},
 +            {"physical",shape.physical.size()},{"solid_displacement",shape.solid_d.size()},{"rigid",2}};
++        if(bdf2){
++            sizes["previous_physical"]=shape.physical.size();
++            sizes["previous_displacement"]=shape.solid_d.size();
++            sizes["previous_rigid"]=2;sizes["time_metadata"]=1;
++        }
++        if(alpha){
++            sizes["fluid_rate"]=shape.fluid_rate.size();sizes["mesh_velocity"]=shape.mesh_velocity.size();
++            sizes["mesh_acceleration"]=shape.mesh_acceleration.size();
++            sizes["solid_acceleration"]=shape.solid_acceleration.size();sizes["time_metadata"]=2;
++        }
++        if(bdf2||alpha)sizes["external_transport"]=4*tags.size();
 +        const auto saved=read_checkpoint(generation,mesh,fsi_external_checkpoint_signature(mesh,config,tags),sizes);
 +        if(saved.step!=step||saved.time!=time)
 +            throw std::invalid_argument("External FSI generation clock mismatch");
++        if(bdf2&&(saved.fields.at("time_metadata")[0]<=0||saved.fields.at("time_metadata")[0]>time))
++            throw std::invalid_argument("External FSI invalid BDF2 history");
++        if(alpha&&saved.fields.at("time_metadata")[0]!=1.)
++            throw std::invalid_argument("External FSI invalid alpha history");
++        if(bdf2||alpha)transport=saved.fields.at("external_transport");
 +    });
++    if(!transport.empty()){
++        std::vector<double> lo(transport.size()),hi(transport.size());
++        collective::check(comm,MPI_Allreduce(transport.data(),lo.data(),static_cast<int>(transport.size()),MPI_DOUBLE,MPI_MIN,comm));
++        collective::check(comm,MPI_Allreduce(transport.data(),hi.data(),static_cast<int>(transport.size()),MPI_DOUBLE,MPI_MAX,comm));
++        if(lo!=hi)throw std::invalid_argument("External FSI generation transport histories differ between ranks");
++    }
++    return transport;
 +}
 +}
 diff --git a/include/eonsim/fsi_element.hpp b/include/eonsim/fsi_element.hpp
@@ -355,3 +592,26 @@ diff --git a/src/physics/fsi_element.cpp b/src/physics/fsi_element.cpp
          if(data.backflow_stabilization>0) {
              face.backflow_factor=-.5*p.density*data.backflow_stabilization*sign;
              // Use the same raw-edge normalization as add_pressure_face_backflow
+diff --git a/src/physics/fsi/assembly_workspace.cpp b/src/physics/fsi/assembly_workspace.cpp
+--- a/src/physics/fsi/assembly_workspace.cpp
++++ b/src/physics/fsi/assembly_workspace.cpp
+@@ -87,6 +87,7 @@
+         static_cast<std::int64_t>(config.time_control.events.size()),static_cast<std::int64_t>(config.time_control.step_sizes.size()),
+         !f.domains.solid_mesh.empty(),f.mesh_elasticity_poisson.has_value(),f.backflow_stabilization>0,
+         f.inlet.has_value(),f.inlet_flow.has_value(),f.svfsi_time_integration,
++        f.external_window.has_value(),static_cast<std::int64_t>(f.external_normal_axes.size()),
+         std::any_of(f.domains.rcr_outlets.begin(),f.domains.rcr_outlets.end(),[](const auto& outlet){return outlet.moving_plane_axis>=0;}),
+         static_cast<std::int64_t>(f.domains.rcr_outlets.size()),
+         static_cast<std::int64_t>(f.domains.wall_supports.size()),static_cast<std::int64_t>(f.domains.pressure_tags.size())};
+diff --git a/src/physics/fsi/state.hpp b/src/physics/fsi/state.hpp
+--- a/src/physics/fsi/state.hpp
++++ b/src/physics/fsi/state.hpp
+@@ -11,6 +11,8 @@
+     std::vector<double> accepted,physical;
+     std::vector<OutletState> outlet_state;
+     std::vector<double> solid_d;
++    // [last volume increment, algorithmic volume rate, last work, algorithmic power] per port.
++    std::vector<double> external_transport;
+     RigidState body;
+     std::vector<double> fluid_rate,mesh_velocity,mesh_acceleration,solid_acceleration;
+     double body_acceleration=0;

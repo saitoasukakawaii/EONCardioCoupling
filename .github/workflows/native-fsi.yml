@@ -13,6 +13,15 @@ on:
       - 'tests/fsi_0d_fixture.hpp'
       - 'tests/test_fsi_face_pressures.cpp'
       - 'tests/test_eonsim_fsi_multiport.cpp'
+      - 'include/eoncardiocoupling/ale_face.hpp'
+      - 'tests/test_ale_face.cpp'
+      - 'tests/test_eonsim_fsi_moving.cpp'
+      - 'tests/test_eonsim_fsi_time.cpp'
+      - 'include/eoncardiocoupling/time_exchange.hpp'
+      - 'tests/test_time_exchange.cpp'
+      - 'tools/verify_fsi_time.py'
+      - 'tools/generate_fsi_moving.py'
+      - 'tools/verify_fsi_moving.py'
       - 'tools/generate_fsi_multiport.py'
       - 'tools/verify_fsi_multiport.py'
       - 'tools/verify_eonsim_fsi.py'
@@ -73,8 +82,8 @@ jobs:
             -DEON_CARDIO0D_SOURCE_DIR="$PWD/upstream-cardio0d" -DEON_CARDIO0D_NUMERIC_ONLY=ON \
             -DEONSIM_VERIFY_LOCKED_RUNTIME=ON -DEONSIM_BLAS_LAPACK_PROVIDER=OPENBLAS \
             -DEONSIM_ENABLE_OPENMP=OFF -DEONSIM_ENABLE_ELEMENT_SIMD=OFF
-          cmake --build build-fsi --target test_eonsim_fsi_adapter test_fsi_face_pressures test_eonsim_fsi_multiport --parallel 2
-          ctest --test-dir build-fsi -R '^coupling_fsi_face_pressures$' --output-on-failure
+          cmake --build build-fsi --target test_eonsim_fsi_adapter test_fsi_face_pressures test_eonsim_fsi_multiport test_eonsim_fsi_moving test_ale_face test_eonsim_fsi_time test_time_exchange --parallel 2
+          ctest --test-dir build-fsi -R '^coupling_(fsi_face_pressures|ale_face|time_exchange)$' --output-on-failure
           ldd build-fsi/test_eonsim_fsi_adapter | tee build-fsi/runtime-linkage.txt
           python3 upstream-eonsim/cases/fsi/generate_domains.py --output build-fsi/case
           mpiexec -n 1 build-fsi/test_eonsim_fsi_adapter build-fsi/case/case.yaml build-fsi/rank1
@@ -84,6 +93,13 @@ jobs:
           mpiexec -n 1 build-fsi/test_eonsim_fsi_multiport build-fsi/case-multi/case.yaml build-fsi/multi1
           mpiexec -n 2 build-fsi/test_eonsim_fsi_multiport build-fsi/case-multi/case.yaml build-fsi/multi2
           python3 tools/verify_fsi_multiport.py build-fsi/multi1/multiport.csv build-fsi/multi2/multiport.csv
+          python3 tools/generate_fsi_moving.py upstream-eonsim build-fsi/case-moving
+          mpiexec -n 1 build-fsi/test_eonsim_fsi_moving build-fsi/case-moving/case.json build-fsi/moving1
+          mpiexec -n 2 build-fsi/test_eonsim_fsi_moving build-fsi/case-moving/case.json build-fsi/moving2
+          python3 tools/verify_fsi_moving.py build-fsi/moving1/moving.csv build-fsi/moving2/moving.csv
+          mpiexec -n 1 build-fsi/test_eonsim_fsi_time build-fsi/case/case.yaml build-fsi/time1
+          mpiexec -n 2 build-fsi/test_eonsim_fsi_time build-fsi/case/case.yaml build-fsi/time2
+          python3 tools/verify_fsi_time.py build-fsi/time1/time.csv build-fsi/time2/time.csv
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -91,6 +107,8 @@ jobs:
           path: |
             build-fsi/rank*/exchange.csv
             build-fsi/multi*/multiport.csv
+            build-fsi/moving*/moving.csv
+            build-fsi/time*/time.csv
             build-fsi/Testing/Temporary/LastTest.log
             build-fsi/CMakeCache.txt
             build-fsi/runtime-linkage.txt

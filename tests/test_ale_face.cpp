@@ -1,0 +1,38 @@
+#include <eoncardiocoupling/ale_face.hpp>
+#include <algorithm>
+#include <iostream>
+using namespace eon::cardio::coupling::ale;
+void near(double a,double b,double tolerance,const char* msg){if(!std::isfinite(a)||std::abs(a-b)>tolerance*(1+std::abs(b)))throw std::runtime_error(msg);}
+using Tet=std::array<Point,4>;
+double volume(const Tet& x){return dot(sub(x[1],x[0]),cross(sub(x[2],x[0]),sub(x[3],x[0])))/6.;}
+int main()try{
+    const Triangle old{{{0,0,0},{1,0,0},{0,1,0}}};
+    Triangle expanded{{{0,0,0},{2,0,0},{0,3,0}}},u{{{0,0,-1},{0,0,-2},{0,0,-3}}};
+    auto a=be_face_exchange(old,expanded,{0,0,1},{0,0,1},u,.5);
+    near(a.area_m2,3,1e-14,"current area");near(a.spatial_outward_m3_s,6,1e-14,"P1 fluid flux");
+    near(a.mesh_outward_m3_s,0,0,"fixed normal mesh flux");near(a.relative_outward_m3_s,6,1e-14,"relative flow");
+    near(a.be_outward_volume_m3,3,1e-14,"BE volume");near(a.outward_pressure_work_j(2,.5),6,1e-14,"pressure work");
+    Triangle translated=old;for(auto& p:translated)p[2]+=.25;
+    Triangle moving{{{0,0,.5},{0,0,.5},{0,0,.5}}};
+    auto b=be_face_exchange(old,translated,{0,0,1},{0,0,1.25},moving,.5);
+    near(b.spatial_outward_m3_s,-.25,1e-14,"moving material flux");
+    near(b.mesh_outward_m3_s,-.25,1e-14,"normal grid flux");near(b.relative_outward_m3_s,0,0,"co-moving zero transport");
+    near(b.swept_mesh_volume_m3,-.125,1e-14,"signed swept volume");near(b.outward_pressure_work_j(2,.5),-.25,1e-14,"material work not relative work");
+    const Tet x{{{0,0,0},{1,0,0},{0,1,0},{0,0,1}}},y{{{.1,-.2,.3},{1.6,.1,.2},{.2,1.3,.4},{.3,-.1,1.4}}};
+    double swept=0;
+    for(int opposite=0;opposite<4;++opposite){Triangle f0{},f1{},v{};int k=0;
+        for(int i=0;i<4;++i)if(i!=opposite){f0[k]=x[i];f1[k]=y[i];++k;}
+        auto f=be_face_exchange(f0,f1,x[opposite],y[opposite],v,.25);
+        swept+=f.swept_mesh_volume_m3;
+        std::swap(f0[0],f0[1]);std::swap(f1[0],f1[1]);
+        auto reversed=be_face_exchange(f0,f1,x[opposite],y[opposite],v,.25);
+        near(f.swept_mesh_volume_m3,reversed.swept_mesh_volume_m3,1e-14,"orientation invariant");
+    }
+    near(swept,volume(y)-volume(x),1e-14,"exact linear-trajectory geometric conservation");
+    bool refused=false;try{be_face_exchange(old,old,{0,0,0},{0,0,1},u,.5);}catch(const std::invalid_argument&){refused=true;}
+    if(!refused)throw std::runtime_error("degenerate orientation accepted");
+    refused=false;try{be_face_exchange(old,old,{0,0,1},{0,0,1},u,0.);}catch(const std::invalid_argument&){refused=true;}
+    if(!refused)throw std::runtime_error("zero interval accepted");
+    std::cout<<"ALE fixed-normal area, relative flux, material work, swept-volume GCL and orientation passed; GCL residual="<<swept-(volume(y)-volume(x))<<'\n';
+    return 0;
+}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

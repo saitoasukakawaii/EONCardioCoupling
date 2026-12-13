@@ -70,12 +70,24 @@ jobs:
             -DEON_COUPLING_EONSIM_SOURCE_DIR="$PWD/upstream-eonsim" \
             -DEON_CARDIO0D_SOURCE_DIR="$PWD/upstream-cardio0d" -DEON_CARDIO0D_NUMERIC_ONLY=ON \
             -DEON_CARDIO1D_SOURCE_DIR="$PWD/upstream-cardio1d" \
+            -DEON_MULTISCALE_RUNTIME_ROOT="$CONDA_PREFIX" \
             -DEONCARDIO1D_EIGEN_INCLUDE_DIR=/usr/include/eigen3 -DEONCARDIO1D_ALLOW_FETCH_DEPS=OFF \
             -DHREATS_NATIVE=OFF -DHREATS_STRICT_FP=ON -DUSE_OpenMP=OFF -DUSE_TRANSPORT=OFF -DUSE_ADIOS2=OFF \
             -DEONSIM_VERIFY_LOCKED_RUNTIME=ON -DEONSIM_BLAS_LAPACK_PROVIDER=OPENBLAS \
             -DEONSIM_ENABLE_OPENMP=OFF -DEONSIM_ENABLE_ELEMENT_SIMD=OFF
           cmake --build build-multiscale --target test_native_multiscale --parallel 2
           ldd build-multiscale/test_native_multiscale | tee build-multiscale/runtime-linkage.txt
+          python3 - "$CONDA_PREFIX" build-multiscale/runtime-linkage.txt <<'PY'
+          import pathlib, re, sys
+          root=pathlib.Path(sys.argv[1]).resolve()
+          text=pathlib.Path(sys.argv[2]).read_text()
+          matches=re.findall(r"^\s*libgfortran\.so\.5\s+=>\s+(\S+)",text,re.M)
+          if len(matches)!=1 or not pathlib.Path(matches[0]).resolve().is_relative_to(root/"lib"):
+              raise SystemExit("Expected exactly one GNU Fortran runtime from locked prefix")
+          if "not found" in text:
+              raise SystemExit("Unresolved dynamic dependency")
+          print("Native Fortran runtime identity:",pathlib.Path(matches[0]).resolve())
+          PY
           python3 upstream-eonsim/cases/fsi/generate_domains.py --output build-multiscale/case
           python3 tools/generate_fsi_multiport.py build-multiscale/case build-multiscale/case-multi
           mpiexec -n 1 build-multiscale/test_native_multiscale build-multiscale/case-multi/case.yaml build-multiscale/rank1
