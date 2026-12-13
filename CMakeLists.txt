@@ -191,3 +191,9 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/EONCardioCouplingConfig.cmake"
 install(EXPORT EONCardioCouplingTargets NAMESPACE EON:: DESTINATION "${config_dir}")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/EONCardioCouplingConfig.cmake"
   "${CMAKE_CURRENT_BINARY_DIR}/EONCardioCouplingConfigVersion.cmake" DESTINATION "${config_dir}")
+
+# Native mixed graph manifest consumer; deliberately unavailable for numeric-only 0D builds.
+if(TARGET EON::CardioCoupling0D AND TARGET EON::CardioCoupling1D AND NOT EON_CARDIO0D_NUMERIC_ONLY)
+  add_executable(eon-multiscale apps/multiscale.cpp)
+  target_link_libraries(eon-multiscale PRIVATE EON::CardioCoupling0D EON::CardioCoupling1D)
+endif()

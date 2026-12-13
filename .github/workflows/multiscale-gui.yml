@@ -1,0 +1,45 @@
+name: Multiscale GUI native manifest
+on:
+  pull_request:
+    paths:
+      - 'tools/multiscale_graph.py'
+      - 'apps/multiscale.cpp'
+      - 'examples/multiscale/**'
+      - 'tests/*multiscale_gui*'
+      - 'tests/test_multiscale_graph.py'
+      - 'CMakeLists.txt'
+      - '.github/workflows/multiscale-gui.yml'
+  workflow_dispatch:
+jobs:
+  graph:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tests/test_multiscale_graph.py
+  native:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONCardio0D
+          ref: 01d285332ca03dda19558f3aeb7b230e3ce13f57
+          path: upstream-cardio0d
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONCardio1D
+          ref: ce75ed84eacad0c748fb12b10b956e4a4418c84e
+          path: upstream-cardio1d
+      - run: sudo apt-get update && sudo apt-get install -y gfortran libeigen3-dev libfftw3-dev libyaml-cpp-dev libjsoncpp-dev pkg-config
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEON_CARDIO1D_SOURCE_DIR="$PWD/upstream-cardio1d" -DEON_CARDIO0D_SOURCE_DIR="$PWD/upstream-cardio0d" -DHREATS_NATIVE=OFF -DHREATS_STRICT_FP=ON -DUSE_OpenMP=OFF -DEONCARDIO1D_ALLOW_FETCH_DEPS=OFF
+      - run: cmake --build build --target eon-multiscale --parallel 2
+      - run: python3 tools/multiscale_graph.py examples/multiscale/artery.eon --out manifest.json
+      - run: build/eon-multiscale manifest.json output
+      - run: python3 tests/audit_multiscale_gui.py output
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: multiscale-native-evidence
+          path: |
+            manifest.json
+            output/
