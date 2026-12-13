@@ -7,6 +7,8 @@ on:
       - 'examples/multiscale/**'
       - 'tests/*multiscale_gui*'
       - 'tests/test_multiscale_graph.py'
+      - 'tests/test_multiscale_storage.cpp'
+      - 'include/eoncardiocoupling/storage_port.hpp'
       - 'CMakeLists.txt'
       - '.github/workflows/multiscale-gui.yml'
   workflow_dispatch:
@@ -33,7 +35,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y gfortran libeigen3-dev libfftw3-dev libyaml-cpp-dev libjsoncpp-dev pkg-config
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEON_CARDIO1D_SOURCE_DIR="$PWD/upstream-cardio1d" -DEON_CARDIO0D_SOURCE_DIR="$PWD/upstream-cardio0d" -DHREATS_NATIVE=OFF -DHREATS_STRICT_FP=ON -DUSE_OpenMP=OFF -DEONCARDIO1D_ALLOW_FETCH_DEPS=OFF
       - run: cmake --build build --target eon-multiscale test_multiscale_storage --parallel 2
-      - run: ctest --test-dir build -R '^coupling_multiscale_storage
+      - run: ctest --test-dir build -R '^coupling_multiscale_storage$' --output-on-failure
       - run: python3 tools/multiscale_graph.py examples/multiscale/artery.eon --out manifest.json
       - run: build/eon-multiscale manifest.json output
       - run: python3 tests/audit_multiscale_gui.py output
@@ -59,24 +61,3 @@ jobs:
             closed-loop-output/
             direct-storage.json
             direct-storage-output/
- --output-on-failure
-      - run: python3 tools/multiscale_graph.py examples/multiscale/artery.eon --out manifest.json
-      - run: build/eon-multiscale manifest.json output
-      - run: python3 tests/audit_multiscale_gui.py output
-      - run: python3 tools/multiscale_graph.py examples/multiscale/bifurcation.eon --out bifurcation.json
-      - run: build/eon-multiscale bifurcation.json bifurcation-output
-      - run: python3 tests/audit_multiscale_gui.py bifurcation-output
-      - run: python3 tools/multiscale_graph.py examples/multiscale/closed_loop.eon --out closed-loop.json
-      - run: build/eon-multiscale closed-loop.json closed-loop-output
-      - run: python3 tests/audit_multiscale_gui.py closed-loop-output
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: multiscale-native-evidence
-          path: |
-            manifest.json
-            output/
-            bifurcation.json
-            bifurcation-output/
-            closed-loop.json
-            closed-loop-output/
