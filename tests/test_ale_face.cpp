@@ -30,6 +30,24 @@ int main()try{
     std::swap(flipped[0],flipped[1]);std::swap(flipped_direction[0],flipped_direction[1]);
     const auto reversed_derivative=outward_area_direction(flipped,inside,flipped_direction);
     for(int j=0;j<3;++j)near(derivative[j],reversed_derivative[j],1e-14,"area derivative orientation invariance");
+    // Independent centered arbitrary motion, including normal transport,
+    // varying endpoint velocity, old geometry and dt.
+    const Triangle d_old{{{.1,-.2,.05},{.03,.1,-.07},{-.1,.08,.1}}};
+    const Triangle d_vel{{{.2,.4,.1},{.3,-.1,.6},{-.5,.2,.2}}};
+    const double dt=.5,d_dt=.03;
+    const auto analytic=be_face_exchange_direction(old,translated,{0,0,1},{0,0,1.25},moving,dt,
+        d_old,direction,d_vel,d_dt);
+    auto shifted=[](Triangle a,const Triangle& d,double h){for(int i=0;i<3;++i)for(int j=0;j<3;++j)a[i][j]+=h*d[i][j];return a;};
+    const auto ep=be_face_exchange(shifted(old,d_old,eps),shifted(translated,direction,eps),
+        {0,0,1},{0,0,1.25},shifted(moving,d_vel,eps),dt+eps*d_dt);
+    const auto em=be_face_exchange(shifted(old,d_old,-eps),shifted(translated,direction,-eps),
+        {0,0,1},{0,0,1.25},shifted(moving,d_vel,-eps),dt-eps*d_dt);
+    near(analytic.area_m2,(ep.area_m2-em.area_m2)/(2*eps),1e-9,"arbitrary ALE area tangent");
+    near(analytic.spatial_outward_m3_s,(ep.spatial_outward_m3_s-em.spatial_outward_m3_s)/(2*eps),1e-9,"spatial flux tangent");
+    near(analytic.mesh_outward_m3_s,(ep.mesh_outward_m3_s-em.mesh_outward_m3_s)/(2*eps),1e-9,"mesh flux tangent");
+    near(analytic.relative_outward_m3_s,(ep.relative_outward_m3_s-em.relative_outward_m3_s)/(2*eps),1e-9,"relative flux tangent");
+    near(analytic.be_outward_volume_m3,(ep.be_outward_volume_m3-em.be_outward_volume_m3)/(2*eps),1e-9,"BE volume tangent");
+    near(analytic.swept_mesh_volume_m3,(ep.swept_mesh_volume_m3-em.swept_mesh_volume_m3)/(2*eps),1e-9,"swept geometry tangent");
     const Tet x{{{0,0,0},{1,0,0},{0,1,0},{0,0,1}}},y{{{.1,-.2,.3},{1.6,.1,.2},{.2,1.3,.4},{.3,-.1,1.4}}};
     double swept=0;
     for(int opposite=0;opposite<4;++opposite){Triangle f0{},f1{},v{};int k=0;

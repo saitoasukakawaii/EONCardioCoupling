@@ -32,6 +32,10 @@ void validate(const Options& o) {
          o.petsc_preconditioner!=PetscPreconditioner::interface_schur) ||
         (o.sparse_preconditioner!=SparsePreconditioner::jacobi&&o.sparse_preconditioner!=SparsePreconditioner::interface_schur))
         throw std::invalid_argument("Invalid coupling Newton options");
+    if(o.inexact_newton&&(o.linear_solver==LinearSolver::dense||!positive(o.forcing_max)||
+       o.forcing_max>=1.||o.forcing_max<10*o.gmres_relative_tol||!positive(o.forcing_gamma)||
+       o.forcing_gamma>1.||!positive(o.forcing_power)||o.forcing_power>2.))
+        throw std::invalid_argument("Invalid inexact Newton forcing options");
 #ifndef EON_COUPLING_HAS_PETSC
     if(o.linear_solver==LinearSolver::petsc_gmres)throw std::invalid_argument("PETSc backend was not built");
 #else
@@ -132,7 +136,8 @@ StepReport Coupler::step(double h, const Options& o) {
     if(sparse_schur||petsc_schur)detail::InterfaceSchur::validate(n,o);
     else if(!o.schur_retained_junctions.empty())
         throw std::invalid_argument("Retained junctions require the interface Schur preconditioner");
-    std::size_t evaluations = 0, model_trials = 0, linear_iterations = 0;
+    std::size_t evaluations = 0, model_trials = 0, linear_iterations = 0, linear_retries=0;
+    double previous_rhs_norm=0.;Vector forcing_targets,achieved_residuals;
     auto boundary = [&](std::size_t i,const Vector& p) {
         PressureWaveform w;w.kind=o.waveform;
         for(auto j:port_to_junction_[i]) {
@@ -184,6 +189,8 @@ StepReport Coupler::step(double h, const Options& o) {
             }
             StepReport report{time_, end, p, std::move(e.volumes), std::move(volume_residual), iter, evaluations, 0};
             report.model_trials=model_trials;report.linear_iterations=linear_iterations;
+            report.forcing_targets=std::move(forcing_targets);report.achieved_linear_relative_residuals=std::move(achieved_residuals);
+            report.inexact_linear_retries=linear_retries;
             models_.swap(e.models); pressure_.swap(p); time_ = end;
             return report;
         }
@@ -231,12 +238,43 @@ StepReport Coupler::step(double h, const Options& o) {
         }
         Vector rhs(n);for(std::size_t i=0;i<n;++i)rhs[i]=-e.residual[i]/o.flow_scale_m3_s;
         Vector dx;
-        if(o.linear_solver==LinearSolver::sparse_gmres)dx=detail::gmres(sparse,rhs,o,linear_iterations);
+        auto linear_solve=[&](const Options& linear){
+            if(o.linear_solver==LinearSolver::sparse_gmres)return detail::gmres(sparse,rhs,linear,linear_iterations);
 #ifdef EON_COUPLING_HAS_PETSC
-        else if(o.linear_solver==LinearSolver::petsc_gmres)dx=detail::petsc_gmres(sparse,rhs,o,linear_iterations);
+            if(o.linear_solver==LinearSolver::petsc_gmres)return detail::petsc_gmres(sparse,rhs,linear,linear_iterations);
 #endif
-        else {Matrix jac(n,Vector(n));for(std::size_t i=0;i<n;++i)for(auto [j,v]:sparse[i])jac[i][j]=v;
-            dx=solve(std::move(jac),std::move(rhs));++linear_iterations;}
+            Matrix jac(n,Vector(n));for(std::size_t i=0;i<n;++i)for(auto [j,v]:sparse[i])jac[i][j]=v;
+            ++linear_iterations;return solve(std::move(jac),rhs);
+        };
+        if(o.inexact_newton){
+            // Forcing follows the last ACCEPTED nonlinear residual only.
+            // Keep the existing linear solver's tolerance guard factor (10)
+            // distinct from the actual required unpreconditioned norm.
+            const double rn=detail::norm2(rhs),floor=10*o.gmres_relative_tol;
+            if(!positive(rn))throw TrialFailure("Invalid inexact Newton RHS norm");
+            const double ratio=previous_rhs_norm>0.?std::min(1.,rn/previous_rhs_norm):1.;
+            const double eta=previous_rhs_norm>0.?std::clamp(o.forcing_gamma*std::pow(ratio,o.forcing_power),floor,o.forcing_max):o.forcing_max;
+            auto actual=[&](const Vector& direction){
+                Vector r(n);
+                for(std::size_t i=0;i<n;++i){
+                    r[i]=-rhs[i];for(auto [j,a]:sparse[i])r[i]+=a*direction[j];
+                }
+                const double value=detail::norm2(r)/rn;
+                if(!finite(value))throw TrialFailure("Nonfinite inexact Newton true residual");
+                return value;
+            };
+            Options loose=o;loose.gmres_relative_tol=std::max(o.gmres_relative_tol,eta*.1);
+            double achieved=0.;
+            try{
+                dx=linear_solve(loose);achieved=actual(dx);
+                if(achieved>eta)throw TrialFailure("Relaxed solve violates Newton forcing bound");
+            }catch(const TrialFailure&){
+                if(loose.gmres_relative_tol<=o.gmres_relative_tol)throw;
+                ++linear_retries;dx=linear_solve(o);achieved=actual(dx);
+                if(achieved>eta)throw TrialFailure("Strict retry violates Newton forcing bound");
+            }
+            forcing_targets.push_back(eta);achieved_residuals.push_back(achieved);previous_rhs_norm=rn;
+        }else dx=linear_solve(o);
         const double old_norm = norm(e, o.flow_scale_m3_s);
         bool accepted = false;
         double alpha = 1;
@@ -295,6 +333,12 @@ StepReport Coupler::step_adaptive(double h,double min_h,const Options& o,const A
             g.start_s=time_;g.estimated_interface_error=err;g.rejected_steps=k;
             g.newton_iterations+=r.newton_iterations+f.newton_iterations;g.trial_evaluations+=r.trial_evaluations+f.trial_evaluations;
             g.model_trials+=r.model_trials+f.model_trials;g.linear_iterations+=r.linear_iterations+f.linear_iterations;
+            g.inexact_linear_retries+=r.inexact_linear_retries+f.inexact_linear_retries;
+            auto append=[](Vector& final,const Vector& full,const Vector& first){
+                Vector all=full;all.insert(all.end(),first.begin(),first.end());all.insert(all.end(),final.begin(),final.end());final.swap(all);
+            };
+            append(g.forcing_targets,r.forcing_targets,f.forcing_targets);
+            append(g.achieved_linear_relative_residuals,r.achieved_linear_relative_residuals,f.achieved_linear_relative_residuals);
             models_.swap(half.models_);pressure_.swap(half.pressure_);time_=half.time_;return g;
         }catch(const TrialFailure&){if(k>=a.max_retries||h<=min_h)throw;h=std::max(min_h,h/2);}
     }

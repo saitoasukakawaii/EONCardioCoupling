@@ -80,6 +80,9 @@ struct Options {
     // eliminated blocks. Only cross-eliminated-block entries are dropped in PC.
     std::vector<std::size_t> schur_retained_junctions;
     std::size_t schur_interior_block_size = 16, schur_max_retained = 256;
+    // Opt-in outer interface inexact Newton, only for iterative solvers.
+    bool inexact_newton=false;
+    double forcing_max=0.1,forcing_gamma=0.9,forcing_power=1.5;
 };
 struct StepReport {
     double start_s, end_s;
@@ -91,6 +94,8 @@ struct StepReport {
     std::size_t model_trials = 0;
     std::size_t linear_iterations = 0;
     double estimated_interface_error = 0;
+    Vector forcing_targets, achieved_linear_relative_residuals;
+    std::size_t inexact_linear_retries=0;
 };
 
 struct AdaptiveOptions {

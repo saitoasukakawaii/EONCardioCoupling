@@ -157,6 +157,9 @@ if(BUILD_TESTING)
   add_executable(test_time_exchange tests/test_time_exchange.cpp)
   target_link_libraries(test_time_exchange PRIVATE EON::CardioCoupling)
   add_test(NAME coupling_time_exchange COMMAND test_time_exchange)
+  add_executable(test_substep_sensitivity tests/test_substep_sensitivity.cpp)
+  target_link_libraries(test_substep_sensitivity PRIVATE EON::CardioCoupling)
+  add_test(NAME coupling_substep_sensitivity COMMAND test_substep_sensitivity)
   add_executable(test_ale_face tests/test_ale_face.cpp)
   target_link_libraries(test_ale_face PRIVATE EON::CardioCoupling)
   add_test(NAME coupling_ale_face COMMAND test_ale_face)
@@ -184,7 +187,7 @@ endif()
 
 install(TARGETS eoncardiocoupling EXPORT EONCardioCouplingTargets
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-install(FILES include/eoncardiocoupling/coupling.hpp include/eoncardiocoupling/reference_models.hpp include/eoncardiocoupling/domain_adapter.hpp include/eoncardiocoupling/periodic.hpp include/eoncardiocoupling/ale_face.hpp include/eoncardiocoupling/time_exchange.hpp include/eoncardiocoupling/linearization.hpp include/eoncardiocoupling/reduced_operator.hpp include/eoncardiocoupling/reduced_petsc.hpp
+install(FILES include/eoncardiocoupling/coupling.hpp include/eoncardiocoupling/reference_models.hpp include/eoncardiocoupling/domain_adapter.hpp include/eoncardiocoupling/periodic.hpp include/eoncardiocoupling/ale_face.hpp include/eoncardiocoupling/time_exchange.hpp include/eoncardiocoupling/linearization.hpp include/eoncardiocoupling/reduced_operator.hpp include/eoncardiocoupling/reduced_petsc.hpp include/eoncardiocoupling/substep_sensitivity.hpp
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/eoncardiocoupling)
 set(config_dir "${CMAKE_INSTALL_LIBDIR}/cmake/EONCardioCoupling")
 write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/EONCardioCouplingConfigVersion.cmake"
