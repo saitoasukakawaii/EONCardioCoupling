@@ -17,3 +17,7 @@ BE 0D evaluates a linear prescribed-pressure ramp at each substep right endpoint
 ### Initial native qualification receipt
 
 Run [49114073119](https://github.com/saitoasukakawaii/EONCardioCoupling/actions/runs/49114073119) built both native solvers and passed the native artery/vein adapter test. The closed-loop test failed at t=0.800000 with a 0D pressure Newton error. The accumulating `time += 0.0004` schedule can leave a roundoff-sized last interval; this change uses indexed phase endpoints and records raw per-step exchanges and inventories. The independent Python audit reconstructs all three domain ledgers and four junction balances. The corrected run must pass before closing the loop acceptance gate.
+
+## COUPLE-23: PETSc interface solver
+
+Optional real-double PETSc SeqAIJ/GMRES, with Jacobi or ILU and an independent true residual check. The caller initializes/finalizes PETSc; the default build remains dependency-free. It operates on PETSC_COMM_SELF, not a distributed FEM/FSI matrix, and does not claim a scalable distributed preconditioner. CI compares both preconditioners to the dense reference on a 32-node coupled network. Push CI now runs on main only, while PR CI covers feature changes to avoid duplicate runs.

@@ -1,0 +1,12 @@
+# COUPLE-24 — EONSim-new native FSI integration audit
+
+Inspected upstream revision [fd0f4d86](https://github.com/saitoasukakawaii/EONSim-new/commit/fd0f4d86fc3cb7a122c44ce1ea21a8735dd442c0).
+The upstream FSI RCR implementation already has stage/endpoint pressure and capacitor states, distributed signed outlet flux and ALE area derivatives, transactional RCR trials, and HDF5 accepted-generation checkpointing. See `src/physics/fsi/rcr_coupling.hpp`, `include/eonsim/rcr_port_pc.hpp`, `include/eonsim/checkpoint.hpp`, `tests/verify_fsi_moving_port.py`.
+
+Do not insert a second Windkessel resistance/capacitance into the same port. For an external coupling port, the FSI momentum boundary load is the pressure traction, and its external pressure unknown is supplied by the interface driver; remove the embedded RCR residual for that port (or keep it entirely on the native side and expose its distinct distal port). The 3D outward flow is negative of this library's inward exchange. For moving control surfaces use relative ALE flux; the upstream fixed-normal plane condition makes the normal grid velocity zero, but the area still changes. Use the stage pressure and flux with the native time integration quadrature; endpoint flux times dt is not generally valid for generalized-alpha/BDF2. A monolithic interface would extend the port Schur system and keep the full ALE cross derivatives, not simply drop them.
+
+Acceptance requires a public transactional external-port API: clone or restore all accepted fields, time/history, geometry and capacitor history; collective trial at specified pressure waveform; return signed integrated volume and work, no publishing before acceptance; collective commit/rollback; checkpoint identity and matching communicator. Use existing upstream moving-port independent integration tests as prerequisite. Add prescribed-port 3D rigid-tube and moving ALE/FSi coupled to 0D, one/two-rank comparison, rejected-trial replay, checkpoint replay, independent volume and energy audits. No native FSI integration has been implemented or accepted in this PR; this audit records the concrete upstream seam and avoids pretending the generic DomainBackend mock is native.
+
+## COUPLE-22 literature gate
+
+No calibrated literature reproduction is accepted without the original geometry/parameter set, waveform source and licensing, explicit SI conversion, mesh and time-step convergence, and pressure/flow waveform metrics at matched phase. Synthetic native tests are separately classified; do not equate them with literature reproduction.

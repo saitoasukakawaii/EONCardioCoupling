@@ -1,5 +1,8 @@
 #include <eoncardiocoupling/coupling.hpp>
 #include "sparse.hpp"
+#ifdef EON_COUPLING_HAS_PETSC
+#include "petsc_solver.hpp"
+#endif
 #include <algorithm>
 #include <future>
 #include <iomanip>
@@ -23,8 +26,15 @@ void validate(const Options& o) {
         !o.gmres_restart || !o.gmres_max_iterations || !positive(o.gmres_relative_tol) ||
         o.gmres_relative_tol >= 1 ||
         (o.waveform != Waveform::held && o.waveform != Waveform::linear) ||
-        (o.linear_solver != LinearSolver::dense && o.linear_solver != LinearSolver::sparse_gmres))
+        (o.linear_solver != LinearSolver::dense && o.linear_solver != LinearSolver::sparse_gmres &&
+         o.linear_solver != LinearSolver::petsc_gmres) ||
+        (o.petsc_preconditioner!=PetscPreconditioner::jacobi&&o.petsc_preconditioner!=PetscPreconditioner::ilu))
         throw std::invalid_argument("Invalid coupling Newton options");
+#ifndef EON_COUPLING_HAS_PETSC
+    if(o.linear_solver==LinearSolver::petsc_gmres)throw std::invalid_argument("PETSc backend was not built");
+#else
+    if(o.linear_solver==LinearSolver::petsc_gmres)detail::require_petsc();
+#endif
 }
 struct Evaluation {
     std::vector<std::unique_ptr<Model>> models;
@@ -203,6 +213,9 @@ StepReport Coupler::step(double h, const Options& o) {
         Vector rhs(n);for(std::size_t i=0;i<n;++i)rhs[i]=-e.residual[i]/o.flow_scale_m3_s;
         Vector dx;
         if(o.linear_solver==LinearSolver::sparse_gmres)dx=detail::gmres(sparse,rhs,o,linear_iterations);
+#ifdef EON_COUPLING_HAS_PETSC
+        else if(o.linear_solver==LinearSolver::petsc_gmres)dx=detail::petsc_gmres(sparse,rhs,o,linear_iterations);
+#endif
         else {Matrix jac(n,Vector(n));for(std::size_t i=0;i<n;++i)for(auto [j,v]:sparse[i])jac[i][j]=v;
             dx=solve(std::move(jac),std::move(rhs));++linear_iterations;}
         const double old_norm = norm(e, o.flow_scale_m3_s);
