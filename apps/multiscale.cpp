@@ -2,6 +2,7 @@
 #include <eoncardiocoupling/cardio0d_adapter.hpp>
 #include <eoncardiocoupling/cardio1d_adapter.hpp>
 #include <eoncardiocoupling/storage_port.hpp>
+#include "multiscale_periodic.hpp"
 #include <yaml-cpp/yaml.h>
 #include <algorithm>
 #include <cmath>
@@ -69,6 +70,10 @@ int main(int argc,char** argv)try{
     fs::path out(argv[2]);
     check(!fs::exists(out)||fs::is_empty(out),"output directory must be new or empty");
     fs::create_directories(out);
+    if(s["periodic"]){
+        run_multiscale_periodic(c,junctions,ds,s,out);
+        return 0;
+    }
     std::ofstream interfaces(out/"interfaces.csv"), fields(out/"fields.csv"), lumped(out/"lumped.csv"), ledger(out/"ledger.csv"), exchanges(out/"exchanges.csv");
     check(interfaces&&fields&&lumped&&ledger&&exchanges,"cannot open output");
     for(auto* f:{&interfaces,&fields,&lumped,&ledger,&exchanges})*f<<std::setprecision(17);
