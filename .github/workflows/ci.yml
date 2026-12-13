@@ -22,7 +22,8 @@ jobs:
       - run: cmake --build build --config Release --parallel
       - run: ctest --test-dir build -C Release --output-on-failure
   cardio0d:
-    runs-on: ubuntu-latest
+    # Keep dependency-bearing jobs on the same supported image as 1D/PETSc.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
