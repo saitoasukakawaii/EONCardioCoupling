@@ -27,6 +27,9 @@ for x,y in zip(one,two):
     for k in ("step","row","col","analytic_m3_pa","fd_m3_pa"):
         if not math.isclose(x[k],y[k],rel_tol=1e-6,abs_tol=1e-12):
             raise ValueError("MPI native tangent mismatch")
-report={"status":"pass","scope":"fixed-face BE native FSI implicit port tangent","rank1":sa,"rank2":sb}
+scope=sys.argv[4] if len(sys.argv)==5 else "fixed-face BE native FSI implicit port tangent"
+if len(sys.argv) not in (4,5):
+    raise ValueError("Expected rank1, rank2, report and optional scope")
+report={"status":"pass","scope":scope,"rank1":sa,"rank2":sb}
 pathlib.Path(sys.argv[3]).write_text(json.dumps(report,indent=2)+"\n")
 print(json.dumps(report,indent=2))

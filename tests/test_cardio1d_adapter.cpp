@@ -63,6 +63,7 @@ void multistep_reference(bool vein){
     Cardio1DAdapter model(std::move(net));
     model.advance(0,h,{p+10*delta,p-10*delta});
     const auto saved=model.checkpoint();const auto t=model.network().time();
+    const auto initial_fields=model.network().committedFields();
     const double window=2.2*model.network().maxDt();
     for(auto kind:{Waveform::held,Waveform::linear}){
         PressureWaveform w{{p,p},{p+10*delta,p-10*delta},kind};
@@ -71,7 +72,8 @@ void multistep_reference(bool vein){
         check(r.primal_substeps>1&&r.columns.size()==2,"native multi-window reference shape");
         for(const auto& col:r.columns){
             check(col.inward_volume.size()==2&&col.fields.size()==1&&
-                col.fields[0].area.size()==20&&col.fields[0].flow.size()==20,"native state sensitivity shape");
+                col.fields[0].area.size()==initial_fields[0].area.size()&&
+                col.fields[0].flow.size()==initial_fields[0].flow.size(),"native state sensitivity shape");
             const double sum=std::accumulate(col.inward_volume.begin(),col.inward_volume.end(),0.);
             check(std::abs(col.inventory-sum)<=1e-15+1e-5*std::abs(sum),"differentiated native volume balance");
             check(col.exchange_difference<=1e-15+1e-2*std::max(std::abs(col.inward_volume[0]),
