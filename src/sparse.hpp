@@ -1,23 +1,30 @@
 #pragma once
 #include <eoncardiocoupling/coupling.hpp>
+#include "interface_schur.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <map>
 #include <numeric>
 namespace eon::cardio::coupling::detail {
-using Sparse = std::vector<std::map<std::size_t,double>>;
 inline double dot(const Vector& a,const Vector& b){return std::inner_product(a.begin(),a.end(),b.begin(),0.0);}
 inline double norm2(const Vector& a){double v=0;for(double x:a)v=std::hypot(v,x);return v;}
 inline Vector gmres(const Sparse& A,const Vector& b,const Options& o,std::size_t& iterations){
     const auto n=b.size();Vector x(n),diag(n,1);
-    for(std::size_t i=0;i<n;++i){
+    std::unique_ptr<InterfaceSchur> schur;
+    if(o.sparse_preconditioner==SparsePreconditioner::interface_schur)schur=std::make_unique<InterfaceSchur>(A,o);
+    if(!schur)for(std::size_t i=0;i<n;++i){
         double s=0;for(auto [j,v]:A[i]){if(!std::isfinite(v))throw TrialFailure("Nonfinite sparse Jacobian");s=std::max(s,std::abs(v));}
         if(s==0)throw TrialFailure("Zero sparse Jacobian row");
         auto d=A[i].find(i);diag[i]=(d!=A[i].end()&&std::abs(d->second)>s*1e-14)?d->second:s;
     }
-    auto mul=[&](const Vector& v){Vector w(n);for(std::size_t i=0;i<n;++i){for(auto [j,a]:A[i])w[i]+=a*v[j];w[i]/=diag[i];}return w;};
-    Vector rhs=b;for(std::size_t i=0;i<n;++i)rhs[i]/=diag[i];
+    auto apply=[&](Vector v){
+        if(schur)return schur->apply(v);
+        for(std::size_t i=0;i<n;++i)v[i]/=diag[i];
+        return v;
+    };
+    auto mul=[&](const Vector& v){Vector w(n);for(std::size_t i=0;i<n;++i)for(auto [j,a]:A[i])w[i]+=a*v[j];return apply(std::move(w));};
+    Vector rhs=apply(b);
     const double tol=o.gmres_relative_tol*norm2(rhs);
     if(!std::isfinite(tol))throw TrialFailure("Nonfinite GMRES tolerance");
     const auto restart=std::min(n,o.gmres_restart);
