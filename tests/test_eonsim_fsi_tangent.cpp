@@ -13,13 +13,22 @@ using namespace eon::cardio::coupling;
 namespace fs=std::filesystem;
 void require(bool x,const char* msg){if(!x)throw std::runtime_error(msg);}
 int main(int argc,char** argv){
-    if(argc!=3)return 2;
+    if(argc<3)return 2;
+    const std::string mode=argc>=4?argv[3]:"be";
+    if(mode!="be"&&mode!="bdf2"&&mode!="alpha"&&mode!="matrixfree")return 2;
     const auto file=fs::absolute(argv[1]),root=fs::absolute(argv[2]);
     if(PetscInitialize(&argc,&argv,nullptr,nullptr))return 2;
     MPI_Comm comm=PETSC_COMM_WORLD;int rank=0,size=0,status=0;
     MPI_Comm_rank(comm,&rank);MPI_Comm_size(comm,&size);
     try{
-        auto cfg=eonsim::read_config(file),exact_cfg=cfg;
+        auto cfg=eonsim::read_config(file);
+        if(mode=="bdf2")cfg.time_integration.scheme=eonsim::TimeScheme::bdf2;
+        if(mode=="alpha"){cfg.time_integration.scheme=eonsim::TimeScheme::generalized_alpha;cfg.time_integration.rho_infinity=.5;}
+        if(mode=="matrixfree"){
+            require(!PetscOptionsSetValue(nullptr,"-fsi_matrix_free","true"),"matrix-free flag");
+            require(!PetscOptionsSetValue(nullptr,"-fsi_reduced_pc","true"),"reduced PC flag");
+        }
+        auto exact_cfg=cfg;
         exact_cfg.fsi.external_exact_port_tangent=true;
         int ready=1;
         if(rank==0)try{
@@ -39,8 +48,10 @@ int main(int argc,char** argv){
         for(int step=0;step<2;++step){
             const double h=step==0?.004:.003;
             const Vector p{.2+.02*step,.1-.01*step};
+            PressureWaveform w{p,p,Waveform::held};
+            if(mode=="alpha"&&step==1){w.kind=Waveform::linear;w.start_pa={.2,.1};}
             auto candidate=a->clone();
-            const auto volume=candidate->advance(time,h,p);
+            const auto volume=candidate->advance_waveform(time,h,w);
             const auto J=candidate->trial_volume_jacobian();
             const auto& native=dynamic_cast<const EonSimFsiAdapter&>(*candidate);
             require(J.size()==2&&J[0].size()==2&&J[1].size()==2,"exact native response shape");
@@ -48,13 +59,15 @@ int main(int argc,char** argv){
                     "exact native cross-port response");
             require(candidate->clone()->trial_volume_jacobian().empty(),"cloning must retire prior tangent receipt");
             max_linear=std::max(max_linear,native.trial_tangent_residual());
+            require((native.trial_tangent_action_calls()>0)==(mode=="matrixfree"),"native tangent action execution receipt");
             // Both centered perturbations start from the same accepted field;
             // their native solver never requests a tangent factorization.
             constexpr double delta=1e-3;
             for(std::size_t j=0;j<2;++j){
-                auto p0=p,p1=p;p0[j]-=delta;p1[j]+=delta;
+                auto w0=w,w1=w;w0.end_pa[j]-=delta;w1.end_pa[j]+=delta;
+                if(w.kind==Waveform::held){w0.start_pa=w0.end_pa;w1.start_pa=w1.end_pa;}
                 auto lo=reference->clone(),hi=reference->clone();
-                const auto v0=lo->advance(time,h,p0),v1=hi->advance(time,h,p1);
+                const auto v0=lo->advance_waveform(time,h,w0),v1=hi->advance_waveform(time,h,w1);
                 for(std::size_t i=0;i<2;++i){
                     const double fd=(v1[i]-v0[i])/(2*delta);
                     const double error=std::abs(fd-J[i][j]);
@@ -64,7 +77,7 @@ int main(int argc,char** argv){
                                    <<native.trial_tangent_residual()<<'\n';
                 }
             }
-            const auto plain=reference->advance(time,h,p);
+            const auto plain=reference->advance_waveform(time,h,w);
             require(plain==volume&&reference->trial_volume_jacobian().empty(),"opt-in tangent changed native primal trajectory");
             // Restore concrete accepted generation to exercise ephemeral
             // receipt retirement and bind the next derivative to new history.
@@ -87,11 +100,11 @@ int main(int argc,char** argv){
             require(std::abs(e.pressure_pa[i]-f.pressure_pa[i])<1e-6,"exact/FD outer pressure parity");
             require(std::abs(e.inward_volume_m3[0][i]-f.inward_volume_m3[0][i])<1e-11,"exact/FD outer volume parity");
         }
-        auto incompatible=exact_cfg;incompatible.time_integration.scheme=eonsim::TimeScheme::bdf2;
+        auto incompatible=exact_cfg;incompatible.time_integration.scheme=eonsim::TimeScheme::generalized_alpha;incompatible.fsi.svfsi_time_integration=true;
         bool refused=false;
         try{EonSimFsiAdapter unsupported(comm,mesh,incompatible,std::vector<int>{1,7},root/"wrong");}
         catch(const std::invalid_argument&){refused=true;}
-        require(refused,"BDF2 exact tangent must fail closed");
+        require(refused,"unsupported svFSI alpha exact tangent must fail closed");
         if(rank==0){
             out.close();require(bool(out),"exact tangent evidence write");
             std::cout<<std::setprecision(17)<<"native FSI exact port tangent ranks="<<size
