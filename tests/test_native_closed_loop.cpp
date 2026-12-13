@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
+#include <fstream>
+#include <limits>
 #include <iostream>
 #include <numeric>
 using namespace eon::cardio;
@@ -46,7 +48,12 @@ network:
 }
 void require(bool b,const char* msg){if(!b)throw std::runtime_error(msg);}
 }
-int main()try{
+int main(int argc,char** argv)try{
+    if(argc>2)throw std::invalid_argument("usage: test_native_closed_loop [evidence.csv]");
+    std::ofstream raw;
+    if(argc==2){raw.open(argv[1]);if(!raw)throw std::runtime_error("Cannot open native evidence CSV");
+        raw<<std::setprecision(17)<<"t0,t1,v0_before,v1_before,v2_before,v0_after,v1_after,v2_after,h_Ain,h_Vout,artery_in,artery_out,vein_in,vein_out,b_Aout,b_Vin,p_aorta,p_distal,p_proxvein,p_return,rejected\n";
+    }
     auto net=native_network();require(net->ports().size()==4,"expected four native ports");
     for(std::size_t k=0;k<4;++k)require(net->ports()[k].node==k+1,"native topology mapping");
     const double initial_native=net->volume();
@@ -66,9 +73,16 @@ int main()try{
     std::size_t steps=0,rejected=0;
     // One complete cardiac period. The native adapter performs its own CFL
     // subcycling and returns the actual finite-volume integrated exchange.
-    while(c.time_s()<.8 && steps<10000){
-        auto old=inventory();const double dt=std::min(.0004,.8-c.time_s());
+    // Indexed endpoints avoid accumulating roundoff into a final near-zero
+    // BE interval. Retried steps still land on the same phase boundary.
+    constexpr std::size_t windows=2000;
+    for(std::size_t k=0;k<windows;++k){
+      const double target=.8*(static_cast<double>(k+1)/windows);
+      while(c.time_s()<target){
+        require(steps<10000,"native closed-loop accepted-step limit");
+        auto old=inventory();const double dt=target-c.time_s();
         auto r=c.step_with_retry(dt,std::min(dt,1e-9),o,18);++steps;rejected+=r.rejected_steps;
+        require(r.end_s<=target,"native phase overshoot");
         auto next=inventory();
         for(std::size_t i=0;i<next.size();++i){
             const auto& v=r.inward_volume_m3[i];
@@ -78,7 +92,17 @@ int main()try{
         for(double v:r.junction_volume_residual_m3)max_junction=std::max(max_junction,std::abs(v));
         arterial+=r.inward_volume_m3[1][0];venous-=r.inward_volume_m3[1][3];
         require(dynamic_cast<const Cardio1DAdapter&>(c.model(1)).network().time()==c.time_s(),"native clock mismatch");
+        if(raw.is_open()){
+            raw<<r.start_s<<','<<r.end_s;
+            for(double v:old)raw<<','<<v;
+            for(double v:next)raw<<','<<v;
+            for(const auto& v:r.inward_volume_m3)for(double x:v)raw<<','<<x;
+            for(double x:r.pressure_pa)raw<<','<<x;
+            raw<<','<<r.rejected_steps<<'\n';
+        }
+      }
     }
+    if(raw.is_open()){raw.close();require(bool(raw),"native evidence write failed");}
     require(c.time_s()==.8 && steps>100,"incomplete native closed-loop interval");
     require(std::isfinite(max_domain)&&max_domain<1e-12&&max_total<1e-10&&max_junction<1e-12,"native closed-loop mass balance");
     require(arterial>0&&venous>0,"expected positive net arterial and venous transport");

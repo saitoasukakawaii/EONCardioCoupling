@@ -13,3 +13,7 @@ The header-only periodic driver compares all fixed phase samples from consecutiv
 ## COUPLE-21 and COUPLE-25: staged ramp and native 0D restart
 
 BE 0D evaluates a linear prescribed-pressure ramp at each substep right endpoint. Native 1D evaluates the ramp at the midpoint of CFL-bounded subwindows and integrates the actual native volume/work; failure rolls back the complete window. This is a conservative approximation, not a proven higher-order method. Variable-pressure RK4 deliberately fails closed until upstream exposes stage-time boundary functions. Added native 0D versioned checkpoint identity covering all upstream configuration fields, state vectors, actual port pressures, clock and external ledger; coupled restore checks the outer and adapter clocks before commit. Native BE/RK4 restart replay and BE ramp recurrence are included in CI. Native 1D persistent fields and cross-build portability still need qualification.
+
+### Initial native qualification receipt
+
+Run [49114073119](https://github.com/saitoasukakawaii/EONCardioCoupling/actions/runs/49114073119) built both native solvers and passed the native artery/vein adapter test. The closed-loop test failed at t=0.800000 with a 0D pressure Newton error. The accumulating `time += 0.0004` schedule can leave a roundoff-sized last interval; this change uses indexed phase endpoints and records raw per-step exchanges and inventories. The independent Python audit reconstructs all three domain ledgers and four junction balances. The corrected run must pass before closing the loop acceptance gate.
