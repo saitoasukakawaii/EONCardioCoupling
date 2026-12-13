@@ -69,6 +69,8 @@ int main()try{
     auto fixed=run_periodic(sliver,q2,[](const Coupler&){return Vector{1.};},o);
     require(fixed.converged&&fixed.cycles==3&&fixed.rejected_steps==0&&
             sliver.time_s()==.8*3,"indexed phase subwindow regression");
+    const auto expected=static_cast<std::size_t>(std::ceil((q2.period_s/q2.phases)/q2.max_step_s));
+    require(fixed.accepted_steps==fixed.cycles*q2.phases*expected,"phase discretization changed across beats");
     std::cout<<"periodic convergence: "<<r.cycles<<" cycles, error "<<r.worst_scaled_error
              <<", peak-to-peak Pa "<<hi-lo<<", drift rejected\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

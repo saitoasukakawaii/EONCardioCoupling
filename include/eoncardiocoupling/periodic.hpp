@@ -38,6 +38,14 @@ inline PeriodicReport run_periodic(Coupler& c,const PeriodicOptions& p,
        !positive(p.pressure_abs_pa)||!positive(p.flow_abs_m3_s)||!std::isfinite(p.relative)||p.relative<0||
        p.state_abs.empty()||!std::all_of(p.state_abs.begin(),p.state_abs.end(),positive))
         throw std::invalid_argument("Invalid periodic controls or missing state tolerances");
+    // Choose one nominal subwindow count for every phase and every beat.
+    // Absolute-time subtraction cannot determine the integer count reliably:
+    // the rounded duration may straddle an integer ratio across phases/beats.
+    const double phase_duration=p.period_s/static_cast<double>(p.phases);
+    const double nominal_count=std::ceil(phase_duration/p.max_step_s);
+    if(!positive(nominal_count)||nominal_count>static_cast<double>(p.max_steps_per_phase))
+        throw TrialFailure("Periodic nominal subwindow limit");
+    const auto windows=static_cast<std::size_t>(nominal_count);
     const double origin=c.time_s();
     auto check=[](const Vector& x){for(double v:x)if(!std::isfinite(v))throw TrialFailure("Nonfinite periodic sample");};
     const auto initial=observe(c);
@@ -62,13 +70,9 @@ inline PeriodicReport run_periodic(Coupler& c,const PeriodicOptions& p,
             // Index each nominal subwindow independently from the phase start.
             // Repeated t += max_step can leave a residual of a few ulps at
             // a later absolute time, even when phase/max_step is integral.
-            const double count=std::ceil((target-start)/p.max_step_s);
-            if(!positive(count)||count>static_cast<double>(p.max_steps_per_phase))
-                throw TrialFailure("Periodic nominal subwindow limit");
-            const auto windows=static_cast<std::size_t>(count);
             for(std::size_t w=0;w<windows;++w){
               const double stop=(w+1==windows)?target:
-                  start+(target-start)*(static_cast<double>(w+1)/count);
+                  start+(target-start)*(static_cast<double>(w+1)/nominal_count);
               if(!(stop>trial.time_s()))throw TrialFailure("Unrepresentable indexed subwindow");
               while(trial.time_s()<stop){
                 if(++phase_steps>p.max_steps_per_phase)throw TrialFailure("Periodic phase step limit");
