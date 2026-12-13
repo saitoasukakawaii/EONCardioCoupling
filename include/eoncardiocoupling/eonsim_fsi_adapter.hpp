@@ -6,7 +6,9 @@
 #include <optional>
 
 namespace eon::cardio::coupling {
-// Native MPI-collective, ordered fixed pressure ports, BE only.
+// Native MPI-collective, ordered fixed/fixed-normal ALE pressure ports, BE only.
+// Optional moving-plane axes are immutable runtime config fields, and native
+// checkpoint signatures bind them. Normal translation is not supported.
 // Every clone owns an independent accepted-generation descriptor. Existing
 // native checkpoint roots are immutable; each candidate writes a new root.
 // All communicator ranks must execute the same Coupler sequence and use
