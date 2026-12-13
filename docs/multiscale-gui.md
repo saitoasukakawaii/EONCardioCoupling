@@ -15,3 +15,9 @@ Network1D encapsulates a native tree with explicitly external terminal nodes. Th
 ## Acceptance boundary
 
 GUI-01–18: implemented for the supported module subset; exact candidate build and integrated numerical/browser CI required. GUI-19: synthetic regression fixtures are included, not published waveform reproductions or calibrated long-cycle validation. GUI-20: browser regression and CI workflow are included; integrated cross-platform installer and final release acceptance are not complete. No clinical-use claim.
+
+## Graph-built long-cycle and encapsulated-network qualification
+
+The native workflow now executes a two-vessel imported-tree graph and a 1.6 s (two complete 75 bpm beats) four-chamber/arterial/venous closed graph, retaining all accepted port exchanges and sampled P/Q/A and 0D state. The independent two-beat audit checks absolute time coverage, phase-matched sampling, both native vessel fields, positive chamber volumes, nonzero transport, no external supply, and cumulative closed-inventory drift. It reports chamber pressure/volume ranges and beat-to-beat differences without claiming a converged periodic orbit or literature agreement. These new exact-candidate runs are pending CI.
+
+The ordinary native 1D adapter can now compile against upstream with committed-state APIs but without the optional MONO held-window tangent overlay; explicit unsupported tangent selection is rejected. The existing overlay CI continues to qualify analytic tangent support separately.
