@@ -37,7 +37,7 @@ jobs:
           git -C upstream-cardio0d apply --check "$PWD/patches/cardio0d-rk4-pressure-01d28533.patch"
           git -C upstream-cardio0d apply "$PWD/patches/cardio0d-rk4-pressure-01d28533.patch"
       - run: cmake -S . -B build -DEON_CARDIO0D_SOURCE_DIR="$PWD/upstream-cardio0d" -DEON_CARDIO0D_STAGE_WAVEFORM=ON -DCMAKE_BUILD_TYPE=Release
-      - run: cmake --build build --target test_cardio0d_adapter test_cardio0d_closed_loop --config Release --parallel
+      - run: cmake --build build --target test_cardio0d_adapter test_cardio0d_closed_loop test_cardio0d_tangent --config Release --parallel
       - run: ctest --test-dir build -C Release -R coupling_cardio0d --output-on-failure -V
 
   cardio1d:

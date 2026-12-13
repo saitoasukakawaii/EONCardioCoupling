@@ -31,6 +31,86 @@ std::string config_identity(const eon::cardio::Config& c,const std::vector<std::
     s<<c.coronary.size()<<' ';for(const auto& l:c.coronary){str(l.name);str(l.from);str(l.to);str(l.heart);str(l.wall);nums({l.depth,l.alpha,l.c1,l.c2,l.v1,l.v2,l.ptm1,l.ptm2,l.r1,l.rm,l.r2});}
     return s.str();
 }
+// Shared primal/tangent grid, including long-clock rounding. No difference
+// in substep scheduling may be introduced by the analytic derivative path.
+struct SubstepGrid {
+    double start,end,slack,max_h;
+    std::size_t count;
+    double endpoint(std::size_t k)const{
+        return k==count?end:start+(end-start)*(static_cast<double>(k)/static_cast<double>(count));
+    }
+    double dt(std::size_t k)const{
+        const double h=endpoint(k)-endpoint(k-1);
+        if(!(h>0)||h>max_h+slack)throw TrialFailure("Unrepresentable 0D substep or step above limit");
+        return h;
+    }
+};
+SubstepGrid grid(double t,double h,double max_h){
+    const double end=t+h;
+    if(!std::isfinite(t)||!std::isfinite(h)||h<=0||!std::isfinite(end)||end<=t)
+        throw std::invalid_argument("Invalid 0D adapter interval");
+    const double span=end-t;
+    const double slack=8*std::numeric_limits<double>::epsilon()*std::max({std::abs(t),std::abs(end),max_h});
+    if(slack>1e-6*max_h)throw TrialFailure("0D clock resolution inadequate for substep");
+    const double count=std::max(1.,std::ceil((span-slack)/max_h));
+    if(!std::isfinite(count)||count<1||count>1000000)throw TrialFailure("0D substep limit");
+    return {t,end,slack,max_h,static_cast<std::size_t>(count)};
+}
+using Link=std::pair<std::size_t,std::size_t>;
+std::vector<Link> links(const eon::cardio::Config& c){
+    std::map<std::string,std::size_t> index;
+    for(std::size_t i=0;i<c.nodes.size();++i)index.emplace(c.nodes[i].name,i);
+    std::vector<Link> result;result.reserve(c.branches.size());
+    for(const auto& b:c.branches)result.emplace_back(index.at(b.from),index.at(b.to));
+    return result;
+}
+struct BeTangent {
+    linearization::DomainBlock block;
+    Matrix out_x,out_p;
+    Vector g,inertial;
+};
+// Derivatives with respect to current nodal pressures (mmHg) and macro-end
+// coupling pressure (Pa). Old volume and branch-flow sensitivities propagate.
+BeTangent be_tangent(const eon::cardio::Config& cfg,const std::vector<std::size_t>& ports,
+    const std::vector<Link>& edges,double dt,double weight,const Matrix& old_v,const Matrix& old_q){
+    using eon::cardio::Activation;
+    const auto n=cfg.nodes.size(),m=ports.size();
+    BeTangent z;
+    z.out_x.assign(n,Vector(n));z.out_p.assign(n,Vector(m));
+    z.g.resize(edges.size());z.inertial.resize(edges.size());
+    for(std::size_t k=0;k<edges.size();++k){
+        const auto [a,b]=edges[k];const auto& e=cfg.branches[k];
+        const double inertia=e.l/dt,denom=e.r+inertia;
+        if(!std::isfinite(inertia)||!std::isfinite(denom)||!(denom>0))
+            throw TrialFailure("Invalid linear BE branch tangent");
+        const double g=1./denom,ig=inertia/denom;z.g[k]=g;z.inertial[k]=ig;
+        z.out_x[a][a]+=g;z.out_x[b][b]+=g;z.out_x[a][b]-=g;z.out_x[b][a]-=g;
+        for(std::size_t j=0;j<m;++j){
+            const double q=ig*old_q[k][j];z.out_p[a][j]+=q;z.out_p[b][j]-=q;
+        }
+    }
+    auto& b=z.block;b.residual.assign(n,0.);b.volume.assign(m,0.);
+    b.A=z.out_x;b.B=z.out_p;b.C.assign(m,Vector(n));b.D.assign(m,Vector(m));
+    for(std::size_t i=0;i<n;++i){
+        const auto& node=cfg.nodes[i];
+        if(node.activation==Activation::pressure){
+            std::fill(b.A[i].begin(),b.A[i].end(),0.);b.A[i][i]=1.;
+            std::fill(b.B[i].begin(),b.B[i].end(),0.);
+            const auto it=std::find(ports.begin(),ports.end(),i);
+            if(it!=ports.end())b.B[i][static_cast<std::size_t>(it-ports.begin())]=-weight/pa_per_mmhg;
+        }else if(node.activation!=Activation::junction){
+            const double d=dt*node.ep+node.s;
+            if(!std::isfinite(d)||!(d>0))throw TrialFailure("Invalid linear BE storage tangent");
+            b.A[i][i]+=1./d;
+            for(std::size_t j=0;j<m;++j)b.B[i][j]-=node.ep/d*old_v[i][j];
+        }
+    }
+    for(std::size_t i=0;i<m;++i){
+        for(std::size_t j=0;j<n;++j)b.C[i][j]=dt*m3_per_ml*z.out_x[ports[i]][j];
+        for(std::size_t j=0;j<m;++j)b.D[i][j]=dt*m3_per_ml*z.out_p[ports[i]][j];
+    }
+    return z;
+}
 constexpr auto state_members={&eon::cardio::State::p,&eon::cardio::State::v,&eon::cardio::State::q,
     &eon::cardio::State::motion,&eon::cardio::State::ppc,&eon::cardio::State::qforward,&eon::cardio::State::qmean};
 }
@@ -83,15 +163,7 @@ Vector Cardio0DAdapter::advance_waveform(double t,double h,const PressureWavefor
     const double end=t+h;
     if(!std::isfinite(t)||t!=time_||!std::isfinite(h)||h<=0||!std::isfinite(end)||end<=t||p.size()!=ports_.size())
         throw std::invalid_argument("Invalid 0D adapter interval or port count; start time must match state");
-    // At large absolute times a nominal integral ratio (e.g. five .0002 s
-    // substeps per .001 s macrostep) can straddle an integer in binary64.
-    // Snap only within clock roundoff, never by changing the physics tolerance.
-    const double span=end-t;
-    const double slack=8*std::numeric_limits<double>::epsilon()*std::max({std::abs(t),std::abs(end),max_h_});
-    if(slack>1e-6*max_h_)throw TrialFailure("0D clock resolution inadequate for substep");
-    const double count=std::max(1.,std::ceil((span-slack)/max_h_));
-    if(!std::isfinite(count)||count<1||count>1000000) throw TrialFailure("0D substep limit");
-    const auto n=static_cast<std::size_t>(count);
+    const auto steps=grid(t,h,max_h_);const auto n=steps.count;
     // Local copies also protect the adapter when advanced outside Coupler.
     auto cfg=cfg_;auto next_state=state_;double external=external_;
     for(std::size_t i=0;i<p.size();++i) {
@@ -99,7 +171,6 @@ Vector Cardio0DAdapter::advance_waveform(double t,double h,const PressureWavefor
         cfg.nodes[ports_[i]].pext=p[i]/pa_per_mmhg;
     }
     Vector vol(p.size(),0);
-    double previous=t;
     try {
         std::optional<eon::cardio::Network> net;
         if(!linear||cfg.rk4)net.emplace(cfg);
@@ -109,9 +180,7 @@ Vector Cardio0DAdapter::advance_waveform(double t,double h,const PressureWavefor
             stage_start[i]=stage_end[i]=cfg.nodes[i].pext;
 #endif
         for(std::size_t k=0;k<n;++k) {
-            const double time=(k+1==n)?end:t+(end-t)*(static_cast<double>(k+1)/static_cast<double>(n));
-            const double dt=time-previous;
-            if(!(dt>0)||dt>max_h_+slack) throw TrialFailure("Unrepresentable 0D substep or step above limit");
+            const double time=steps.endpoint(k+1),dt=steps.dt(k+1);
             if(linear&&!cfg.rk4){
                 const double a=static_cast<double>(k+1)/static_cast<double>(n);
                 for(std::size_t i=0;i<p.size();++i)cfg.nodes[ports_[i]].pext=((1-a)*wave.start_pa[i]+a*p[i])/pa_per_mmhg;
@@ -142,12 +211,88 @@ Vector Cardio0DAdapter::advance_waveform(double t,double h,const PressureWavefor
             }
             external+=dt*m3_per_ml*(supplied_+sum(other_crossings_));
             if(!std::isfinite(external)) throw TrialFailure("Nonfinite 0D external volume");
-            next_state=std::move(next);previous=time;
+            next_state=std::move(next);
         }
     } catch(const TrialFailure&) {throw;}
       catch(const std::runtime_error& e) {throw TrialFailure(std::string("0D integration failed: ")+e.what());}
     state_=std::move(next_state);cfg_=std::move(cfg);external_=external;time_=end;
     return vol;
+}
+bool Cardio0DAdapter::supports_linear_be() const noexcept {
+    using eon::cardio::Activation;
+    if(cfg_.rk4||!cfg_.hearts.empty()||!cfg_.diaphragms.empty()||!cfg_.coronary.empty())return false;
+    for(const auto& n:cfg_.nodes){
+        if(n.activation!=Activation::passive&&n.activation!=Activation::junction&&n.activation!=Activation::pressure)return false;
+        if(n.slope!=0.||n.beta!=0.||n.ea!=0.||n.pactive!=0.)return false;
+    }
+    for(const auto& b:cfg_.branches)
+        if(b.valve||b.k!=0.||b.cq!=0.||b.kp!=0.||b.dynamic_valve||b.bed)return false;
+    return true;
+}
+linearization::DomainBlock Cardio0DAdapter::linearize_be(double t,double h,const Vector& x,const Vector& p) const {
+    using eon::cardio::Activation;
+    if(!supports_linear_be())throw std::invalid_argument("Native BE residual requires smooth linear passive physics");
+    if(t!=time_||x.size()!=cfg_.nodes.size()||p.size()!=ports_.size())
+        throw std::invalid_argument("Native BE linearization state or clock mismatch");
+    linearization::finite_vector(x,"Nonfinite trial node pressure");
+    linearization::finite_vector(p,"Nonfinite trial coupling pressure");
+    const auto steps=grid(t,h,max_h_);if(steps.count!=1)
+        throw std::invalid_argument("Native BE residual describes one substep, not a macro-window");
+    const double dt=steps.dt(1);const auto edges=links(cfg_);const auto m=ports_.size(),n=x.size();
+    auto z=be_tangent(cfg_,ports_,edges,dt,1.,Matrix(n,Vector(m)),Matrix(edges.size(),Vector(m)));
+    Vector out(n);
+    for(std::size_t k=0;k<edges.size();++k){
+        const auto [a,b]=edges[k];const auto& e=cfg_.branches[k];
+        // Match the actual upstream eliminated branch equation and units.
+        const double q=(x[a]-x[b]+(e.l/dt)*state_.q[k])/(e.r+e.l/dt);
+        out[a]+=q;out[b]-=q;
+    }
+    auto& b=z.block;
+    for(std::size_t i=0;i<n;++i){
+        const auto& node=cfg_.nodes[i];
+        if(node.activation==Activation::pressure){
+            const auto it=std::find(ports_.begin(),ports_.end(),i);
+            const double value=it==ports_.end()?node.pext:p[static_cast<std::size_t>(it-ports_.begin())]/pa_per_mmhg;
+            b.residual[i]=x[i]-value;
+        }else if(node.activation==Activation::junction)b.residual[i]=out[i]-node.qsource;
+        else b.residual[i]=out[i]+(x[i]-(node.pext+node.ep*(state_.v[i]-node.v0)))/(dt*node.ep+node.s);
+    }
+    for(std::size_t i=0;i<m;++i)b.volume[i]=dt*m3_per_ml*out[ports_[i]];
+    linearization::validate(b);return std::move(z.block);
+}
+Matrix Cardio0DAdapter::volume_jacobian(double t,double h,const PressureWaveform& w) const {
+    if(!supports_linear_be())return {};
+    if(t!=time_||w.start_pa.size()!=ports_.size()||w.end_pa.size()!=ports_.size()||
+       (w.kind!=Waveform::held&&w.kind!=Waveform::linear))
+        throw std::invalid_argument("Invalid native BE sensitivity interval or waveform");
+    linearization::finite_vector(w.start_pa,"Nonfinite start pressure");
+    linearization::finite_vector(w.end_pa,"Nonfinite end pressure");
+    const auto steps=grid(t,h,max_h_);const auto n=cfg_.nodes.size(),m=ports_.size();
+    const auto edges=links(cfg_);
+    Matrix old_v(n,Vector(m)),old_q(edges.size(),Vector(m)),J(m,Vector(m));
+    for(std::size_t k=1;k<=steps.count;++k){
+        const double dt=steps.dt(k);
+        // Even a currently flat linear waveform has ramp sensitivity:
+        // the start pressure is held fixed under endpoint perturbations.
+        const double weight=w.kind==Waveform::linear?static_cast<double>(k)/steps.count:1.;
+        const auto z=be_tangent(cfg_,ports_,edges,dt,weight,old_v,old_q);
+        const auto c=linearization::condense(z.block);
+        for(std::size_t i=0;i<m;++i)for(std::size_t j=0;j<m;++j)J[i][j]+=c.J[i][j];
+        Matrix out(n,Vector(m));
+        for(std::size_t i=0;i<edges.size();++i){
+            const auto [a,b]=edges[i];
+            for(std::size_t j=0;j<m;++j){
+                const double q=z.g[i]*(c.state_response[a][j]-c.state_response[b][j])+z.inertial[i]*old_q[i][j];
+                old_q[i][j]=q;out[a][j]+=q;out[b][j]-=q;
+            }
+        }
+        for(std::size_t i=0;i<n;++i)if(cfg_.nodes[i].activation==eon::cardio::Activation::passive)
+            for(std::size_t j=0;j<m;++j)old_v[i][j]-=dt*out[i][j];
+        linearization::shape(old_v,n,m,"Nonfinite volume sensitivity");
+        linearization::shape(old_q,edges.size(),m,"Nonfinite branch-flow sensitivity");
+    }
+    linearization::shape(J,m,m,"Nonfinite native 0D volume Jacobian");
+    return J;
 }
 std::string Cardio0DAdapter::checkpoint() const {
     std::ostringstream s;s.imbue(std::locale::classic());s<<std::setprecision(std::numeric_limits<double>::max_digits10);

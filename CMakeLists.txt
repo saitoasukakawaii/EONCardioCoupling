@@ -60,6 +60,9 @@ if(TARGET EON::Cardio0D)
     target_compile_definitions(eoncardiocoupling_cardio0d PUBLIC EON_CARDIO0D_STAGE_WAVEFORM=1)
   endif()
   if(BUILD_TESTING)
+    add_executable(test_cardio0d_tangent tests/test_cardio0d_tangent.cpp)
+    target_link_libraries(test_cardio0d_tangent PRIVATE EON::CardioCoupling0D)
+    add_test(NAME coupling_cardio0d_tangent COMMAND test_cardio0d_tangent)
     add_executable(test_cardio0d_adapter tests/test_cardio0d_adapter.cpp)
     target_link_libraries(test_cardio0d_adapter PRIVATE EON::CardioCoupling0D)
     add_test(NAME coupling_cardio0d_adapter COMMAND test_cardio0d_adapter)
@@ -143,6 +146,9 @@ if(BUILD_TESTING)
   add_executable(test_interface_schur tests/test_interface_schur.cpp)
   target_link_libraries(test_interface_schur PRIVATE EON::CardioCoupling)
   add_test(NAME coupling_interface_schur COMMAND test_interface_schur)
+  add_executable(test_linearization tests/test_linearization.cpp)
+  target_link_libraries(test_linearization PRIVATE EON::CardioCoupling)
+  add_test(NAME coupling_linearization COMMAND test_linearization)
   add_executable(test_time_exchange tests/test_time_exchange.cpp)
   target_link_libraries(test_time_exchange PRIVATE EON::CardioCoupling)
   add_test(NAME coupling_time_exchange COMMAND test_time_exchange)
@@ -173,7 +179,7 @@ endif()
 
 install(TARGETS eoncardiocoupling EXPORT EONCardioCouplingTargets
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-install(FILES include/eoncardiocoupling/coupling.hpp include/eoncardiocoupling/reference_models.hpp include/eoncardiocoupling/domain_adapter.hpp include/eoncardiocoupling/periodic.hpp include/eoncardiocoupling/ale_face.hpp include/eoncardiocoupling/time_exchange.hpp
+install(FILES include/eoncardiocoupling/coupling.hpp include/eoncardiocoupling/reference_models.hpp include/eoncardiocoupling/domain_adapter.hpp include/eoncardiocoupling/periodic.hpp include/eoncardiocoupling/ale_face.hpp include/eoncardiocoupling/time_exchange.hpp include/eoncardiocoupling/linearization.hpp
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/eoncardiocoupling)
 set(config_dir "${CMAKE_INSTALL_LIBDIR}/cmake/EONCardioCoupling")
 write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/EONCardioCouplingConfigVersion.cmake"
