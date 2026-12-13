@@ -229,12 +229,14 @@ diff --git a/include/ArterialWindowTangent.hpp b/include/ArterialWindowTangent.h
 new file mode 100644
 --- /dev/null
 +++ b/include/ArterialWindowTangent.hpp
-@@ -0,0 +1,188 @@
+@@ -0,0 +1,192 @@
 +#pragma once
 +// Opt-in shadow differentiation of the native elastic arterial FV step.
 +// The authoritative primal remains VesselPlan; every shadow step is
 +// checked against the actual reconstructed fields, face flux and update.
 +#include "Artery.h"
++#include "limiters.h"
++#include <vector>
 +#include <array>
 +#include <limits>
 +
@@ -371,7 +373,9 @@ new file mode 100644
 +    for(int k=0;k<2;++k){
 +        const int face=k?v.M:0,cell=k?v.M-1:0;const double sign=k?1.:-1.;
 +        const auto ai=k?s.ar[cell]:s.al[cell],qi=k?s.qr[cell]:s.ql[cell];
-+        const double area=v.getAfromP(p[k].v,v.A0Interface[face],v.betaInterface[face],v.Pext[cell],v.Pdiastole);
++        const double ratio=(p[k].v-v.Pext[cell]-v.Pdiastole)/v.betaInterface[face]+1.;
++        if(!(ratio>0.))throw Unavailable{};
++        const double area=std::pow(ratio,2)*v.A0Interface[face];
 +        if(!(area>0.))throw Unavailable{};
 +        const auto c=speed(v,Dual{area},v.A0Interface[face],v.betaInterface[face]);
 +        const Dual ab{area,p[k].d*area/(v.rho*c.v*c.v)};
