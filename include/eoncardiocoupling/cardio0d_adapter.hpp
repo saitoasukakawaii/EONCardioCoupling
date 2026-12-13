@@ -1,5 +1,6 @@
 #pragma once
 #include <eoncardiocoupling/coupling.hpp>
+#include <eoncardiocoupling/linearization.hpp>
 #include <eoncardio0d/cardio.hpp>
 #include <utility>
 
@@ -16,6 +17,15 @@ public:
     // BE uses the ramp at each right endpoint. Stage-aware RK4 requires
     // the optional pinned upstream overlay; otherwise a variable ramp is rejected.
     Vector advance_waveform(double t,double h,const PressureWaveform&) override;
+    // Exact linear BE macro-window sensitivity, including accepted substep
+    // volume/inertial-flow history. Unsupported physics returns {} for FD.
+    Matrix volume_jacobian(double t,double h,const PressureWaveform&) const override;
+    bool supports_linear_be() const noexcept;
+    // One native BE substep, no subcycling. All native nodal pressures are
+    // internal trial variables x (mmHg), external port commands are Pa.
+    // Actual native discrete residual and inward integrated volume; pure.
+    linearization::DomainBlock linearize_be(double t,double h,const Vector& x_mmhg,
+                                            const Vector& port_pa) const;
     std::string checkpoint() const override;
     void restore_checkpoint(const std::string&) override;
     void validate_checkpoint_time(double t) const override;
