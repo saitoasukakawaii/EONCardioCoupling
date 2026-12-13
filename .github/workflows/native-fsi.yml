@@ -17,6 +17,8 @@ on:
       - 'tests/test_ale_face.cpp'
       - 'tests/test_eonsim_fsi_moving.cpp'
       - 'tests/test_eonsim_fsi_time.cpp'
+      - 'tests/test_eonsim_fsi_tangent.cpp'
+      - 'tools/verify_fsi_tangent.py'
       - 'include/eoncardiocoupling/time_exchange.hpp'
       - 'tests/test_time_exchange.cpp'
       - 'tools/verify_fsi_time.py'
@@ -82,7 +84,7 @@ jobs:
             -DEON_CARDIO0D_SOURCE_DIR="$PWD/upstream-cardio0d" -DEON_CARDIO0D_NUMERIC_ONLY=ON \
             -DEONSIM_VERIFY_LOCKED_RUNTIME=ON -DEONSIM_BLAS_LAPACK_PROVIDER=OPENBLAS \
             -DEONSIM_ENABLE_OPENMP=OFF -DEONSIM_ENABLE_ELEMENT_SIMD=OFF
-          cmake --build build-fsi --target test_eonsim_fsi_adapter test_fsi_face_pressures test_eonsim_fsi_multiport test_eonsim_fsi_moving test_ale_face test_eonsim_fsi_time test_time_exchange --parallel 2
+          cmake --build build-fsi --target test_eonsim_fsi_adapter test_fsi_face_pressures test_eonsim_fsi_multiport test_eonsim_fsi_moving test_ale_face test_eonsim_fsi_time test_time_exchange test_eonsim_fsi_tangent --parallel 2
           ctest --test-dir build-fsi -R '^coupling_(fsi_face_pressures|ale_face|time_exchange)$' --output-on-failure
           ldd build-fsi/test_eonsim_fsi_adapter | tee build-fsi/runtime-linkage.txt
           python3 upstream-eonsim/cases/fsi/generate_domains.py --output build-fsi/case
@@ -100,6 +102,9 @@ jobs:
           mpiexec -n 1 build-fsi/test_eonsim_fsi_time build-fsi/case/case.yaml build-fsi/time1
           mpiexec -n 2 build-fsi/test_eonsim_fsi_time build-fsi/case/case.yaml build-fsi/time2
           python3 tools/verify_fsi_time.py build-fsi/time1/time.csv build-fsi/time2/time.csv
+          mpiexec -n 1 build-fsi/test_eonsim_fsi_tangent build-fsi/case-multi/case.yaml build-fsi/tangent1
+          mpiexec -n 2 build-fsi/test_eonsim_fsi_tangent build-fsi/case-multi/case.yaml build-fsi/tangent2
+          python3 tools/verify_fsi_tangent.py build-fsi/tangent1/tangent.csv build-fsi/tangent2/tangent.csv build-fsi/tangent_audit.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -109,6 +114,8 @@ jobs:
             build-fsi/multi*/multiport.csv
             build-fsi/moving*/moving.csv
             build-fsi/time*/time.csv
+            build-fsi/tangent*/tangent.csv
+            build-fsi/tangent_audit.json
             build-fsi/Testing/Temporary/LastTest.log
             build-fsi/CMakeCache.txt
             build-fsi/runtime-linkage.txt

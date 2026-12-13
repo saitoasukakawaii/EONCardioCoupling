@@ -16,6 +16,10 @@ public:
     std::unique_ptr<Model> clone() const override;
     Vector advance(double t,double h,const Vector& p) override;
     Vector advance_waveform(double t,double h,const PressureWaveform&) override;
+    // Exact for a single native CFL substep (including one midpoint ramp
+    // subwindow). Multiple substeps require full history differentiation;
+    // this receipt is empty in that case and the coupler uses FD.
+    Matrix trial_volume_jacobian() const override {return trial_jacobian_;}
     std::string checkpoint() const override;
     void restore_checkpoint(const std::string&) override;
     void validate_checkpoint_time(double t) const override;
@@ -25,5 +29,6 @@ private:
     std::unique_ptr<eon::cardio1d::CoupledNetwork> net_;
     double cfl_; std::size_t max_substeps_;
     Vector last_work_;
+    Matrix trial_jacobian_;
 };
 }
