@@ -183,7 +183,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
 +            const double end=w.start_s+w.dt_s;
 +            if(!Elastic||!dual||mesh.reference_projection||config.inspect||
 +               (alpha&&f.svfsi_time_integration)||
-+               (f.external_exact_port_tangent&&(bdf2||alpha||!f.external_normal_axes.empty()||
++               (f.external_exact_port_tangent&&(bdf2||alpha||
 +                execution.finite_difference||external_commands.size()>32))||
 +               f.domains.mesh_interface_overrides_constraints||f.inlet||f.inlet_flow||
 +               f.pressure_time||!outlets.empty()||external_commands.empty()||
@@ -417,7 +417,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
          const double integration_dt=alpha_step?fluid_map.effective_dt():derivative.effective_dt;
          const double stabilization_dt=f.stabilization_time_scale.value_or(f.regular_tet_stabilization?dt:integration_dt);
          const double solid_dt=alpha_step?solid_map.effective_dt():derivative.effective_dt;
-@@ -833,6 +1039,160 @@
+@@ -833,6 +1039,183 @@
                  for(double value:support_history) if(!std::isfinite(value))
                      throw std::runtime_error("Nonfinite FSI wall support history");
              }
@@ -507,9 +507,11 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
 +                    EONSIM_PETSC(MatAssemblyBegin(A.get(),MAT_FINAL_ASSEMBLY));
 +                    EONSIM_PETSC(MatAssemblyEnd(A.get(),MAT_FINAL_ASSEMBLY));
 +                    const auto m=external_commands.size();
-+                    // Columns B=-F_p and rows C=dV_in/dx. Fixed geometry
-+                    // gives exact pressure traction weights and flux weights,
-+                    // with no direct V_p or endpoint geometry derivative.
++                    // B=-F_p on current geometry, C=dV_in/dx. For
++                    // fixed-normal moving caps Q_mesh=0 identically on
++                    // admissible variations; include d(area_vector).mean(u).
++                    // The exact cell tangent already includes pressure-load
++                    // geometry derivatives at the current pressure.
 +                    std::vector<PetscOwner<Vec,VecDestroy>> B(m),C(m);
 +                    PetscOwner<Vec,VecDestroy> dx,raw;
 +                    EONSIM_PETSC(MatCreateVecs(A.get(),dx.put(),raw.put()));
@@ -522,11 +524,19 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
 +                        namespace ag=eon::cardio::coupling::ale;
 +                        for(const auto& face:pressure_faces){
 +                            const auto& cell=mesh.cells[face.cell];
-+                            ag::Triangle xyz{};std::array<LocalId,3> nodes{};int j=0;
++                            ag::Triangle xyz{},velocity{};std::array<LocalId,3> nodes{};int j=0;
++                            auto point=[&](LocalId n){
++                                ag::Point p=mesh.nodes[n].position;
++                                for(int c=0;c<3;++c)p[c]+=next_physical[Layout::dof(n,Layout::mesh_offset+c)];
++                                return p;
++                            };
 +                            for(int a=0;a<4;++a)if(a!=face.opposite){
-+                                nodes[j]=cell.nodes[a];xyz[j]=mesh.nodes[nodes[j]].position;++j;
++                                nodes[j]=cell.nodes[a];xyz[j]=point(nodes[j]);
++                                for(int c=0;c<3;++c)velocity[j][c]=next_physical[Layout::dof(nodes[j],c)];
++                                ++j;
 +                            }
-+                            const auto area=ag::outward_area(xyz,mesh.nodes[cell.nodes[face.opposite]].position);
++                            const auto interior=point(cell.nodes[face.opposite]);
++                            const auto area=ag::outward_area(xyz,interior);
 +                            const auto k=face.tag_index;
 +                            for(auto n:nodes)for(int c=0;c<3;++c){
 +                                const double weight=area.vector[c]/3.;
@@ -537,6 +547,19 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
 +                                slot.trial([&](PetscInt col,double cw){
 +                                    EONSIM_PETSC(VecSetValue(C[k].get(),col,-dt*cw*weight,ADD_VALUES));
 +                                });
++                            }
++                            if(normal_axis(external_commands[k].tag)>=0){
++                                const auto u=ag::mean(velocity);
++                                const int axis=normal_axis(external_commands[k].tag);
++                                for(int a=0;a<3;++a)for(int c=0;c<3;++c)if(c!=axis){
++                                    ag::Triangle direction{};direction[a][c]=1.;
++                                    const auto da=ag::outward_area_direction(xyz,interior,direction);
++                                    const double weight=-dt*ag::dot(da,u);
++                                    const auto slot=reduced.slot(Layout::dof(nodes[a],Layout::mesh_offset+c),mesh_dt);
++                                    slot.trial([&](PetscInt col,double cw){
++                                        EONSIM_PETSC(VecSetValue(C[k].get(),col,cw*weight,ADD_VALUES));
++                                    });
++                                }
 +                            }
 +                        }
 +                    });
@@ -578,7 +601,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
              body_power=Elastic?global[3]:(trial.balance+trial.fluid_force)*solved.values[reduced.body_local];
          } catch(const StepRejected& error) {
              clock.reject(error.what());
-@@ -841,6 +1201,7 @@
+@@ -841,6 +1224,7 @@
          }
          // No retry scope spans a commit, checkpoint or output publication.
          trial.commit(accepted_state,clock,next_reduced,next_physical,rcr_trial.state);
@@ -586,7 +609,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
          result.fluid_force=trial.fluid_force;
          result.balance=trial.balance;
          result.position=trial.position;
-@@ -935,6 +1296,9 @@
+@@ -935,6 +1319,9 @@
          if(history.is_open()) history.close();
          if(pressure_history.is_open()) pressure_history.close();
      });
@@ -596,7 +619,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
      if(snapshot_step!=clock.step) output_stage(comm,"final snapshot",snapshot);
      return result;
  }
-@@ -942,4 +1306,66 @@
+@@ -942,4 +1329,66 @@
  {
      return config.fsi.elastic?solve_fsi_impl<true>(comm,mesh,config):solve_fsi_impl<false>(comm,mesh,config);
  }

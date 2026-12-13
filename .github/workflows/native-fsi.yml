@@ -99,6 +99,7 @@ jobs:
           mpiexec -n 1 build-fsi/test_eonsim_fsi_moving build-fsi/case-moving/case.json build-fsi/moving1
           mpiexec -n 2 build-fsi/test_eonsim_fsi_moving build-fsi/case-moving/case.json build-fsi/moving2
           python3 tools/verify_fsi_moving.py build-fsi/moving1/moving.csv build-fsi/moving2/moving.csv
+          python3 tools/verify_fsi_tangent.py build-fsi/moving1/moving_tangent.csv build-fsi/moving2/moving_tangent.csv build-fsi/moving_tangent_audit.json
           mpiexec -n 1 build-fsi/test_eonsim_fsi_time build-fsi/case/case.yaml build-fsi/time1
           mpiexec -n 2 build-fsi/test_eonsim_fsi_time build-fsi/case/case.yaml build-fsi/time2
           python3 tools/verify_fsi_time.py build-fsi/time1/time.csv build-fsi/time2/time.csv
@@ -113,6 +114,8 @@ jobs:
             build-fsi/rank*/exchange.csv
             build-fsi/multi*/multiport.csv
             build-fsi/moving*/moving.csv
+            build-fsi/moving*/moving_tangent.csv
+            build-fsi/moving_tangent_audit.json
             build-fsi/time*/time.csv
             build-fsi/tangent*/tangent.csv
             build-fsi/tangent_audit.json

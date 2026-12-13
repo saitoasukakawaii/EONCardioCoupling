@@ -2,6 +2,7 @@
 #include <eoncardiocoupling/reference_models.hpp>
 #include <yaml-cpp/yaml.h>
 #include <cmath>
+#include <algorithm>
 #include <iostream>
 #include <numeric>
 #include <sstream>
@@ -55,6 +56,33 @@ void exact_single_substep(bool vein){
     const double multi=1.3*committed.network().maxDt();
     many->advance(time,multi,{p,p});
     check(many->trial_volume_jacobian().empty(),"subcycled native derivative must fail closed");
+}
+void multistep_reference(bool vein){
+    auto net=std::make_unique<eon::cardio1d::CoupledNetwork>(config(vein));
+    const double p=vein?60.:10000.,delta=vein?.0001:.05,h=.15*net->maxDt();
+    Cardio1DAdapter model(std::move(net));
+    model.advance(0,h,{p+10*delta,p-10*delta});
+    const auto saved=model.checkpoint();const auto t=model.network().time();
+    const double window=2.2*model.network().maxDt();
+    for(auto kind:{Waveform::held,Waveform::linear}){
+        PressureWaveform w{{p,p},{p+10*delta,p-10*delta},kind};
+        if(kind==Waveform::held)w.start_pa=w.end_pa;
+        const auto r=model.window_sensitivity_reference(t,window,w,{delta,delta});
+        check(r.primal_substeps>1&&r.columns.size()==2,"native multi-window reference shape");
+        for(const auto& col:r.columns){
+            check(col.inward_volume.size()==2&&col.fields.size()==1&&
+                col.fields[0].area.size()==20&&col.fields[0].flow.size()==20,"native state sensitivity shape");
+            const double sum=std::accumulate(col.inward_volume.begin(),col.inward_volume.end(),0.);
+            check(std::abs(col.inventory-sum)<=1e-15+1e-5*std::abs(sum),"differentiated native volume balance");
+            check(col.exchange_difference<=1e-15+1e-2*std::max(std::abs(col.inward_volume[0]),
+                std::abs(col.inward_volume[1])),"reference resolution exchange consistency");
+            const auto nonzero=[](const Vector& v){return std::any_of(v.begin(),v.end(),[](double a){return a!=0.;});};
+            check(nonzero(col.fields[0].area)&&nonzero(col.fields[0].flow),"full field pressure sensitivity missing");
+        }
+        check(model.checkpoint()==saved&&model.last_native_substeps()==1,"reference mutated accepted state");
+        std::cout<<(vein?"vein":"artery")<<" multi-window reference substeps "<<r.primal_substeps
+            <<", first volume derivative "<<r.columns[0].inward_volume[0]<<" m3/Pa\n";
+    }
 }
 void native(bool vein) {
     auto net=std::make_unique<eon::cardio1d::CoupledNetwork>(config(vein));
@@ -139,4 +167,4 @@ void native(bool vein) {
                       dynamic_cast<const Cardio1DAdapter&>(restarted.model(0))),"coupled restart physical fields");
     std::cout<<(vein?"vein":"artery")<<" native tests passed, residual "<<final_residual<<" m3\n";
 }
-int main()try{exact_single_substep(false);exact_single_substep(true);native(false);native(true);return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+int main()try{exact_single_substep(false);exact_single_substep(true);multistep_reference(false);multistep_reference(true);native(false);native(true);return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
