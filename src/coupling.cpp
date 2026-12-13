@@ -295,7 +295,15 @@ StepReport Coupler::step(double h, const Options& o) {
                 lin::ReducedPetscOptions opts;
                 opts.preconditioner=petsc_schur?lin::ReducedPC::interface_schur:lin::ReducedPC::jacobi;
                 opts.approximate=approximate;
-                opts.relative_tol=linear.gmres_relative_tol;opts.absolute_tol_m3=0.;
+                opts.relative_tol=linear.gmres_relative_tol;
+                // Integrated-volume residuals are reconstructed by summing
+                // opposing physical port exchanges. Near convergence their
+                // roundoff need not scale with the much smaller Newton RHS.
+                // Reserve at most one percent of the physical absolute
+                // flow acceptance budget for the linear absolute tolerance.
+                // The unscaled nonlinear and forcing tests still decide acceptance.
+                opts.absolute_tol_m3=.01*h*o.abs_flow_tol;
+                if(!finite(opts.absolute_tol_m3))throw TrialFailure("Nonfinite reduced absolute tolerance");
                 opts.restart=linear.gmres_restart;opts.max_iterations=linear.gmres_max_iterations;
                 opts.schur_retained_junctions=linear.schur_retained_junctions;
                 opts.schur_interior_block_size=linear.schur_interior_block_size;

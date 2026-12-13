@@ -35,3 +35,7 @@ backend and native team orchestration are not connected here.
 Local port Jacobians remain explicitly stored and native trial
 derivative construction cost is not removed. No scaling claim or
 full MONO-16 release acceptance. CI pending.
+
+## Qualification correction
+
+PETSc CI job [151290700919](https://github.com/saitoasukakawaii/EONCardioCoupling/actions/runs/49180077153/job/151290700919) passed standalone MatShell and distributed tests but the production test failed the reconstructed junction residual criterion. The production call previously requested zero absolute tolerance on a physical-volume residual whose reconstruction sums opposing port exchanges. This can make the relative bound arbitrarily small near equilibrium. Use an absolute linear volume tolerance of at most 1% of h times the physical absolute flow tolerance, without changing nonlinear convergence thresholds or independent forcing verification. The hypothesis and correction need CI requalification; the previous failure is not declared resolved yet.
