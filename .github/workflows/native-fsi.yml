@@ -1,0 +1,55 @@
+name: Native EONSim FSI port qualification
+on:
+  pull_request:
+    paths:
+      - 'patches/eonsim-external-window-04eaf9c7.patch'
+      - 'src/eonsim_fsi_adapter.cpp'
+      - 'include/eoncardiocoupling/eonsim_fsi_adapter.hpp'
+      - 'tests/test_eonsim_fsi_adapter.cpp'
+      - 'tools/verify_eonsim_fsi.py'
+      - '.github/workflows/native-fsi.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-fsi:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONSim-new
+          ref: 04eaf9c7c67f3779a50cffded95d22808c7bb5ac
+          path: upstream-eonsim
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONCardio0D
+          ref: 01d285332ca03dda19558f3aeb7b230e3ce13f57
+          path: upstream-cardio0d
+          persist-credentials: false
+      - run: |
+          git -C upstream-eonsim apply --check "$PWD/patches/eonsim-external-window-04eaf9c7.patch"
+          git -C upstream-eonsim apply "$PWD/patches/eonsim-external-window-04eaf9c7.patch"
+      - run: sudo apt-get update && sudo apt-get install -y libpetsc-real-dev libopenmpi-dev libhdf5-openmpi-dev libmetis-dev libyaml-cpp-dev libjsoncpp-dev libopenblas-dev pkg-config
+      - run: |
+          cmake -S . -B build-fsi -DCMAKE_BUILD_TYPE=Release \
+            -DEON_COUPLING_EONSIM_SOURCE_DIR="$PWD/upstream-eonsim" \
+            -DEON_CARDIO0D_SOURCE_DIR="$PWD/upstream-cardio0d" \
+            -DEONSIM_ENABLE_OPENMP=OFF -DEONSIM_ENABLE_ELEMENT_SIMD=OFF
+          cmake --build build-fsi --target test_eonsim_fsi_adapter --parallel 2
+      - run: |
+          python3 upstream-eonsim/cases/fsi/generate_domains.py --output build-fsi/case
+          export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 OMPI_MCA_pml=ob1 OMPI_MCA_rmaps_base_oversubscribe=1
+          mpiexec -n 1 build-fsi/test_eonsim_fsi_adapter build-fsi/case/case.yaml build-fsi/rank1
+          mpiexec -n 2 build-fsi/test_eonsim_fsi_adapter build-fsi/case/case.yaml build-fsi/rank2
+          python3 tools/verify_eonsim_fsi.py build-fsi/rank1/exchange.csv build-fsi/rank2/exchange.csv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-fsi-evidence
+          path: |
+            build-fsi/rank*/exchange.csv
+            build-fsi/CMakeCache.txt
+          if-no-files-found: warn

@@ -1,0 +1,194 @@
+diff --git a/include/eonsim/config.hpp b/include/eonsim/config.hpp
+--- a/include/eonsim/config.hpp
++++ b/include/eonsim/config.hpp
+@@ -149,7 +149,14 @@
+     int axis=0; ///< Cartesian axis, or -1 for an oriented circle with unit direction in inlet.value.
+     Space3::Vector<double> lower{},upper{}; ///< Fixed axis-aligned rectangular inlet bounds.
+ };
++// Runtime-only coupling command; deliberately not accepted by the YAML parser.
++// Immutable case physics and fixed port tag are still checkpoint-bound.
++struct FsiExternalWindow {
++    int tag=0, accepted_step=0;
++    double start_s=0, dt_s=0, pressure_pa=0;
++};
+ struct FsiConfig {
++    std::optional<FsiExternalWindow> external_window;
+     std::optional<FsiFlowRate> inlet_flow;
+     std::optional<FluidBoundary> inlet; ///< Fixed external affine velocity, smooth startup.
+     std::optional<FsiPressureTime> pressure_time;
+diff --git a/include/eonsim/fsi.hpp b/include/eonsim/fsi.hpp
+--- a/include/eonsim/fsi.hpp
++++ b/include/eonsim/fsi.hpp
+@@ -31,7 +31,14 @@
+     double capacitor_rate(double outlet_pressure) const { return static_cast<double>(rate_offset+rate_impedance*flow(outlet_pressure)); }
+ };
+ 
+-struct FsiResult { MeshPartition current_mesh,solid_mesh; std::vector<PointField> fields,solid_fields; double position=0,velocity=0,fluid_force=0,balance=0; };
++// Backward-Euler endpoint quadrature at a fixed ALE port. Outward signed
++// fluid volume/work; the two current fluid volumes are independently integrated.
++struct FsiExternalExchange {
++    int step=0,tag=0;
++    double start_s=0,end_s=0,dt_s=0,pressure_pa=0,area_m2=0,outward_flow_m3_s=0,
++           outward_volume_m3=0,outward_pressure_work_j=0,volume_before_m3=0,volume_after_m3=0;
++};
++struct FsiResult { MeshPartition current_mesh,solid_mesh; std::vector<PointField> fields,solid_fields; double position=0,velocity=0,fluid_force=0,balance=0; std::optional<FsiExternalExchange> external_exchange; };
+ /// Pressure at absolute evaluation time; no trial-state dependence.
+ double fsi_pressure(const FsiConfig& config,double time);
+ /// Collective local-piece write followed by index publication; fatal errors synchronize.
+diff --git a/src/physics/fsi/state.cpp b/src/physics/fsi/state.cpp
+--- a/src/physics/fsi/state.cpp
++++ b/src/physics/fsi/state.cpp
+@@ -214,6 +214,9 @@
+         if(f.domains.reference_projection)signature_values.insert(signature_values.end(),
+             {20520.,double(f.domains.fluid_interface),double(f.domains.solid_interface),f.domains.match_tolerance});
+     }
++    // External port mode is distinct from prescribed case pressure. Its
++    // per-window pressure, clock and dt are commands, not material identity.
++    if(f.external_window)signature_values.insert(signature_values.end(),{20601.,double(f.external_window->tag)});
+     if(bdf2) signature_values.insert(signature_values.end(),{20501.,2.});
+     if(alpha) signature_values.insert(signature_values.end(),{20501.,3.,config.time_integration.rho_infinity});
+     if(f.svfsi_time_integration) signature_values.push_back(20520.);
+diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
+--- a/src/physics/fsi.cpp
++++ b/src/physics/fsi.cpp
+@@ -150,6 +150,7 @@
+ }
+ } // namespace
+ double fsi_pressure(const FsiConfig& config,double time) {
++    if(config.external_window)return config.external_window->pressure_pa;
+     return config.pressure_time?config.pressure_time->value_at(config.pressure,time):config.pressure;
+ }
+ template<bool Elastic>
+@@ -169,6 +170,38 @@
+     if(mesh.reference_projection&&(!Elastic||bdf2||alpha))throw std::runtime_error("Reference projection FSI requires elastic backward Euler");
+     const bool dual=!f.domains.solid_mesh.empty();
+     auto domains=f.domains;
++    if(f.external_window) {
++        // This first native seam is deliberately restricted: a single
++        // completely fixed fluid pressure face, no built-in RCR or other inlet,
++        // no internal retries, and exactly one accepted BE step.
++        const auto& w=*f.external_window;
++        output_stage(comm,"external FSI window configuration",[&] {
++            const double end=w.start_s+w.dt_s;
++            if(!dual||mesh.reference_projection||bdf2||alpha||config.inspect||
++               f.domains.mesh_interface_overrides_constraints||f.inlet||f.inlet_flow||
++               f.pressure_time||!outlets.empty()||domains.pressure_tags!=std::vector<int>{w.tag}||
++               w.tag<=0||w.tag==domains.fluid_interface||
++               !std::isfinite(w.start_s)||w.start_s<0||!std::isfinite(w.dt_s)||w.dt_s<=0||
++               !std::isfinite(end)||end<=w.start_s||end>f.dt*f.steps||
++               !std::isfinite(w.pressure_pa)||w.accepted_step<0||w.accepted_step>=1000000000||
++               config.stop_after!=w.accepted_step+1||config.checkpoint.empty()||
++               (w.accepted_step==0)!=(w.start_s==0)||(w.accepted_step==0)!=config.restart.empty()||
++               std::filesystem::exists(config.checkpoint)||
++               !config.time_control.events.empty()||!config.time_control.step_sizes.empty()||
++               config.time_control.max_retries!=0)
++                throw std::invalid_argument("Unsupported external FSI window configuration");
++            std::array<bool,3> fixed{};
++            for(const auto& bc:domains.mesh_constraints)if(bc.tag==w.tag)
++                for(int c:bc.components)if(c>=0&&c<3)fixed[static_cast<std::size_t>(c)]=true;
++            if(!std::all_of(fixed.begin(),fixed.end(),[](bool x){return x;}))
++                throw std::invalid_argument("External FSI port requires all mesh components fixed");
++        });
++        const double local[]{double(w.tag),double(w.accepted_step),w.start_s,w.dt_s,w.pressure_pa};
++        double low[5],high[5];
++        collective::check(comm,MPI_Allreduce(local,low,5,MPI_DOUBLE,MPI_MIN,comm));
++        collective::check(comm,MPI_Allreduce(local,high,5,MPI_DOUBLE,MPI_MAX,comm));
++        if(!std::equal(low,low+5,high))throw std::invalid_argument("External FSI commands differ between ranks");
++    }
+     if(f.inlet) {
+         domains.fluid_constraints.push_back({f.inlet->tag,{0,1,2}});
+         domains.mesh_constraints.push_back({f.inlet->tag,{0,1,2}});
+@@ -328,7 +361,7 @@
+                 const auto tag=std::find(pressure_tags.begin(),pressure_tags.end(),boundary_face->second);
+                 if(tag==pressure_tags.end()) continue;
+                 if(!outlet_by_tag.count(*tag)) e.inlet_faces.push_back(face);
+-                if(f.pressure_face_history)
++                if(f.pressure_face_history||f.external_window)
+                     pressure_faces.push_back({element,static_cast<std::size_t>(tag-pressure_tags.begin()),skip});
+             }
+             e.inlet_pressure=f.pressure;
+@@ -391,6 +424,57 @@
+         collective::check(comm,MPI_Allreduce(local,high,5,MPI_DOUBLE,MPI_MAX,comm));
+         if(!std::equal(low,low+5,high)) throw std::runtime_error("FSI checkpoint clocks or integration histories differ between ranks");
+     }
++    if(f.external_window) {
++        const auto& w=*f.external_window;
++        if(clock.step!=w.accepted_step||clock.time!=w.start_s)
++            throw std::invalid_argument("External FSI accepted clock mismatch");
++        clock.next_dt=w.dt_s;
++        if(!clock.active(config.stop_after)||clock.dt()!=w.dt_s)
++            throw std::invalid_argument("External FSI window must be one exact step inside the case horizon");
++    }
++    // Independent fixed-port geometry/flux and fluid inventory, evaluated
++    // on the candidate endpoint before publishing any native checkpoint.
++    const auto external_observation=[&](const std::vector<double>& values) {
++        std::array<double,3> local{}; // volume, port area, outward fluid flux
++        output_stage(comm,"external FSI port observation",[&] {
++            for(std::size_t e=0;e<mesh.cells.size();++e)if(fluid_cell[e]){
++                Tet4Topology::Nodal<Point> xyz,u;
++                const auto& cell=mesh.cells[e];
++                for(int a=0;a<4;++a)for(int c=0;c<3;++c){
++                    const auto n=cell.nodes[a];
++                    xyz[a][c]=mesh.nodes[n].position[c]+values[Layout::dof(n,Layout::mesh_offset+c)];
++                    u[a][c]=values[Layout::dof(n,c)];
++                }
++                local[0]+=fsi_tet_mass_observation(xyz,u)[0];
++            }
++            for(const auto& face:pressure_faces){
++                const auto& cell=mesh.cells[face.cell];
++                Tet4Topology::Nodal<Point> xyz,u;
++                Tet4Topology::Nodal<double> p;
++                for(int a=0;a<4;++a){
++                    const auto n=cell.nodes[a];
++                    for(int c=0;c<3;++c){
++                        const auto d=values[Layout::dof(n,Layout::mesh_offset+c)];
++                        // On the three face nodes require actual fixed mesh,
++                        // not merely the configured boundary label.
++                        if(a!=face.opposite&&(interface[n]||d!=0.))
++                            throw std::runtime_error("External port has moving or interface node");
++                        xyz[a][c]=mesh.nodes[n].position[c]+d;
++                        u[a][c]=values[Layout::dof(n,c)];
++                    }
++                    p[a]=values[Layout::dof(n,Layout::pressure)];
++                }
++                const auto q=fsi_pressure_face_integrals(xyz,u,p,face.opposite,f.viscosity);
++                local[1]+=q[0];local[2]+=q[3];
++            }
++            for(double v:local)if(!std::isfinite(v))throw std::runtime_error("Nonfinite external FSI integral");
++        });
++        std::array<double,3> sum{};
++        collective::check(comm,MPI_Allreduce(local.data(),sum.data(),3,MPI_DOUBLE,MPI_SUM,comm));
++        if(!(sum[0]>0)||!(sum[1]>0)||!std::isfinite(sum[2]))
++            throw std::runtime_error("Invalid external FSI volume or port area");
++        return sum;
++    };
+     if(mesh.reference_projection&&!config.restart.empty())output_stage(comm,"reference projection restart trace",[&] {
+         for(const auto& row:mesh.trace_projection)for(int c=0;c<3;++c) {
+             double displacement=0,velocity=0;
+@@ -833,6 +917,16 @@
+                 for(double value:support_history) if(!std::isfinite(value))
+                     throw std::runtime_error("Nonfinite FSI wall support history");
+             }
++            if(f.external_window){
++                const auto before=external_observation(physical),after=external_observation(next_physical);
++                if(std::abs(before[1]-after[1])>1e-12*before[1])
++                    throw std::runtime_error("Fixed external FSI port area changed");
++                const double dv=dt*after[2],work=pressure*dv;
++                if(!std::isfinite(dv)||!std::isfinite(work))
++                    throw std::runtime_error("Nonfinite external FSI exchange");
++                result.external_exchange=FsiExternalExchange{step,f.external_window->tag,clock.time,time,dt,
++                    pressure,after[1],after[2],dv,work,before[0],after[0]};
++            }
+             body_power=Elastic?global[3]:(trial.balance+trial.fluid_force)*solved.values[reduced.body_local];
+         } catch(const StepRejected& error) {
+             clock.reject(error.what());
+@@ -935,6 +1029,9 @@
+         if(history.is_open()) history.close();
+         if(pressure_history.is_open()) pressure_history.close();
+     });
++    if(f.external_window&&(!result.external_exchange||clock.step!=f.external_window->accepted_step+1||
++       clock.time!=f.external_window->start_s+f.external_window->dt_s))
++        throw std::runtime_error("External FSI did not advance exactly one requested step");
+     if(snapshot_step!=clock.step) output_stage(comm,"final snapshot",snapshot);
+     return result;
+ }
