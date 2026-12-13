@@ -5,3 +5,7 @@ The baseline COUPLE-01–15 PR was merged after its four CI jobs passed. The nat
 This change adds native build/adapter and one-period synthetic biventricular artery/vein closed-loop CI. The test checks port ordering, synchronized time, finite-volume storage balance, junction volume residual and net directional transport. Qualification is pending until CI completes; this is not periodic steady state or published physiological validation. The native 1D main branch is not modified.
 
 Remaining: phase-matched periodic convergence, native high-order waveform and internal-state checkpoint, published waveform reproduction, PETSc backend, real EONSim-new CFD/FSI integration. Do not claim these based on generic mocks.
+
+## COUPLE-20: periodic convergence
+
+The header-only periodic driver compares all fixed phase samples from consecutive beats: endpoint interface pressure, interval-averaged signed port flow, and caller-specified state channels with explicit units/tolerances. It steps exactly to phase boundaries, rolls back an incomplete beat, and requires consecutive passes. It does not declare physiological periodicity solely from pressure or inventory. The forced RC test checks nonconstant periodic convergence, repeated stable orbit, phase-dependent drift and failure rollback. Native field-level observation and volume calibration remain separate gates.

@@ -65,6 +65,9 @@ target_link_libraries(eon-coupled-tube PRIVATE EON::CardioCoupling)
 add_executable(eon-closed-loop examples/closed_loop.cpp)
 target_link_libraries(eon-closed-loop PRIVATE EON::CardioCoupling)
 if(BUILD_TESTING)
+  add_executable(test_periodic tests/test_periodic.cpp)
+  target_link_libraries(test_periodic PRIVATE EON::CardioCoupling)
+  add_test(NAME coupling_periodic COMMAND test_periodic)
   add_executable(test_extended tests/test_extended.cpp)
   target_link_libraries(test_extended PRIVATE EON::CardioCoupling)
   add_test(NAME coupling_extended COMMAND test_extended)
@@ -85,7 +88,7 @@ endif()
 
 install(TARGETS eoncardiocoupling EXPORT EONCardioCouplingTargets
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-install(FILES include/eoncardiocoupling/coupling.hpp include/eoncardiocoupling/reference_models.hpp include/eoncardiocoupling/domain_adapter.hpp
+install(FILES include/eoncardiocoupling/coupling.hpp include/eoncardiocoupling/reference_models.hpp include/eoncardiocoupling/domain_adapter.hpp include/eoncardiocoupling/periodic.hpp
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/eoncardiocoupling)
 set(config_dir "${CMAKE_INSTALL_LIBDIR}/cmake/EONCardioCoupling")
 write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/EONCardioCouplingConfigVersion.cmake"
