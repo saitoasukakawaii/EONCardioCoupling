@@ -33,3 +33,7 @@ Adds a separate opt-in native run with the previously verified synthetic 0D hear
 ## COUPLE-21: RK4 stage pressure waveform
 
 Optional pinned 0D overlay adds `Network::step_pressure_linear` while retaining the original held-pressure API. All RK4 stage and accepted endpoint pressures use the actual linearly interpolated prescribed reservoir pressure; the returned stage-weighted flow remains the upstream `qmean`. The adapter selects this path when the opt-in CMake switch is enabled, otherwise rejects nonconstant RK4 waveforms. A forced linear RC exact solution checks temporal convergence and both integrated port and storage balances over four successive step halvings. Fourth order is expected only for the smooth isolated 0D RK4 integration, not the full 0D–1D macro coupling or the first-order 1D interior scheme. The original upstream repository is unchanged.
+
+## COUPLE-22: waveform metrics infrastructure
+
+Added a provenance-bound independent comparator and synthetic arithmetic/unit/failure tests. Published reference dataset DOI verified via the university catalog; the original archive was not retrieved, so the benchmark remains not reproduced. The source and procedure are documented in literature-validation.md. Actual reference waveforms, configuration mapping and mesh/time refinement are still required.

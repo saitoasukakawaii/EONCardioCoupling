@@ -13,8 +13,8 @@ public:
     std::size_t port_count() const noexcept override { return ports_.size(); }
     std::unique_ptr<Model> clone() const override { return std::make_unique<Cardio0DAdapter>(*this); }
     Vector advance(double t, double h, const Vector& pressure_pa) override;
-    // BE uses the ramp at each right endpoint. RK4 variable pressure needs
-    // a stage-aware upstream interface and is deliberately rejected.
+    // BE uses the ramp at each right endpoint. Stage-aware RK4 requires
+    // the optional pinned upstream overlay; otherwise a variable ramp is rejected.
     Vector advance_waveform(double t,double h,const PressureWaveform&) override;
     std::string checkpoint() const override;
     void restore_checkpoint(const std::string&) override;

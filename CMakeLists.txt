@@ -99,6 +99,7 @@ if(BUILD_TESTING)
   add_test(NAME coupling_extended COMMAND test_extended)
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)
+    add_test(NAME coupling_waveform_metrics COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_compare_waveforms.py")
     add_test(NAME coupling_closed_loop COMMAND ${CMAKE_COMMAND}
       "-DEXE=$<TARGET_FILE:eon-closed-loop>" "-DCASE=${CMAKE_CURRENT_SOURCE_DIR}/cases/closed_loop.case"
       "-DCSV=${CMAKE_CURRENT_BINARY_DIR}/closed_loop.csv" "-DPYTHON=${Python3_EXECUTABLE}"
