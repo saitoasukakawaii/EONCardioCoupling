@@ -8,12 +8,15 @@ diff --git a/include/eoncardio1d/CoupledNetwork.hpp b/include/eoncardio1d/Couple
  #include "Multiport.hpp"
  #include "Exchange.hpp"
  #include <memory>
-@@ -19,6 +20,13 @@
+@@ -19,6 +20,16 @@
      double outwardVolume, volumeResidual; // V_after - V_before + outwardVolume
      std::vector<PortResult> ports;
      std::size_t substeps=0;
 +    // Opt-in candidate-only pressure tangent. Empty on unsupported or nonsmooth branches.
-+    // Port Jacobian rows are outward volumes; state matrices are [pressure column][cell].
++    // Port Jacobian rows are outward volumes. State matrices are [pressure column][flattened cell].
++    // Offsets (including terminal sentinel) follow committedFields vessel order.
++    std::vector<std::size_t> sensitivityCellOffsets,sensitivityPreviousAreaOffsets;
++    std::vector<std::string> sensitivityVessels;
 +    Matrix outwardVolumeJacobian, areaSensitivity, flowSensitivity, previousAreaSensitivity;
 +    Matrix outwardWorkJacobian;
 +    // Local last-substep implicit junction receipts only; not the macro-window network Jacobian.
@@ -22,7 +25,7 @@ diff --git a/include/eoncardio1d/CoupledNetwork.hpp b/include/eoncardio1d/Couple
      PortWindowExchange exchange(std::size_t k) const {
          const auto& p=ports.at(k);
          return {startTime,endTime,p.outwardVolume,p.meanPressure,p.outwardPressureWork};
-@@ -43,10 +51,21 @@
+@@ -43,10 +54,21 @@
      bool hasTrial() const noexcept;
      // Copies physical cell fields and viscoelastic history; never exposes a trial.
      std::vector<VesselSnapshot> committedFields() const;
@@ -44,7 +47,7 @@ diff --git a/include/eoncardio1d/CoupledNetwork.hpp b/include/eoncardio1d/Couple
      // Full-window mean static pressure derivatives w.r.t. outward flow.
      // All ports must be flow-controlled. Leaves no pending trial.
      Matrix flowResponse(double dt, const Vector& flows, const Vector& scales,
-@@ -57,7 +76,8 @@
+@@ -57,7 +79,8 @@
      void commitPrepared() noexcept;
  private:
      StepResult trialImpl(double dt, std::span<const PortCommand> commands,
@@ -236,25 +239,38 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
      Impl::Trial saved;
      saved.next=i.clock;
      saved.saved.reserve(i.plan->view().size());
-@@ -246,15 +349,62 @@
+@@ -246,15 +349,77 @@
          StepResult result{time(),target,volume(),0,0,0,{}};
          result.ports.resize(i.ports.size());
          double limit=i.acceptedDt;
 +        namespace ad=arterial_tangent;
-+        bool tangent=linearize&&i.plan->view().size()==1&&i.ports.size()==2&&
-+            i.ports[0].end==End::inlet&&i.ports[1].end==End::outlet&&
-+            ordered[0]->control==Control::pressure&&ordered[1]->control==Control::pressure;
++        const auto& vessels=i.plan->view();
++        const auto nv=vessels.size(),np=i.ports.size();
++        bool tangent=linearize&&np>0&&np<=64&&
++            std::all_of(ordered.begin(),ordered.end(),[](const auto* p){return p->control==Control::pressure;});
 +#if defined(HREATS_HLL_ALGEBRA) || defined(USE_TRANSPORT)
 +        tangent=false; // this shadow corresponds to the pinned strict non-transport HLL path
 +#endif
-+        const auto& vessel=*i.plan->view().front();
-+        // Single-vessel arterial or venous material; visco uses elastic-interface opt-in.
-+        std::array<ad::Direction,2> directions;
++        // Multi-vessel junction roots use the exact arterial characteristic
++        // derivative. Keep mixed/venous internal junctions on FD until the
++        // local implicit derivative includes their discrete quadrature slope.
++        std::size_t cells=0;
++        for(const auto* v:vessels){
++            if(nv>1&&v->isVein())tangent=false;
++            if(v->M<=0||static_cast<std::size_t>(v->M)>1000000-cells){tangent=false;break;}
++            cells+=static_cast<std::size_t>(v->M);
++        }
++        if(cells>1000000/std::max<std::size_t>(1,np))tangent=false;
++        std::vector<std::vector<ad::Direction>> directions;
++        Vector dtime(np),dlimit(np);
 +        if(tangent){
-+            for(auto& d:directions){d.area.resize(vessel.M);d.flow.resize(vessel.M);
-+                if(vessel.visco)d.previous_area.resize(vessel.M);}
-+            result.outwardVolumeJacobian.assign(2,Vector(2));
-+            result.outwardWorkJacobian.assign(2,Vector(2));
++            directions.resize(np,std::vector<ad::Direction>(nv));
++            for(auto& column:directions)for(std::size_t k=0;k<nv;++k){
++                auto& d=column[k];d.area.resize(vessels[k]->M);d.flow.resize(vessels[k]->M);
++                if(vessels[k]->visco)d.previous_area.resize(vessels[k]->M);
++            }
++            result.outwardVolumeJacobian.assign(np,Vector(np));
++            result.outwardWorkJacobian.assign(np,Vector(np));
 +        }
 +        auto abandon=[&]{tangent=false;result.outwardVolumeJacobian.clear();result.outwardWorkJacobian.clear();};
          while (i.trial->next.tstart<target) {
@@ -282,27 +298,29 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
 +                if(!std::isfinite(c.value))throw std::runtime_error("nonfinite ramp pressure");
 +                stage.push_back(c);
 +            }
-+            std::array<ad::Step,2> shadow;std::array<double,2> dh{};
-+            std::array<std::array<ad::Dual,2>,2> pressureDirections{};
++            std::vector<std::vector<ad::Step>> shadow;Vector dh(np);
++            std::vector<std::vector<ad::Dual>> pressureDirections;
 +            if(tangent)try{
-+                for(std::size_t j=0;j<2;++j){
-+                    auto& d=directions[j];
-+                    if(remaining==stepFraction*limit&&-d.time!=stepFraction*d.limit)throw ad::Unavailable{};
-+                    dh[j]=finalStep?-d.time:stepFraction*d.limit;
-+                    const double da=ramp?(d.time+.5*dh[j])/duration:0.;
++                shadow.resize(np);pressureDirections.resize(np,std::vector<ad::Dual>(np));
++                for(std::size_t j=0;j<np;++j){
++                    if(remaining==stepFraction*limit&&-dtime[j]!=stepFraction*dlimit[j])throw ad::Unavailable{};
++                    dh[j]=finalStep?-dtime[j]:stepFraction*dlimit[j];
++                    const double da=ramp?(dtime[j]+.5*dh[j])/duration:0.;
 +                    auto& pressures=pressureDirections[j];
-+                    for(std::size_t k=0;k<2;++k){
++                    for(std::size_t k=0;k<np;++k){
 +                        const double dp=(k==j?alpha:0.)+
 +                            (ramp?da*(ordered[k]->value-(*startPressure)[k]):0.);
 +                        pressures[k]=ad::checked({stage[k].value,dp});
 +                    }
-+                    shadow[j]=ad::advance(vessel,d,{h,dh[j]},pressures);
++                    shadow[j].reserve(nv);
++                    for(std::size_t k=0;k<nv;++k)
++                        shadow[j].push_back(ad::predict(*vessels[k],directions[j][k],{h,dh[j]}));
 +                }
 +            }catch(const ad::Unavailable&){abandon();}
              next.dt=h; next.tstart=end; ++next.step;
              auto boundaries=[&] {
                  for (auto* v : i.plan->view()) {
-@@ -266,10 +416,12 @@
+@@ -266,10 +431,12 @@
                      }
                  }
                  solveNodesInTeam(i.plan->data(),i.nodes,next,{},true);
@@ -317,34 +335,112 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
                      const auto& v=*i.plan->view()[i.vesselIds[k]];
                      const double faceLimit=i.clock.CFL*v.dx/(std::abs(sample.outflow/sample.area)+sample.waveSpeed);
                      if (!std::isfinite(faceLimit) || h>faceLimit)
-@@ -283,9 +435,33 @@
+@@ -280,12 +447,111 @@
+                 }
++                // At this point every real boundary/junction root is known,
++                // while the accepted substep cell fields have not been advanced.
++                if(tangent)try{
++                    if(!result.lastJunctionTangentsComplete)throw ad::Unavailable{};
++                    for(std::size_t j=0;j<np;++j){
++                        std::vector<std::array<ad::Boundary,2>> boundary(nv);
++                        auto set=[&](std::size_t k,int e,ad::Boundary z){
++                            if(boundary.at(k).at(e).filled||!z.filled)throw ad::Unavailable{};
++                            boundary[k][e]=z;
++                        };
++                        for(std::size_t k=0;k<np;++k){
++                            const auto v=static_cast<std::size_t>(i.vesselIds[k]);
++                            const int e=i.ports[k].end==End::outlet?1:0;
++                            const auto z=ad::pressure_boundary(*vessels[v],shadow[j][v],e,pressureDirections[j][k]);
++                            const auto& native=result.ports[k].fluxState;
++                            if(!ad::close(z.area.v,native.area,1e-15)||!ad::close(z.outflow.v,native.outflow,1e-13))
++                                throw ad::Unavailable{};
++                            set(v,e,z);
++                        }
++                        for(const auto& receipt:result.lastJunctionTangents){
++                            const auto n=receipt.faces.size();
++                            Vector dw(n);std::vector<std::size_t> ids(n);std::vector<int> ends(n);
++                            for(std::size_t k=0;k<n;++k){
++                                const auto& f=receipt.faces[k];
++                                const auto it=std::find_if(vessels.begin(),vessels.end(),[&](const auto* v){return v->name==f.vessel;});
++                                if(it==vessels.end())throw ad::Unavailable{};
++                                ids[k]=static_cast<std::size_t>(it-vessels.begin());
++                                const auto& v=**it;const auto& s=shadow[j][ids[k]];
++                                const int e=ends[k]=f.end==End::outlet?1:0,face=e?v.M:0,cell=e?v.M-1:0;
++                                const double sign=e?1.:-1.;
++                                const auto ai=e?s.ar[cell]:s.al[cell],qi=e?s.qr[cell]:s.ql[cell];
++                                if(!ad::close(ai.v,f.interiorArea,1e-15)||
++                                   !ad::close(sign*qi.v,f.interiorOutflow,1e-13))throw ad::Unavailable{};
++                                dw[k]=(sign*qi/ai+ad::invariant(v,ai,face)).d;
++                            }
++                            for(std::size_t k=0;k<n;++k){
++                                double da=0.,dq=0.;
++                                for(std::size_t l=0;l<n;++l){
++                                    da+=receipt.area[k][l]*dw[l];dq+=receipt.outflow[k][l]*dw[l];
++                                }
++                                const auto& z=receipt.faces[k].state;
++                                set(ids[k],ends[k],{ad::checked({z.area,da}),ad::checked({z.outflow,dq}),true});
++                            }
++                        }
++                        for(std::size_t v=0;v<nv;++v)
++                            ad::finish(*vessels[v],shadow[j][v],{h,dh[j]},boundary[v]);
++                    }
++                }catch(const ad::Unavailable&){abandon();}
+             };
+             if (i.parallel) i.plan->advanceOneStepChecked(h,boundaries);
              else i.plan->advanceOneStepSerial(h,boundaries);
              i.plan->validateState(next);
              limit=i.limit(); ++result.substeps;
 +            if(tangent)try{
-+                for(std::size_t j=0;j<2;++j){
-+                    auto& d=directions[j];const auto& s=shadow[j];
-+                    ad::accept(vessel,s,d);
-+                    for(std::size_t k=0;k<2;++k){
++                for(std::size_t j=0;j<np;++j){
++                    for(std::size_t v=0;v<nv;++v)ad::accept(*vessels[v],shadow[j][v],directions[j][v]);
++                    for(std::size_t k=0;k<np;++k){
++                        const auto v=static_cast<std::size_t>(i.vesselIds[k]);
++                        const auto e=i.ports[k].end==End::outlet?1:0;
 +                        const auto q=result.ports[k].fluxState.outflow;
-+                        if(!ad::close(q,s.out[k].v,1e-13))throw ad::Unavailable{};
++                        const auto out=shadow[j][v].out[e];
++                        if(!ad::close(q,out.v,1e-13))throw ad::Unavailable{};
 +                        auto& value=result.outwardVolumeJacobian[k][j];
-+                        value+=dh[j]*q+h*s.out[k].d;
++                        value+=dh[j]*q+h*out.d;
 +                        const auto pressure=pressureDirections[j][k];
 +                        const double nativePressure=result.ports[k].fluxState.pressure;
 +                        auto& work=result.outwardWorkJacobian[k][j];
-+                        work+=dh[j]*nativePressure*q+h*(pressure.d*q+nativePressure*s.out[k].d);
++                        work+=dh[j]*nativePressure*q+h*(pressure.d*q+nativePressure*out.d);
 +                        if(!std::isfinite(value)||!std::isfinite(work))throw ad::Unavailable{};
 +                    }
-+                    d.time=finalStep?0.:d.time+dh[j];
-+                    if(end<target)d.limit=ad::limit_direction(vessel,d,limit);
++                    dtime[j]=finalStep?0.:dtime[j]+dh[j];
++                    if(end<target){
++                        double minimum=std::numeric_limits<double>::infinity();
++                        for(const auto* v:vessels)minimum=std::min(minimum,v->dx/v->maxCharacteristicSpeed);
++                        bool found=false;double slope=0.;
++                        for(std::size_t v=0;v<nv;++v)if(vessels[v]->dx/vessels[v]->maxCharacteristicSpeed==minimum){
++                            const double d=ad::limit_direction(*vessels[v],directions[j][v],limit);
++                            if(found&&d!=slope)throw ad::Unavailable{};
++                            slope=d;found=true;
++                        }
++                        if(!found)throw ad::Unavailable{};
++                        dlimit[j]=slope;
++                    }
 +                }
 +            }catch(const ad::Unavailable&){abandon();}
          }
-+        if(tangent)for(auto& d:directions){
-+            result.areaSensitivity.push_back(std::move(d.area));
-+            result.flowSensitivity.push_back(std::move(d.flow));
-+            if(vessel.visco)result.previousAreaSensitivity.push_back(std::move(d.previous_area));
++        if(tangent){
++            result.sensitivityCellOffsets.push_back(0);result.sensitivityPreviousAreaOffsets.push_back(0);
++            for(const auto* v:vessels){
++                result.sensitivityVessels.push_back(v->name);
++                result.sensitivityCellOffsets.push_back(result.sensitivityCellOffsets.back()+v->M);
++                result.sensitivityPreviousAreaOffsets.push_back(result.sensitivityPreviousAreaOffsets.back()+(v->visco?v->M:0));
++            }
++            for(auto& column:directions){
++                Vector area,flow,previous;
++                for(auto& d:column){
++                    area.insert(area.end(),d.area.begin(),d.area.end());
++                    flow.insert(flow.end(),d.flow.begin(),d.flow.end());
++                    previous.insert(previous.end(),d.previous_area.begin(),d.previous_area.end());
++                }
++                result.areaSensitivity.push_back(std::move(area));
++                result.flowSensitivity.push_back(std::move(flow));
++                if(!previous.empty())result.previousAreaSensitivity.push_back(std::move(previous));
++            }
 +        }
          for (auto& r:result.ports) {
 -            result.outwardVolume+=r.outwardVolume; r.meanPressure/=dt;
@@ -356,7 +452,7 @@ diff --git a/include/ArterialWindowTangent.hpp b/include/ArterialWindowTangent.h
 new file mode 100644
 --- /dev/null
 +++ b/include/ArterialWindowTangent.hpp
-@@ -0,0 +1,309 @@
+@@ -0,0 +1,332 @@
 +#pragma once
 +// Opt-in shadow differentiation of the native arterial/venous FV step.
 +// The authoritative primal remains VesselPlan; every shadow step is
@@ -517,11 +613,17 @@ new file mode 100644
 +struct Step {
 +    std::vector<Dual> area,flow,al,ar,ql,qr,previous_area;
 +    std::array<Dual,2> out{};
++    std::vector<Dual> old_area,old_flow,slope_area,slope_flow;
 +};
-+inline Step advance(const Artery& v,const Direction& d,Dual h,const std::array<Dual,2>& p){
++struct Boundary {
++    Dual area,outflow; // positive OUT of vessel, either axial end
++    bool filled=false;
++};
++inline Step predict(const Artery& v,const Direction& d,Dual h){
 +    const auto n=static_cast<std::size_t>(v.M);
 +    Step s;for(auto* a:{&s.area,&s.flow,&s.al,&s.ar,&s.ql,&s.qr})a->resize(n);
-+    std::vector<Dual> a(n),q(n),da(n),dq(n);
++    for(auto* x:{&s.old_area,&s.old_flow,&s.slope_area,&s.slope_flow})x->resize(n);
++    auto& a=s.old_area;auto& q=s.old_flow;auto& da=s.slope_area;auto& dq=s.slope_flow;
 +    for(std::size_t i=0;i<n;++i){a[i]={v.Aold[i],d.area[i]};q[i]={v.Qold[i],d.flow[i]};}
 +    if(v.visco)s.previous_area=a; // native dataToOld copies pre-step area
 +    auto limited=a;
@@ -557,26 +659,38 @@ new file mode 100644
 +        s.qr[i]=qr-.5*h/v.dx*fluxq+.5*h*source(ar,qr,i+1);
 +        if(!(s.al[i].v>0.&&s.ar[i].v>0.))throw Unavailable{};
 +    }
++    return s;
++}
++inline Boundary pressure_boundary(const Artery& v,const Step& s,int k,Dual p){
++    const int face=k?v.M:0,cell=k?v.M-1:0;const double sign=k?1.:-1.;
++    const auto ai=k?s.ar[cell]:s.al[cell],qi=k?s.qr[cell]:s.ql[cell];
++    Dual ab;
++    if(v.isVein())ab=vein_area(p-v.Pext[cell],v.A0Interface[face],v.betaInterface[face]);
++    else{
++        const double ratio=(p.v-v.Pext[cell]-v.Pdiastole)/v.betaInterface[face]+1.;
++        if(!(ratio>0.))throw Unavailable{};
++        const double area=std::pow(ratio,2)*v.A0Interface[face];
++        if(!(area>0.))throw Unavailable{};
++        const auto c=speed(v,Dual{area},v.A0Interface[face],v.betaInterface[face]);
++        ab=checked({area,p.d*area/(v.rho*c.v*c.v)});
++    }
++    return {ab,ab*(sign*qi/ai+invariant(v,ai,face)-invariant(v,ab,face)),true};
++}
++inline void finish(const Artery& v,Step& s,Dual h,const std::array<Boundary,2>& boundary){
++    const auto n=s.old_area.size();
++    const auto& a=s.old_area;const auto& q=s.old_flow;
++    const auto& da=s.slope_area;const auto& dq=s.slope_flow;
 +    std::vector<Dual> fa(n+1),fq(n+1);
 +    for(std::size_t i=1;i<n;++i){
 +        const auto f=hll(v,s.ar[i-1],s.qr[i-1],s.al[i],s.ql[i],int(i));
 +        fa[i]=f[0];fq[i]=f[1];
 +    }
 +    for(int k=0;k<2;++k){
-+        const int face=k?v.M:0,cell=k?v.M-1:0;const double sign=k?1.:-1.;
-+        const auto ai=k?s.ar[cell]:s.al[cell],qi=k?s.qr[cell]:s.ql[cell];
-+        Dual ab;
-+        if(v.isVein())ab=vein_area(p[k]-v.Pext[cell],v.A0Interface[face],v.betaInterface[face]);
-+        else{
-+            const double ratio=(p[k].v-v.Pext[cell]-v.Pdiastole)/v.betaInterface[face]+1.;
-+            if(!(ratio>0.))throw Unavailable{};
-+            const double area=std::pow(ratio,2)*v.A0Interface[face];
-+            if(!(area>0.))throw Unavailable{};
-+            const auto c=speed(v,Dual{area},v.A0Interface[face],v.betaInterface[face]);
-+            ab=checked({area,p[k].d*area/(v.rho*c.v*c.v)});
-+        }
-+        s.out[k]=ab*(sign*qi/ai+invariant(v,ai,face)-invariant(v,ab,face));
-+        fa[face]=sign*s.out[k];fq[face]=momentum(v,fa[face],ab,face);
++        const int face=k?v.M:0;const double sign=k?1.:-1.;
++        const auto& b=boundary[k];
++        if(!b.filled||!(b.area.v>0.))throw Unavailable{};
++        s.out[k]=b.outflow;fa[face]=sign*b.outflow;
++        fq[face]=momentum(v,fa[face],b.area,face);
 +    }
 +    for(std::size_t i=0;i<n;++i){
 +        if(v.isVein()){
@@ -629,7 +743,12 @@ new file mode 100644
 +        for(std::size_t i=n-1;i-->0;)rhs[i]=(rhs[i]-upper[i]*rhs[i+1])/diagonal[i];
 +        s.flow.swap(rhs);
 +    }
-+    return s;
++}
++// Legacy single-vessel shadow is the same split predictor/flux update.
++inline Step advance(const Artery& v,const Direction& d,Dual h,const std::array<Dual,2>& p){
++    auto s=predict(v,d,h);
++    std::array<Boundary,2> b{pressure_boundary(v,s,0,p[0]),pressure_boundary(v,s,1,p[1])};
++    finish(v,s,h,b);return s;
 +}
 +inline bool close(double x,double y,double atol){
 +    return std::isfinite(x)&&std::isfinite(y)&&std::abs(x-y)<=atol+2e-8*std::max(std::abs(x),std::abs(y));
