@@ -320,3 +320,14 @@ if(BUILD_TESTING AND TARGET EON::CardioCoupling0D AND TARGET EON::CardioCoupling
     set_tests_properties(coupling_native_multiterritory_audit PROPERTIES FIXTURES_REQUIRED native_multiterritory_raw)
   endif()
 endif()
+
+# Published mixed-boundary benchmark, built only with explicitly compatible
+# native snapshots containing physical coordinates and static wall pressure.
+option(EON_COUPLING_BOILEAU_VALIDATION "Build the original-data external RCR benchmark" OFF)
+if(EON_COUPLING_BOILEAU_VALIDATION)
+  if(NOT TARGET EON::CardioCoupling0D OR NOT TARGET EON::CardioCoupling1D)
+    message(FATAL_ERROR "Boileau validation requires both native adapters")
+  endif()
+  add_executable(eon-boileau-coupler validation/boileau_native_coupler.cpp)
+  target_link_libraries(eon-boileau-coupler PRIVATE EON::CardioCoupling0D EON::CardioCoupling1D)
+endif()
