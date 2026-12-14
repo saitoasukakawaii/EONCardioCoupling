@@ -444,6 +444,15 @@ Vector Cardio0DAdapter::advance_waveform(double t,double h,const PressureWavefor
                 for(std::size_t i=0;i<p.size();++i)cfg.nodes[ports_[i]].pext=((1-a)*wave.start_pa[i]+a*p[i])/pa_per_mmhg;
                 net.emplace(cfg);
             }
+            // Native BE initializes its Newton iterate from old.p and may
+            // terminate on an absolute mixed pressure/flow residual before
+            // applying a tiny prescribed-pressure increment. A pressure
+            // node has no storage or inertial pressure history: only old.v
+            // and old.q enter the BE time residual. Seed the algebraic
+            // pressure DOFs with the exact substep command, not the previous
+            // accepted pressure. Keep the RK4 stage history unchanged.
+            if(!cfg.rk4)
+                for(const auto i:ports_)next_state.p.at(i)=cfg.nodes[i].pext;
             eon::cardio::State next;
 #ifdef EON_CARDIO0D_STAGE_WAVEFORM
             if(linear&&cfg.rk4){
