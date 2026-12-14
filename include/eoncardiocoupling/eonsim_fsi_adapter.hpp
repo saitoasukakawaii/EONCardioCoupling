@@ -1,11 +1,18 @@
 #pragma once
 #include <eoncardiocoupling/coupling.hpp>
+#include <eoncardiocoupling/reduced_operator.hpp>
 #include <eonsim/fsi.hpp>
 #include <filesystem>
 #include <memory>
 #include <optional>
 
 namespace eon::cardio::coupling {
+struct NativeFsiFieldActions {
+    Vector state;
+    int accepted_step=0;
+    double start_s=0.,dt_s=0.;
+    linearization::DomainActions actions;
+};
 // Native MPI-collective, ordered fixed/fixed-normal ALE pressure ports.
 // BE, variable-step BDF2 and generalized-alpha discrete transport histories.
 // Optional moving-plane axes are immutable runtime config fields, and native
@@ -35,6 +42,11 @@ public:
     // independent field coordinates. Empty state selects accepted history.
     // No inner solve, no new checkpoint generation, no committed mutation.
     eonsim::FsiExternalFieldEvaluation evaluate_fields(double t,double h,const Vector& pressure_pa,
+        const Vector& state={}) const;
+    // Frozen exact A/B/C/D products, with their candidate and clock.
+    // Owns the dense reference data; deliberately provides no solve_A.
+    // Same limitations as evaluate_fields; not a FullFieldModel.
+    NativeFsiFieldActions evaluate_field_actions(double t,double h,const Vector& pressure_pa,
         const Vector& state={}) const;
     Matrix trial_volume_jacobian() const override {return trial_jacobian_;}
     double trial_tangent_residual() const noexcept {return trial_tangent_residual_;}
