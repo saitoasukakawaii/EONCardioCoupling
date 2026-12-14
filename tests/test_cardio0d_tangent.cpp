@@ -109,10 +109,13 @@ void native_full_field(){
     FullFieldCoupler full(make(),joints);Coupler reference(make(),joints);
     FullFieldOptions o;o.abs_flow_tol=1e-13;o.rel_flow_tol=1e-10;o.internal_tol=1e-9;
     Options ref;ref.abs_flow_tol=o.abs_flow_tol;ref.rel_flow_tol=o.rel_flow_tol;
-    for(bool ramp:{false,true,false}){
+    std::size_t kstep=0;
+    for(double h:{.002,.005,.007,.002}){
+        const bool ramp=(kstep++%2)==1;
         o.waveform=ref.waveform=ramp?Waveform::linear:Waveform::held;
-        const auto a=full.step(.002,o);const auto b=reference.step(.002,ref);
-        require(a.newton_iterations>0&&a.field_state.size()==2&&a.field_state[0].size()==6&&
+        const auto a=full.step(h,o);const auto b=reference.step(h,ref);
+        const auto count=static_cast<std::size_t>(std::ceil(h/.002-1e-10));
+        require(a.newton_iterations>0&&a.field_state.size()==2&&a.field_state[0].size()==18*count&&
             a.max_scaled_internal_residual<=o.internal_tol,"native full-field states not solved");
         for(std::size_t j=0;j<2;++j)near(a.pressure_pa[j],b.pressure_pa[j],1e-6,1e-10,"native full-field pressure parity");
         for(std::size_t k=0;k<2;++k){
@@ -130,12 +133,38 @@ void native_full_field(){
     }
     const auto time=full.time_s();const auto pressure=full.pressure_pa();
     const auto before=full.model(0).checkpoint();bool refused=false;
-    try{full.step(.004,o);}catch(const std::invalid_argument&){refused=true;}
+    try{full.step(1.,o);}catch(const std::invalid_argument&){refused=true;}
     require(refused&&full.time_s()==time&&full.pressure_pa()==pressure&&full.model(0).checkpoint()==before,
-            "unsupported subcycling must not change full-field state");
-    std::cout<<"Native two-domain simultaneous nodal BE Newton and reconstructed storage/branch flow parity passed\n";
+            "expanded BE window limit must preserve accepted state");
+    std::cout<<"Native two-domain simultaneous multi-substep pressure/volume/branch-flow BE parity passed\n";
 }
-int main()try{native_full_field();
+void expanded_action_audit(){
+    Cardio0DAdapter a(circuit(),{"A","B"},.002);
+    const double h=.005;const PressureWaveform w{{12000.,9000.},{12100.,8900.},Waveform::linear};
+    auto init=a.field_initial(0.,h);auto x=init.state;
+    require(x.size()==54,"expanded BE three-substep layout");
+    for(std::size_t i=0;i<x.size();++i)x[i]+=.02*std::sin(double(i));
+    const auto d=a.field_linearization(0.,h,x,w);Vector z(x.size());
+    for(std::size_t i=0;i<z.size();++i)z[i]=.1*std::cos(double(i));
+    const auto dz=d.A(z),dv=d.C(z);auto lo=x,hi=x;
+    const double eps=1e-3;
+    for(std::size_t i=0;i<x.size();++i){lo[i]-=eps*z[i];hi[i]+=eps*z[i];}
+    const auto dl=a.field_linearization(0.,h,lo,w),dh=a.field_linearization(0.,h,hi,w);
+    for(std::size_t i=0;i<x.size();++i)
+        near(dz[i],(dh.residual[i]-dl.residual[i])/(2*eps),1e-7,1e-7,"expanded time-coupled A action");
+    for(std::size_t i=0;i<2;++i)
+        near(dv[i],(dh.volume[i]-dl.volume[i])/(2*eps),1e-16,1e-7,"expanded C action");
+    auto wp=w,wm=w;Vector p{.7,-.9};
+    for(std::size_t i=0;i<2;++i){wp.end_pa[i]+=eps*p[i];wm.end_pa[i]-=eps*p[i];}
+    const auto pl=a.field_linearization(0.,h,x,wm),ph=a.field_linearization(0.,h,x,wp);
+    const auto bp=d.B(p);
+    for(std::size_t i=0;i<x.size();++i)
+        near(bp[i],(ph.residual[i]-pl.residual[i])/(2*eps),1e-9,1e-7,"expanded waveform B action");
+    const auto recovered=d.solve_A(dz);
+    for(std::size_t i=0;i<x.size();++i)near(recovered[i],z[i],1e-8,1e-8,"expanded chronological block inverse");
+    std::cout<<"Expanded native BE time-coupled block actions and chronological inverse passed\n";
+}
+int main()try{expanded_action_audit();native_full_field();
     Cardio0DAdapter a(circuit(),{"A","B"},.002);
     require(a.supports_linear_be(),"passive linear RLC support");
     const Vector p{12000.,9000.},end{12400.,9300.};
