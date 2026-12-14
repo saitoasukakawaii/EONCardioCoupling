@@ -225,7 +225,7 @@ void diode_switching(){
     require(saw_open&&saw_closed&&saw_open_to_closed&&saw_closed_to_open,"both ideal valve transitions required");
     auto inertial=cfg;inertial.branches[0].l=.01;
     Cardio0DAdapter unsupported(inertial,{"A","B"},.001);
-    require(!unsupported.supports_full_field_be(),"inertial diode remains unsupported");
+    require(unsupported.supports_full_field_be()&&!unsupported.supports_linear_be(),"inertial diode expanded-only support");
     std::cout<<"Native ideal diode open/close transitions, action, inverse and transactional acceptance passed\n";
 }
 // Native prescribed-pressure oracle across a complete beat and across the
@@ -344,7 +344,78 @@ void active_elastance_beat(bool valve){
     }
     std::cout<<"Native active BE "<<(valve?"with ideal valves":"smooth")<<" one-beat-plus-wrap state, actions and volume parity passed\n";
 }
-int main()try{expanded_action_audit();native_full_field();diode_switching();
+// Native eliminated BE replay on a pressure-controlled circuit. Deliberate
+// reverse pressure with positive q_old, closure, reopening, and signed K loss.
+void inertial_quadratic_switching(){
+    Config cfg;
+    Node a;a.name="A";a.activation=Activation::pressure;a.pext=75.;
+    Node b;b.name="B";b.activation=Activation::pressure;b.pext=75.;
+    Node s;s.name="S";s.ep=.01;s.v0=20.;s.vinit=s.v0+75./s.ep;
+    cfg.nodes={a,s,b};
+    Branch d;d.name="diode";d.from="A";d.to="S";d.r=.5;d.l=.01;d.k=.08;d.valve=true;d.qinit=4.;
+    Branch r;r.name="return";r.from="S";r.to="B";r.r=.7;r.k=.04;
+    cfg.branches={d,r};
+    Cardio0DAdapter z(cfg,{"A","B"},.001);
+    require(z.supports_full_field_be()&&!z.supports_linear_be(),"native nonlinear branches expanded-only");
+    constexpr std::size_t n=3,m=2,width=2*n+m,count=3;
+    double t=0.;
+    bool sustained=false,closed=false,reopened=false,negative=false,positive=false;
+    for(const auto target:{std::pair<double,double>{72.,90.},{30.,65.},{100.,65.}}){
+        const double h=.003,end=t+h;
+        const Vector p{target.first*pa_per_mmhg,target.second*pa_per_mmhg};
+        const PressureWaveform w{p,p,Waveform::held};
+        auto oracle=z.state();Vector x,exchange(2);
+        cfg.nodes[0].pext=target.first;cfg.nodes[2].pext=target.second;
+        for(std::size_t k=1;k<=count;++k){
+            const double t0=t+(end-t)*(double(k-1)/count),t1=k==count?end:t+(end-t)*(double(k)/count);
+            const auto previous=oracle;
+            oracle=Network(cfg).step(t1,t1-t0,oracle);
+            const double dt=t1-t0,dp=oracle.p[0]-oracle.p[1],q=oracle.q[0];
+            const double drive=dp+d.l/dt*previous.q[0];
+            require(std::abs(drive)>1e-2&&q>=0.,"native inertial branch off kink");
+            near((d.r+d.l/dt)*q+d.k*q*std::abs(q),std::max(0.,drive),1e-8,1e-10,"independent inertial momentum");
+            const double qr=oracle.q[1];
+            near(r.r*qr+r.k*qr*std::abs(qr),oracle.p[1]-oracle.p[2],1e-8,1e-10,"independent signed quadratic momentum");
+            sustained|=dp<0.&&q>0.;
+            if(closed&&q>1e-6)reopened=true;
+            closed|=q==0.;
+            negative|=qr<0.;positive|=qr>0.;
+            for(const auto* f:{&oracle.p,&oracle.v,&oracle.q})x.insert(x.end(),f->begin(),f->end());
+            exchange[0]+=dt*q*m3_per_ml;exchange[1]-=dt*qr*m3_per_ml;
+        }
+        require(x.size()==count*width,"nonlinear expanded BE shape");
+        const auto saved=z.checkpoint();
+        const auto a=z.field_linearization(t,h,x,w);
+        for(double f:a.residual)near(f,0.,1e-8,0.,"nonlinear expanded native residual");
+        Vector direction(x.size());
+        for(std::size_t j=0;j<x.size();++j)direction[j]=.04*std::cos(double(j+1));
+        const auto av=a.A(direction),inv=a.solve_A(av);
+        auto xp=x,xm=x;constexpr double eps=.0001;
+        for(std::size_t j=0;j<x.size();++j){xp[j]+=eps*direction[j];xm[j]-=eps*direction[j];}
+        const auto ap=z.field_linearization(t,h,xp,w),am=z.field_linearization(t,h,xm,w);
+        for(std::size_t j=0;j<x.size();++j){
+            near(av[j],(ap.residual[j]-am.residual[j])/(2*eps),2e-7,1e-6,"nonlinear cross-substep action");
+            near(inv[j],direction[j],1e-8,1e-7,"nonlinear chronological inverse");
+        }
+        auto wrong=x;wrong[2*n]+=.1;bool rejected=false;
+        try{z.accept_field(t,h,wrong,w);}catch(const TrialFailure&){rejected=true;}
+        require(rejected&&z.checkpoint()==saved,"nonlinear rejection and pure trial");
+        auto restored=z.clone();
+        const auto actual=z.accept_field(t,h,x,w);
+        auto& replay=dynamic_cast<Cardio0DAdapter&>(*restored);
+        replay.restore_checkpoint(saved);
+        require(replay.accept_field(t,h,x,w)==actual&&replay.checkpoint()==z.checkpoint(),"nonlinear exact checkpoint replay");
+        for(std::size_t i=0;i<2;++i)near(actual[i],exchange[i],1e-15,1e-8,"nonlinear native volume exchange");
+        for(const auto member:{&State::p,&State::v,&State::q})
+            for(std::size_t j=0;j<(oracle.*member).size();++j)
+                near((z.state().*member)[j],(oracle.*member)[j],1e-8,1e-10,"nonlinear native accepted state");
+        if(oracle.q[0]==0.)require(z.state().q[0]==0.,"closed inertial valve exact zero");
+        t=end;
+    }
+    require(sustained&&closed&&reopened&&negative&&positive,"all inertial/diode/signed-loss regimes required");
+    std::cout<<"Native inertial diode and signed quadratic BE action, history, inverse and acceptance passed\n";
+}
+int main()try{expanded_action_audit();native_full_field();diode_switching();inertial_quadratic_switching();
     active_elastance_beat(false);active_elastance_beat(true);
     Cardio0DAdapter a(circuit(),{"A","B"},.002);
     require(a.supports_linear_be(),"passive linear RLC support");
@@ -357,8 +428,8 @@ int main()try{expanded_action_audit();native_full_field();diode_switching();
     residual_and_monolithic();
     auto nonlinear=circuit();nonlinear.branches[0].k=.01;
     Cardio0DAdapter unsupported(nonlinear,{"A","B"},.002);
-    require(!unsupported.supports_linear_be()&&unsupported.volume_jacobian(0.,.002,{p,p,Waveform::held}).empty(),
-            "unsupported nonlinear BE must use FD fallback");
+    require(unsupported.supports_full_field_be()&&!unsupported.supports_linear_be()&&unsupported.volume_jacobian(0.,.002,{p,p,Waveform::held}).empty(),
+            "expanded nonlinear BE retains reduced FD fallback");
     bool refused=false;
     try{unsupported.linearize_be(0.,.002,unsupported.state().p,p);}catch(const std::invalid_argument&){refused=true;}
     require(refused,"nonlinear residual API should fail closed");
