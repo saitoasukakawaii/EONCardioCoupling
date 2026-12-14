@@ -34,6 +34,8 @@ public:
     Matrix trial_volume_jacobian() const override {return trial_jacobian_;}
     double trial_tangent_residual() const noexcept {return trial_tangent_residual_;}
     std::size_t trial_tangent_action_calls() const noexcept {return trial_action_calls_;}
+    std::size_t trial_tangent_pc_calls() const noexcept {return trial_pc_calls_;}
+    std::size_t trial_tangent_iterations() const noexcept {return trial_iterations_;}
     std::string checkpoint() const override;
     void restore_checkpoint(const std::string&) override;
     void validate_checkpoint_time(double t) const override;
@@ -53,6 +55,6 @@ private:
     std::vector<eonsim::FsiExternalExchange> exchanges_;
     Matrix trial_jacobian_;
     double trial_tangent_residual_=0.;
-    std::size_t trial_action_calls_=0;
+    std::size_t trial_action_calls_=0,trial_pc_calls_=0,trial_iterations_=0;
 };
 }

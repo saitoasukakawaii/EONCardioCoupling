@@ -254,6 +254,7 @@ DistributedReducedResult solve_distributed_reduced_petsc(MPI_Comm comm,std::size
         const auto local=read(z.slots);
         for(std::size_t k=0;k<domains.size();++k){
             const auto& a=domains[k];const auto p=ctx.pressure(k,local);
+            result.local_port_pressure_pa.push_back(p);
             auto dx=ctx.response(k,p);for(std::size_t i=0;i<dx.size();++i)dx[i]+=ctx.offset[k][i];
             finite_vector(dx,"Nonfinite distributed internal correction");
             auto r=checked_action(a.A,dx,a.residual.size(),"Invalid distributed F_x");

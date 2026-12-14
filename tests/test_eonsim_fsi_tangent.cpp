@@ -15,7 +15,8 @@ void require(bool x,const char* msg){if(!x)throw std::runtime_error(msg);}
 int main(int argc,char** argv){
     if(argc<3)return 2;
     const std::string mode=argc>=4?argv[3]:"be";
-    if(mode!="be"&&mode!="bdf2"&&mode!="alpha"&&mode!="matrixfree")return 2;
+    if(mode!="be"&&mode!="bdf2"&&mode!="alpha"&&mode!="matrixfree"&&mode!="blockpc")return 2;
+    const bool matrixfree=mode=="matrixfree"||mode=="blockpc";
     const auto file=fs::absolute(argv[1]),root=fs::absolute(argv[2]);
     if(PetscInitialize(&argc,&argv,nullptr,nullptr))return 2;
     MPI_Comm comm=PETSC_COMM_WORLD;int rank=0,size=0,status=0;
@@ -24,12 +25,13 @@ int main(int argc,char** argv){
         auto cfg=eonsim::read_config(file);
         if(mode=="bdf2")cfg.time_integration.scheme=eonsim::TimeScheme::bdf2;
         if(mode=="alpha"){cfg.time_integration.scheme=eonsim::TimeScheme::generalized_alpha;cfg.time_integration.rho_infinity=.5;}
-        if(mode=="matrixfree"){
+        if(matrixfree){
             require(!PetscOptionsSetValue(nullptr,"-fsi_matrix_free","true"),"matrix-free flag");
             require(!PetscOptionsSetValue(nullptr,"-fsi_reduced_pc","true"),"reduced PC flag");
         }
         auto exact_cfg=cfg;
         exact_cfg.fsi.external_exact_port_tangent=true;
+        exact_cfg.fsi.external_tangent_block_pc=mode=="blockpc";
         int ready=1;
         if(rank==0)try{
             fs::create_directories(root);
@@ -59,7 +61,9 @@ int main(int argc,char** argv){
                     "exact native cross-port response");
             require(candidate->clone()->trial_volume_jacobian().empty(),"cloning must retire prior tangent receipt");
             max_linear=std::max(max_linear,native.trial_tangent_residual());
-            require((native.trial_tangent_action_calls()>0)==(mode=="matrixfree"),"native tangent action execution receipt");
+            require((native.trial_tangent_action_calls()>0)==matrixfree,"native tangent action execution receipt");
+            require((native.trial_tangent_pc_calls()>0)==(mode=="blockpc"),"native block PC execution receipt");
+            if(mode=="blockpc")require(native.trial_tangent_iterations()>0,"native FGMRES iteration receipt");
             // Both centered perturbations start from the same accepted field;
             // their native solver never requests a tangent factorization.
             constexpr double delta=1e-3;
