@@ -1,0 +1,55 @@
+name: Native 0D-1D FV energy ledger
+on:
+  pull_request:
+    paths:
+      - 'patches/cardio1d-fv-ledger-2515d1f1.patch'
+      - 'patches/cardio1d-state-2515d1f1.patch'
+      - 'tests/native_fv_energy/**'
+      - 'tools/fv_energy_math.py'
+      - 'tools/verify_native_fv_energy_ledger.py'
+      - '.github/workflows/native-fv-energy.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-ledger:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m py_compile tools/fv_energy_math.py tools/verify_native_fv_energy_ledger.py
+      - run: python3 tools/verify_native_fv_energy_ledger.py --self-test
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONCardio1D
+          ref: 2515d1f1d9487499c12ac8f14ae8bebbd9868ba6
+          path: upstream-cardio1d
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONCardio0D
+          ref: 01d285332ca03dda19558f3aeb7b230e3ce13f57
+          path: upstream-cardio0d
+          persist-credentials: false
+      - name: Apply pinned native overlays
+        run: |
+          git -C upstream-cardio1d apply --check "$PWD/patches/cardio1d-state-2515d1f1.patch"
+          git -C upstream-cardio1d apply "$PWD/patches/cardio1d-state-2515d1f1.patch"
+          git -C upstream-cardio1d apply --check "$PWD/patches/cardio1d-fv-ledger-2515d1f1.patch"
+          git -C upstream-cardio1d apply "$PWD/patches/cardio1d-fv-ledger-2515d1f1.patch"
+      - run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y gfortran libeigen3-dev libfftw3-dev libyaml-cpp-dev libjsoncpp-dev pkg-config
+      - run: cmake -S tests/native_fv_energy -B build-fv-energy -DCMAKE_BUILD_TYPE=Release -DEON_CARDIO1D_SOURCE_DIR="$PWD/upstream-cardio1d" -DEON_CARDIO0D_SOURCE_DIR="$PWD/upstream-cardio0d" -DEON_CARDIO0D_NUMERIC_ONLY=ON -DHREATS_NATIVE=OFF -DHREATS_STRICT_FP=ON -DUSE_OpenMP=OFF -DEONCARDIO1D_ALLOW_FETCH_DEPS=OFF
+      - run: cmake --build build-fv-energy --target test_native_fv_energy --parallel 2
+      - run: ctest --test-dir build-fv-energy -R '^native_fv_energy$' --output-on-failure -V
+      - run: python3 tools/verify_native_fv_energy_ledger.py build-fv-energy/fv_energy.csv build-fv-energy/fv_energy_audit.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-fv-energy-evidence
+          path: |
+            build-fv-energy/fv_energy.csv
+            build-fv-energy/fv_energy_audit.json
+            build-fv-energy/Testing/Temporary/LastTest.log
+          if-no-files-found: warn
