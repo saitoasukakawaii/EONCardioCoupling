@@ -287,7 +287,7 @@ void coupled_ideal_diode(bool open){
     for(int k=0;k<4;++k){
         const double h=.2*dynamic_cast<const Cardio1DAdapter&>(ref.model(1)).network().maxDt();
         fo.waveform=ro.waveform=k%2?Waveform::linear:Waveform::held;
-        auto a=full.step(h,fo),b=ref.step(h,ro);
+        const auto a=full.step(h,fo);const auto b=ref.step(h,ro);
         const auto& z=dynamic_cast<const Cardio0DAdapter&>(full.model(0));
         const auto& rz=dynamic_cast<const Cardio0DAdapter&>(ref.model(0));
         const auto& v=dynamic_cast<const Cardio1DAdapter&>(full.model(1));
