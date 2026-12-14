@@ -1,0 +1,61 @@
+name: Native graph periodic qualification
+on:
+  pull_request:
+    paths:
+      - 'apps/multiscale_periodic.hpp'
+      - 'apps/multiscale.cpp'
+      - 'include/eoncardiocoupling/periodic.hpp'
+      - 'tools/audit_multiscale_periodic.py'
+      - 'tools/multiscale_graph.py'
+      - 'examples/multiscale/periodic_closed_loop.eon'
+      - 'tests/test_multiscale_graph.py'
+      - '.github/workflows/multiscale-periodic.yml'
+  workflow_dispatch:
+jobs:
+  periodic-native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONCardio0D
+          ref: 01d285332ca03dda19558f3aeb7b230e3ce13f57
+          path: upstream-cardio0d
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONCardio1D
+          ref: df4f7c765270efc3cefe40e0a614ce08832d5869
+          path: upstream-cardio1d
+      - run: python3 tests/test_multiscale_graph.py
+      - run: sudo apt-get update && sudo apt-get install -y gfortran libeigen3-dev libfftw3-dev libyaml-cpp-dev libjsoncpp-dev pkg-config
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEON_CARDIO1D_SOURCE_DIR="$PWD/upstream-cardio1d" -DEON_CARDIO0D_SOURCE_DIR="$PWD/upstream-cardio0d" -DHREATS_NATIVE=OFF -DHREATS_STRICT_FP=ON -DUSE_OpenMP=OFF -DEONCARDIO1D_ALLOW_FETCH_DEPS=OFF
+      - run: cmake --build build --target eon-multiscale --parallel 2
+      - run: python3 tools/multiscale_graph.py examples/multiscale/periodic_closed_loop.eon --out periodic-manifest.json
+      - run: |
+          if ! build/eon-multiscale periodic-manifest.json periodic-output > periodic-native.log 2>&1; then
+            tail -n 80 periodic-native.log
+            exit 1
+          fi
+          grep '^progress ' periodic-native.log | tail -n 20 || true
+          rm periodic-native.log
+      - run: python3 tools/audit_multiscale_periodic.py periodic-output --expect converged | tee periodic-audit.json
+      - run: |
+          python3 -c 'import json; p=json.load(open("periodic-manifest.json")); p["settings"]["periodic"]["max_cycles"]=1; json.dump(p,open("one-beat.json","w"))'
+          if ! build/eon-multiscale one-beat.json one-beat-output > one-beat-native.log 2>&1; then
+            tail -n 80 one-beat-native.log
+            exit 1
+          fi
+          rm one-beat-native.log
+          python3 tools/audit_multiscale_periodic.py one-beat-output --expect not-converged | tee one-beat-audit.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-graph-periodic-evidence
+          path: |
+            periodic-manifest.json
+            periodic-output/
+            periodic-audit.json
+            one-beat.json
+            one-beat-output/
+            one-beat-audit.json

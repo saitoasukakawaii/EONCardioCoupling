@@ -31,7 +31,8 @@ struct PeriodicReport {
 using PeriodicObserver=std::function<Vector(const Coupler&)>;
 
 inline PeriodicReport run_periodic(Coupler& c,const PeriodicOptions& p,
-                                  const PeriodicObserver& observe,const Options& o={}) {
+                                  const PeriodicObserver& observe,const Options& o={},
+                                  const std::function<void(const PeriodicReport&)>& on_completed_beat={}) {
     auto positive=[](double x){return std::isfinite(x)&&x>0;};
     if(!observe||!positive(p.period_s)||!positive(p.max_step_s)||!positive(p.min_step_s)||
        p.min_step_s>p.max_step_s||p.phases<2||!p.max_cycles||!p.consecutive||!p.max_steps_per_phase||
@@ -125,7 +126,9 @@ inline PeriodicReport run_periodic(Coupler& c,const PeriodicOptions& p,
         report.cycles=k+1;report.stable_cycles=stable;report.worst_scaled_error=worst;
         report.worst_phase=worst_j;report.worst_channel=worst_i;
         report.accepted_steps+=steps;report.rejected_steps+=rejected;
-        if(stable>=p.consecutive){report.converged=true;break;}
+        report.converged=stable>=p.consecutive;
+        if(on_completed_beat)on_completed_beat(report);
+        if(report.converged)break;
     }
     return report;
 }

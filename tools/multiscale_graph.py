@@ -141,9 +141,10 @@ def compile_graph(doc):
     require(set(doc)<= {"version","nodes","edges","settings"}, "unknown graph field")
     nodes, edges, settings = doc.get("nodes"),doc.get("edges"),doc.get("settings",{})
     require(isinstance(nodes,list) and 1<=len(nodes)<=MAX_NODES and isinstance(edges,list) and len(edges)<=1024, "graph size")
-    require(isinstance(settings,dict) and set(settings)<= {"hr","duration_s","macro_dt_s","max_0d_dt_s","rho","mu","cfl","initial_pressure_pa","integrator","field_stride"}, "unknown settings")
+    require(isinstance(settings,dict) and set(settings)<= {"hr","duration_s","macro_dt_s","max_0d_dt_s","rho","mu","cfl","initial_pressure_pa","integrator","field_stride","periodic"}, "unknown settings")
     settings = {"hr":75.,"duration_s":.02,"macro_dt_s":.0004,"max_0d_dt_s":.0002,"rho":1060.,"mu":.004,"cfl":.5,"initial_pressure_pa":10000.,"integrator":"backward_euler","field_stride":10,**settings}
     for k,v in settings.items():
+        if k=="periodic": continue
         if k=="integrator": require(v in ("backward_euler","rk4"),"unsupported integrator")
         elif k=="field_stride": require(type(v) is int and 1<=v<=100000,"invalid field_stride")
         else: number(v,k,k!="initial_pressure_pa")
@@ -291,7 +292,25 @@ def compile_graph(doc):
             cfg={"blood":{"rho":settings["rho"],"mu":settings["mu"],"sigma":.5},
                  "solver":{"Period":60/settings["hr"],"Ccfl":settings["cfl"]},"network":network}
             compiled.append({"dimension":d,"config":cfg,"ports":ports})
-    require(total_cells * math.ceil(settings["duration_s"]/settings["macro_dt_s"]/settings["field_stride"])<=2000000,"field output budget")
+    if "periodic" in settings:
+        raw=settings["periodic"]
+        defaults={"phases":40,"max_cycles":60,"consecutive":2,
+                  "relative":1e-3,"pressure_abs_pa":1.,"flow_abs_m3_s":1e-9,
+                  "volume_abs_m3":5e-9,"area_abs_m2":1e-9}
+        require(isinstance(raw,dict) and set(raw)<=set(defaults),"unknown periodic setting")
+        p={**defaults,**raw}
+        for k in ("phases","max_cycles","consecutive"):
+            require(type(p[k]) is int and p[k]>0,"invalid periodic "+k)
+        require(2<=p["phases"]<=512 and p["max_cycles"]<=200 and p["consecutive"]<=20,"periodic control budget")
+        for k in ("pressure_abs_pa","flow_abs_m3_s","volume_abs_m3","area_abs_m2"):number(p[k],k,True)
+        number(p["relative"],"periodic.relative")
+        require(0<=p["relative"]<=.1,"invalid periodic relative tolerance")
+        windows=math.ceil((60/settings["hr"])/p["phases"]/settings["macro_dt_s"])
+        require(windows*p["phases"]*p["max_cycles"]<=200000,"periodic step budget")
+        require((4*total_cells+10*len(nodes)+len(endpoints))*p["phases"]<=2000000,"periodic sample budget")
+        settings["periodic"]=p
+    else:
+        require(total_cells * math.ceil(settings["duration_s"]/settings["macro_dt_s"]/settings["field_stride"])<=2000000,"field output budget")
     storage_index={}
     for j,i in sorted(direct.items()):
         k=len(compiled);storage_index[j]=k;t,_,_,p=nd[i]
