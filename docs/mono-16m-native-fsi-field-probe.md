@@ -232,6 +232,32 @@ qualify the specified fixture tolerances. This is a single-rank,
 fixed-port, BE native FSI plus algebraic 0D boundary reference, not
 native branching 1D/3D or distributed nonlinear qualification.
 
+### MONO-17h1: native three-domain simultaneous Newton reference
+
+A new single-rank closed-ring mode connects actual Cardio0D passive BE,
+Cardio1D finite-volume and native FSI full-field adapters. Two short
+windows (0.5 and 0.4 ms) require a common one-substep native FV grid in
+both full and condensed paths; these are new reference windows, not a
+repeat of the existing four-window adaptive-subcycling qualification.
+The condensed reference advances once per new window. The full-field
+Newton starts at the accepted predictor, uses exact simultaneous
+actions without an inner inverse/Schur PC, and commits a single FSI
+generation only after global convergence. Field and interface comparisons
+use declared fixture budgets. FSI row reference scales are tightened
+relative to its native residual scale; the original native gate still
+reassembles and checks the candidate at acceptance.
+
+The test checks actual port volumes, signed work, domain inventory,
+junction balance and all independent endpoint field coordinates,
+including a nontrivial FSI update. It restores the whole-coupler
+checkpoint after the first accepted window without solving it again,
+then continues on the second. A standalone Python oracle reads raw
+three-domain receipts and independently recomputes balance, work and
+continuity, preserving an evidence hash. This is a bounded single-rank
+linear-wall fixed-port held-pressure BE reference. Native CI must
+qualify all tolerances and the actual nonlinear path; no distributed
+nonlinear or physiological validation is claimed.
+
 The existing single-rank BE tangent test now checks off-root centered
 directional A/C, independent pressure perturbations B/D, and no
 checkpoint publication. This does NOT constitute the 0D-1D-3D full-field
