@@ -17,7 +17,8 @@ DOFs, fixed ports, backward Euler, conformal elastic dual FSI with no RCR.
 No inner SNES solve occurs, and the probe returns before native
 acceptance/checkpoint publication. No moving-port, BDF2/alpha,
 matrix-free MPI FSI, or external candidate commit is qualified here.
-The probe is not a FullFieldModel and does not implement commit.
+The read-only probe does not commit. The separate local acceptance
+entry below is not yet a FullFieldModel bridge.
 
 The adapter additionally checks input finiteness, the bounded candidate size,
 accepted time/step, and the native receipt's clock, field identity, dimensions
@@ -78,16 +79,39 @@ loaded predictor and recheck already-solved BE endpoints against old
 history at initial and restart steps, independently audit RMS and
 exchange parity, and check that both checkpoint descriptors are unchanged.
 
+### MONO-17d: transactional external candidate acceptance
+
+The explicit `EonSimFsiAdapter::accept_fields` entry requires a nonempty
+native independent candidate, held port pressures, one MPI rank, fixed
+ports and BE. The pinned native overlay reruns the MONO-17c residual-only
+gate before skipping SNES, copies the supplied state without an inner
+correction, and enters the existing native post-solve interface force,
+geometry, endpoint reconstruction, exchange and history-commit path.
+No dense A/B/C/D allocation or condensed port tangent is needed for
+acceptance. The result identifies the external acceptance path.
+
+The adapter uses an isolated candidate workspace, checks the normal
+native exchange receipt, reopens the concrete checkpoint generation
+and only then changes its accepted descriptor. Failed candidates leave
+the prior accepted descriptor unchanged; isolated trial directories may
+remain for diagnosis. This is a local transaction, not global
+multi-domain publication: a future FullFieldModel bridge must invoke it
+on a clone and publish all domains only after global acceptance.
+No native distributed or moving-port acceptance is claimed. Tests compare
+already-solved endpoint fields, exchange, pressure work and fluid volumes
+against native condensed solves for two BE windows including a restart,
+reject an unconverged predictor and stale/empty commands, and verify
+independent generation ownership and restart.
+
 The existing single-rank BE tangent test now checks off-root centered
 directional A/C, independent pressure perturbations B/D, and no
 checkpoint publication. This does NOT constitute the 0D-1D-3D full-field
 coupled acceptance (MONO-16q).
 
 Remaining gates:
-- expose a stage/session lifetime and transactional native acceptance of
-  the externally converged field, including native field tolerances,
-  kinematic/energy audits and checkpoint history;
-- add native scales, rank-local exact actions with team collectives and
+- qualify the external commit path and independently audit kinematic,
+  energy and mass ledgers, including rejection and restart edge cases;
+- expose a reusable stage/session lifetime and rank-local exact actions with team collectives and
   a coordinated nonlinear line search/rejection protocol;
 - integrate that backend with 0D/1D FullFieldModel and compare accepted
   physical fields, port volumes, inventories, clocks and restart with

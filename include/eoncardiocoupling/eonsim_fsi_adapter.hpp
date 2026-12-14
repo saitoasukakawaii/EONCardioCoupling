@@ -44,6 +44,11 @@ public:
     std::unique_ptr<Model> clone() const override;
     Vector advance(double t,double h,const Vector& pressure_pa) override;
     Vector advance_waveform(double t,double h,const PressureWaveform&) override;
+    // Explicit, nonempty reduced candidate at held port pressure. Rechecks
+    // the native residual and physical acceptance path, without inner SNES.
+    // Single rank, fixed ports, BE only. Call on a trial clone when coupling.
+    // Success changes the local accepted generation; failure does not.
+    Vector accept_fields(double t,double h,const Vector& pressure_pa,const Vector& state);
     // A same-workspace checkpoint references a concrete immutable native
     // generation. It is not portable across partitions or MPI rank counts.
     // All ranks must load the same complete Coupler checkpoint.
@@ -76,6 +81,7 @@ public:
     const std::optional<eonsim::FsiExternalExchange>& exchange()const noexcept{return exchange_;}
     const std::vector<eonsim::FsiExternalExchange>& exchanges()const noexcept{return exchanges_;}
 private:
+    Vector advance_impl(double t,double h,const PressureWaveform&,const Vector* external_state);
     struct Context;
     std::shared_ptr<Context> ctx_;
     double time_=0;
