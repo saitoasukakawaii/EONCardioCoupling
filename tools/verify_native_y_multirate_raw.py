@@ -62,6 +62,7 @@ def audit_raw(summary_data, ports_data, cells_data):
 
     for m, mode in enumerate(("held", "linear")):
         previous = None
+        previous_solved = None
         cumulative = []
         initial = None
         for k in range(6):
@@ -96,7 +97,9 @@ def audit_raw(summary_data, ports_data, cells_data):
                     volume[i].append(v)
                     work[i].append(w)
                     inward.append(v)
-                before, after, solved, history = [], [], [], []
+                if j == 0:
+                    previous = previous_solved
+                before, after, solved, history, solved_history = [], [], [], [], []
                 for vessel,dx in enumerate(DX):
                     for cell in range(4):
                         x = take(cells, CELL_FIELDS, (mode,k,j,vessel,cell))
@@ -109,6 +112,7 @@ def audit_raw(summary_data, ports_data, cells_data):
                         after.append(dx*x["area_after"])
                         solved.append(dx*x["solved_area"])
                         history.append((x["area_after"],x["flow_after"]))
+                        solved_history.append((x["solved_area"],x["solved_flow"]))
                         max_a = max(max_a,abs(x["area_after"]-x["solved_area"]))
                         max_q = max(max_q,abs(x["flow_after"]-x["solved_flow"]))
                 previous = history
@@ -121,6 +125,7 @@ def audit_raw(summary_data, ports_data, cells_data):
                 if j==0:
                     measure("window_inventory_m3",v_before-g[0]["v1_before"])
                 if j+1==n:
+                    previous_solved = solved_history
                     measure("window_inventory_m3",v_after-g[0]["v1_after"])
                     measure("solved_inventory_m3",math.fsum(solved)-g[0]["v1_after"])
             for i in range(3):
