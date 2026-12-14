@@ -6,7 +6,14 @@
 using namespace native_fixture;
 namespace {
 constexpr std::size_t cells=4;
-constexpr double start=.8,middle=1.2,finish=1.6,max_h=.0008,zero_h=.001;
+constexpr double start=.8,middle=1.2,period=.8,max_h=.0008,zero_h=.001;
+double beat_end(std::size_t beat){return period*static_cast<double>(beat+1);}
+double next_boundary(double t,std::size_t cycles){
+    if(t<middle)return middle;
+    for(std::size_t i=1;i<=cycles;++i)
+        if(t<beat_end(i))return beat_end(i);
+    throw std::runtime_error("no next cardiac cycle boundary");
+}
 const Cardio0DAdapter& zero(const auto& c,std::size_t i){
     return dynamic_cast<const Cardio0DAdapter&>(c.model(i));
 }
@@ -107,7 +114,15 @@ void verify_committed(const FullFieldCoupler& full,const FullFieldReport& r){
 }
 }
 int main(int argc,char** argv)try{
-    if(argc!=2)throw std::invalid_argument("usage: native_biventricular_beat beat.csv");
+    if(argc!=2&&argc!=3)throw std::invalid_argument("usage: native_biventricular_beat beat.csv [cycles: 3..12]");
+    std::size_t cycles=1;
+    if(argc==3){
+        const std::string arg(argv[2]);std::size_t pos=0;
+        const auto n=std::stoi(arg,&pos);
+        if(pos!=arg.size()||n<3||n>12)throw std::invalid_argument("multibeat cycle count must be 3..12");
+        cycles=static_cast<std::size_t>(n);
+    }
+    const double finish=beat_end(cycles);
     std::ofstream out(argv[1]);require(bool(out),"beat evidence open");
     out.imbue(std::locale::classic());out<<std::setprecision(17);
     out<<"k,t0,t1,maxdt_full,maxdt_reduced,newton,internal,restart";
@@ -136,9 +151,9 @@ int main(int argc,char** argv)try{
         const double t=full.time_s();
         require(reduced.time_s()==t,"beat independent reference clock");
         const double df=one(full).network().maxDt(),dr=one(reduced).network().maxDt();
-        const double target=t<middle?middle:finish;
+        const double target=next_boundary(t,cycles);
         const double h=interval(t,target,std::min(df,dr)),end=t+h;
-        require(++k<20000&&h<zero_h&&h<.52*std::min(df,dr),"beat matched grid");
+        require(++k<20000*cycles&&h<zero_h&&h<.52*std::min(df,dr),"beat matched grid");
         const bool replay=t==middle;
         if(replay){
             std::istringstream in(checkpoint(full));restored.load_checkpoint(in);
@@ -168,9 +183,9 @@ int main(int argc,char** argv)try{
         snapshot(out,full,r.inward_volume_m3,one(full).last_inward_pressure_work_j());
         snapshot(out,reduced,rr.inward_volume_m3,one(reduced).last_inward_pressure_work_j());out<<'\n';
     }
-    require(full.time_s()==finish&&reduced.time_s()==finish&&k>=1000&&iterations>0,"complete continuous beat");
+    require(full.time_s()==finish&&reduced.time_s()==finish&&k>=1000*cycles&&iterations>0,"complete continuous beat sequence");
     out.close();require(bool(out),"beat evidence write");
-    std::cout<<"Continuous native full/reduced beat: "<<k<<" windows, "<<iterations
+    std::cout<<"Continuous native full/reduced beat: "<<cycles<<" cycles, "<<k<<" windows, "<<iterations
         <<" full Newton iterations; reduced preparation="<<warm<<" windows\n";
     return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
