@@ -135,19 +135,31 @@ def expand_networks(doc):
     result["edges"]+=internal
     return result
 
+def validate_coupling(raw):
+    bounds={"abs_flow_tol_m3_s":(1e-16,1e-6),"rel_flow_tol":(0.,1e-2),"gmres_relative_tol":(1e-14,1e-2)}
+    counts={"max_iterations":(1,100),"max_backtracks":(1,32),"gmres_restart":(1,128),"gmres_max_iterations":(1,2000)}
+    require(isinstance(raw,dict) and set(raw)<=set(bounds)|set(counts)|{"linear_solver"},"unknown coupling settings")
+    if "linear_solver" in raw:require(raw["linear_solver"] in ("dense","sparse_gmres"),"unsupported coupling linear_solver")
+    for k,(lo,hi) in bounds.items():
+        if k in raw:require(lo<=number(raw[k],k)<=hi,"invalid coupling "+k)
+    for k,(lo,hi) in counts.items():
+        if k in raw:require(type(raw[k]) is int and lo<=raw[k]<=hi,"invalid coupling "+k)
+    return dict(raw)
+
 def compile_graph(doc):
     doc=expand_networks(doc)
     require(isinstance(doc,dict) and doc.get("version")==2 and type(doc.get("version")) is int, "expected .eon version 2")
     require(set(doc)<= {"version","nodes","edges","settings"}, "unknown graph field")
     nodes, edges, settings = doc.get("nodes"),doc.get("edges"),doc.get("settings",{})
     require(isinstance(nodes,list) and 1<=len(nodes)<=MAX_NODES and isinstance(edges,list) and len(edges)<=1024, "graph size")
-    require(isinstance(settings,dict) and set(settings)<= {"hr","duration_s","macro_dt_s","max_0d_dt_s","rho","mu","cfl","initial_pressure_pa","integrator","field_stride","periodic"}, "unknown settings")
+    require(isinstance(settings,dict) and set(settings)<= {"hr","duration_s","macro_dt_s","max_0d_dt_s","rho","mu","cfl","initial_pressure_pa","integrator","field_stride","periodic","coupling"}, "unknown settings")
     settings = {"hr":75.,"duration_s":.02,"macro_dt_s":.0004,"max_0d_dt_s":.0002,"rho":1060.,"mu":.004,"cfl":.5,"initial_pressure_pa":10000.,"integrator":"backward_euler","field_stride":10,**settings}
     for k,v in settings.items():
-        if k=="periodic": continue
+        if k in ("periodic","coupling"): continue
         if k=="integrator": require(v in ("backward_euler","rk4"),"unsupported integrator")
         elif k=="field_stride": require(type(v) is int and 1<=v<=100000,"invalid field_stride")
         else: number(v,k,k!="initial_pressure_pa")
+    if "coupling" in settings:settings["coupling"]=validate_coupling(settings["coupling"])
     require(settings["cfl"]<=1 and settings["duration_s"]/settings["macro_dt_s"]<=100000, "step/CFL budget")
     nd, endpoints, total_cells = {},[],0
     for n in nodes:
