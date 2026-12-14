@@ -382,6 +382,23 @@ reference and native PC reuse; the actual iterative convergence and
 GAMG behavior require CI, and no MPI or large-scale performance claim
 is made.
 
+### MONO-17h3d: independent raw sparse inverse reconstruction
+
+Export the actual canonical CSR coefficients, independent physical field
+labels and two pressure load columns, plus the original RHS and all
+three solution vectors (dense reference, sparse LU and native FieldSplit)
+for each already executed initial/restarted probe. The independent
+standard-library Python oracle reconstructs the directional, pressure
+column and zero RHS commands; computes original-matrix true residuals
+and reference correction differences; checks the four field counts,
+canonical sparse structure, and all eight required RHS cases for both
+inverse methods. It compares the raw reconstructions to the original
+summary receipts and hashes all five inputs. No PETSc, native assembly,
+additional RHS solve or nonlinear trajectory is invoked by the audit.
+Synthetic tests include corrupt coefficients, fields, vectors, limits,
+and missing or duplicate rows. Actual native CI remains required before
+enabling the FieldSplit nonlinear trajectory.
+
 The existing single-rank BE tangent test now checks off-root centered
 directional A/C, independent pressure perturbations B/D, and no
 checkpoint publication. This does NOT constitute the 0D-1D-3D full-field

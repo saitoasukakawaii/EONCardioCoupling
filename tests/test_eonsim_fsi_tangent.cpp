@@ -77,6 +77,28 @@ void verify_sparse_fields(const EonSimFsiAdapter& model,double t,double h,const 
     std::ofstream split_evidence(root/"external_fieldsplit_inverse.csv",t==0.?std::ios::trunc:std::ios::app);
     if(t==0.)split_evidence<<"accepted_step,rhs,velocity_rows,pressure_rows,mesh_rows,structure_rows,nnz,rhs_norm,true_residual,limit,dense_error,dense_norm\n";
     split_evidence<<std::setprecision(17);require(bool(split_evidence),"native FieldSplit evidence open");
+    // Raw, independently auditable coefficients and all solved vectors.
+    // These are the same existing frozen receipts, not additional solves.
+    const auto mode=t==0.?std::ios::trunc:std::ios::app;
+    std::ofstream rows(root/"external_sparse_rows.csv",mode),
+                  matrix(root/"external_sparse_matrix.csv",mode),
+                  vectors(root/"external_sparse_vectors.csv",mode);
+    if(t==0.){
+        rows<<"accepted_step,row,field,b1,b7\n";
+        matrix<<"accepted_step,row,column,value\n";
+        vectors<<"accepted_step,rhs,row,b,dense,lu,fieldsplit\n";
+    }
+    rows<<std::setprecision(17);matrix<<std::setprecision(17);vectors<<std::setprecision(17);
+    require(bool(rows)&&bool(matrix)&&bool(vectors)&&p.size()==2&&rhs.size()==4,
+            "native sparse raw evidence scope");
+    std::vector<std::string> names(n);
+    for(std::size_t f=0;f<partition.size();++f)
+        for(auto row:partition[f])names.at(row)=li::fsi_field_names[f];
+    for(std::size_t i=0;i<n;++i){
+        rows<<model.accepted_step()<<','<<i<<','<<names[i]<<','<<dense.B[i][0]<<','<<dense.B[i][1]<<'\n';
+        for(std::size_t j=a.row_offsets[i];j<a.row_offsets[i+1];++j)
+            matrix<<model.accepted_step()<<','<<i<<','<<a.column_indices[j]<<','<<a.values[j]<<'\n';
+    }
     for(std::size_t k=0;k<rhs.size();++k){
         const auto answer=li::checked_internal_solve(inverse.actions,rhs[k]);
         const auto expected=reference.solve(rhs[k]);
@@ -106,7 +128,12 @@ void verify_sparse_fields(const EonSimFsiAdapter& model,double t,double h,const 
         split_evidence<<model.accepted_step()<<','<<k;
         for(const auto& field:partition)split_evidence<<','<<field.size();
         split_evidence<<','<<a.values.size()<<','<<rn<<','<<sr<<','<<slimit<<','<<sd<<','<<dn<<'\n';
+        for(std::size_t i=0;i<n;++i)
+            vectors<<model.accepted_step()<<','<<k<<','<<i<<','<<rhs[k][i]<<','<<expected[i]<<','
+                   <<answer[i]<<','<<iterative[i]<<'\n';
     }
+    rows.close();matrix.close();vectors.close();
+    require(bool(rows)&&bool(matrix)&&bool(vectors),"native sparse raw evidence write");
     split_evidence.close();require(bool(split_evidence),"native FieldSplit evidence write");
     bool refused=false;
     try{(void)copied.solve_A(Vector(n+1));}catch(const std::invalid_argument&){refused=true;}
