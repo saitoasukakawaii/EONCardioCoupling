@@ -176,6 +176,12 @@ public:
         if(correction.state.size()!=domains_.size())
             throw std::invalid_argument("Recovered domain count mismatch");
         BlockResidual out;out.junction.assign(n_,0.);
+        // Sum physical base exchanges separately from their linearized
+        // changes. Adding a tiny correction to a large opposing port
+        // volume before scattering can destroy all its significant bits.
+        // Evaluate C on the *recovered* state; do not substitute the
+        // condensed operator residual for this full-equation audit.
+        Vector base(n_,0.),increment(n_,0.);
         for(std::size_t k=0;k<domains_.size();++k){
             const auto& a=domains_[k];const auto& dx=correction.state[k];
             if(dx.size()!=a.residual.size())throw std::invalid_argument("Recovered state shape");
@@ -187,9 +193,10 @@ public:
             out.internal.push_back(std::move(r));
             auto c=checked_action(a.C,dx,a.volume.size(),"Invalid V_x action");
             auto d=checked_action(a.D,p,a.volume.size(),"Invalid V_p action");
-            for(std::size_t i=0;i<c.size();++i)c[i]+=d[i]+a.volume[i];
-            scatter(k,c,out.junction);
+            for(std::size_t i=0;i<c.size();++i)c[i]+=d[i];
+            scatter(k,a.volume,base);scatter(k,c,increment);
         }
+        for(std::size_t i=0;i<n_;++i)out.junction[i]=base[i]+increment[i];
         finite_vector(out.junction,"Nonfinite full junction residual");
         return out;
     }

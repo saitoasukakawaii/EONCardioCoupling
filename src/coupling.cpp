@@ -303,6 +303,13 @@ StepReport Coupler::step(double h, const Options& o) {
                 // flow acceptance budget for the linear absolute tolerance.
                 // The unscaled nonlinear and forcing tests still decide acceptance.
                 opts.absolute_tol_m3=.01*h*o.abs_flow_tol;
+                // Inexact Newton is a *relative* forcing contract even near
+                // nonlinear convergence. An unrelated physical absolute
+                // stopping threshold must never let KSP terminate before
+                // it satisfies this iteration's requested relative norm.
+                if(o.inexact_newton)
+                    opts.absolute_tol_m3=std::min(opts.absolute_tol_m3,
+                        .1*opts.relative_tol*detail::norm2(rhs));
                 if(!finite(opts.absolute_tol_m3))throw TrialFailure("Nonfinite reduced absolute tolerance");
                 opts.restart=linear.gmres_restart;opts.max_iterations=linear.gmres_max_iterations;
                 opts.schur_retained_junctions=linear.schur_retained_junctions;
