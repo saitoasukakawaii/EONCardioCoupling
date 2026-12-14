@@ -39,7 +39,7 @@ jobs:
         run: |
           git -C upstream-cardio1d apply --check "$PWD/patches/cardio1d-state-2515d1f1.patch"
           git -C upstream-cardio1d apply "$PWD/patches/cardio1d-state-2515d1f1.patch"
-      - run: sudo apt-get update && sudo apt-get install -y gfortran libeigen3-dev libfftw3-dev libyaml-cpp-dev libjsoncpp-dev pkg-config
+      - run: bash tools/ci/install_ubuntu_packages.sh gfortran libeigen3-dev libfftw3-dev libyaml-cpp-dev libjsoncpp-dev pkg-config
       - run: cmake -S . -B build-native -DCMAKE_BUILD_TYPE=Release -DEON_CARDIO1D_SOURCE_DIR="$PWD/upstream-cardio1d" -DEON_CARDIO0D_SOURCE_DIR="$PWD/upstream-cardio0d" -DHREATS_NATIVE=OFF -DHREATS_STRICT_FP=ON -DUSE_OpenMP=OFF -DEONCARDIO1D_ALLOW_FETCH_DEPS=OFF
       - run: cmake --build build-native --target test_native_refinement --parallel 2
       - run: ctest --test-dir build-native -R '^coupling_native_refinement$' --output-on-failure -V
