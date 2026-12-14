@@ -29,10 +29,16 @@ struct PeriodicReport {
     Matrix last_cycle;
 };
 using PeriodicObserver=std::function<Vector(const Coupler&)>;
+// Invoked for each accepted window within the provisional beat. A later
+// failure can roll back that entire beat: consume observations only with a
+// successful completed-beat receipt. No observer is installed by default.
+using PeriodicWindowObserver=std::function<void(const Coupler&,const StepReport&,
+    std::size_t beat,std::size_t phase,std::size_t nominal_window)>;
 
 inline PeriodicReport run_periodic(Coupler& c,const PeriodicOptions& p,
                                   const PeriodicObserver& observe,const Options& o={},
-                                  const std::function<void(const PeriodicReport&)>& on_completed_beat={}) {
+                                  const std::function<void(const PeriodicReport&)>& on_completed_beat={},
+                                  const PeriodicWindowObserver& on_accepted_window={}) {
     auto positive=[](double x){return std::isfinite(x)&&x>0;};
     if(!observe||!positive(p.period_s)||!positive(p.max_step_s)||!positive(p.min_step_s)||
        p.min_step_s>p.max_step_s||p.phases<2||!p.max_cycles||!p.consecutive||!p.max_steps_per_phase||
@@ -87,6 +93,7 @@ inline PeriodicReport run_periodic(Coupler& c,const PeriodicOptions& p,
                 }
                 if(!(r.end_s>r.start_s)||r.end_s>stop)throw TrialFailure("Periodic subwindow overshoot");
                 ++steps;rejected+=r.rejected_steps;
+                if(on_accepted_window)on_accepted_window(trial,r,k+1,j+1,w+1);
                 Vector flat;
                 for(const auto& v:r.inward_volume_m3)flat.insert(flat.end(),v.begin(),v.end());
                 if(volumes.empty())volumes.assign(flat.size(),0.);

@@ -2,8 +2,9 @@
 """Run and independently audit the external-RCR Boileau B2/B3/B4 path.
 
 Uses the versioned EONCardio1D author archive mapper, not digitized plots.
-All five fixed-grid levels are new Coupler trajectories. No old native
-loaded-network trajectory is rerun. Failed evidence is retained.
+All five fixed-grid levels are new Coupler trajectories. B3 recovery
+reuses the exact failed-case inputs, never its partial output. Failed
+evidence is retained; fresh cases use the original author mapper.
 """
 import argparse
 import csv
@@ -275,7 +276,13 @@ def run(args):
          and checked_revision(args.cardio0d)==revisions["cardio0d"],"unregistered native revisions")
     root=args.output.resolve()
     exe=args.executable.resolve(strict=True)
-    plan=prepare(args.author.resolve(),root,args.benchmark,mapper,revisions,digest(exe))
+    if args.retry_b3_archive is not None:
+        need(args.benchmark==3 and args.author is None,"recovery is only for the failed B3 archive")
+        from prepare_boileau_b3_retry import prepare_retry
+        plan=prepare_retry(args.retry_b3_archive.resolve(strict=True),root,revisions,digest(exe))
+    else:
+        need(args.author is not None,"original author directory required for a fresh campaign")
+        plan=prepare(args.author.resolve(),root,args.benchmark,mapper,revisions,digest(exe))
     (root/"runs").mkdir()
     statuses={}
     for level in LEVELS:
@@ -319,7 +326,9 @@ if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--upstream",required=True,type=pathlib.Path)
     p.add_argument("--cardio0d",required=True,type=pathlib.Path)
-    p.add_argument("--author",required=True,type=pathlib.Path)
+    source=p.add_mutually_exclusive_group(required=True)
+    source.add_argument("--author",type=pathlib.Path)
+    source.add_argument("--retry-b3-archive",type=pathlib.Path)
     p.add_argument("--benchmark",required=True,type=int,choices=(2,3,4))
     p.add_argument("--executable",required=True,type=pathlib.Path)
     p.add_argument("--output",required=True,type=pathlib.Path)

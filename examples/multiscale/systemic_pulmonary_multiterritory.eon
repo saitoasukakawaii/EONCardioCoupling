@@ -1,0 +1,864 @@
+{
+  "version": 2,
+  "settings": {
+    "hr": 75,
+    "duration_s": 0.8,
+    "macro_dt_s": 0.001,
+    "max_0d_dt_s": 0.0002,
+    "cfl": 0.5,
+    "periodic": {
+      "phases": 40,
+      "max_cycles": 100,
+      "consecutive": 2,
+      "relative": 0.001,
+      "pressure_abs_pa": 1.33322387415,
+      "flow_abs_m3_s": 1e-9,
+      "volume_abs_m3": 5e-9,
+      "area_abs_m2": 1e-9
+    }
+  },
+  "nodes": [
+    {
+      "id": "LA",
+      "type": "Chamber",
+      "params": {
+        "Ep": 0.15,
+        "Ea": 0.1,
+        "V0": 20,
+        "Vinit": 73.33333333333334,
+        "activation": "liang_atrium"
+      }
+    },
+    {
+      "id": "LV",
+      "type": "Chamber",
+      "params": {
+        "Ep": 0.12,
+        "Ea": 1.5,
+        "V0": 20,
+        "Vinit": 86.66666666666667,
+        "activation": "liang_ventricle"
+      }
+    },
+    {
+      "id": "RA",
+      "type": "Chamber",
+      "params": {
+        "Ep": 0.12,
+        "Ea": 0.08,
+        "V0": 20,
+        "Vinit": 61.66666666666667,
+        "activation": "liang_atrium"
+      }
+    },
+    {
+      "id": "RV",
+      "type": "Chamber",
+      "params": {
+        "Ep": 0.1,
+        "Ea": 0.5,
+        "V0": 20,
+        "Vinit": 70,
+        "activation": "liang_ventricle"
+      }
+    },
+    {
+      "id": "AO",
+      "type": "C",
+      "params": {
+        "C": 1.25,
+        "V0": 20,
+        "Vinit": 113.75769698070704
+      }
+    },
+    {
+      "id": "PA",
+      "type": "C",
+      "params": {
+        "C": 5,
+        "V0": 20,
+        "Vinit": 95
+      }
+    },
+    {
+      "id": "MV",
+      "type": "Valve",
+      "params": {
+        "R": 0.03
+      }
+    },
+    {
+      "id": "AV",
+      "type": "Valve",
+      "params": {
+        "R": 0.03
+      }
+    },
+    {
+      "id": "TV",
+      "type": "Valve",
+      "params": {
+        "R": 0.03
+      }
+    },
+    {
+      "id": "PV",
+      "type": "Valve",
+      "params": {
+        "R": 0.03
+      }
+    },
+    {
+      "id": "aIn",
+      "type": "R",
+      "params": {
+        "R": 0.1
+      }
+    },
+    {
+      "id": "vOut",
+      "type": "R",
+      "params": {
+        "R": 0.1
+      }
+    },
+    {
+      "id": "aorta",
+      "type": "Vessel1D",
+      "params": {
+        "L": 0.06,
+        "M": 12,
+        "R0": 0.003,
+        "E": 700000,
+        "h0": 0.0003,
+        "Pd": 10000
+      }
+    },
+    {
+      "id": "artery1",
+      "type": "Vessel1D",
+      "params": {
+        "L": 0.08,
+        "M": 16,
+        "R0": 0.002324,
+        "E": 700000,
+        "h0": 0.0002324,
+        "Pd": 10000
+      }
+    },
+    {
+      "id": "artery2",
+      "type": "Vessel1D",
+      "params": {
+        "L": 0.1,
+        "M": 20,
+        "R0": 0.001897,
+        "E": 700000,
+        "h0": 0.0001897,
+        "Pd": 10000
+      }
+    },
+    {
+      "id": "aortaPort",
+      "type": "Junction",
+      "params": {
+        "P_pa": 10000
+      }
+    },
+    {
+      "id": "bifurcation",
+      "type": "Junction",
+      "params": {
+        "P_pa": 10000
+      }
+    },
+    {
+      "id": "systemicReturn",
+      "type": "Junction",
+      "params": {
+        "P_pa": 1000
+      }
+    },
+    {
+      "id": "BED1",
+      "type": "C",
+      "params": {
+        "C": 2,
+        "V0": 12,
+        "Vinit": 162.01231516913126
+      }
+    },
+    {
+      "id": "SV1",
+      "type": "C",
+      "params": {
+        "C": 6,
+        "V0": 12,
+        "Vinit": 57.00369455073938
+      }
+    },
+    {
+      "id": "aOut1",
+      "type": "R",
+      "params": {
+        "R": 0.16666666666666669
+      }
+    },
+    {
+      "id": "micro1",
+      "type": "R",
+      "params": {
+        "R": 1.6666666666666667
+      }
+    },
+    {
+      "id": "vIn1",
+      "type": "R",
+      "params": {
+        "R": 0.16666666666666669
+      }
+    },
+    {
+      "id": "vein1",
+      "type": "Vein1D",
+      "params": {
+        "L": 0.08,
+        "M": 16,
+        "R0": 0.003873,
+        "E": 70000,
+        "h0": 0.00038730000000000004,
+        "Pinit": 1000
+      }
+    },
+    {
+      "id": "distal1",
+      "type": "Junction",
+      "params": {
+        "P_pa": 10000
+      }
+    },
+    {
+      "id": "veinPort1",
+      "type": "Junction",
+      "params": {
+        "P_pa": 1000
+      }
+    },
+    {
+      "id": "BED2",
+      "type": "C",
+      "params": {
+        "C": 1.3333333333333335,
+        "V0": 8,
+        "Vinit": 108.00821011275418
+      }
+    },
+    {
+      "id": "SV2",
+      "type": "C",
+      "params": {
+        "C": 4,
+        "V0": 8,
+        "Vinit": 38.00246303382625
+      }
+    },
+    {
+      "id": "aOut2",
+      "type": "R",
+      "params": {
+        "R": 0.25
+      }
+    },
+    {
+      "id": "micro2",
+      "type": "R",
+      "params": {
+        "R": 2.5
+      }
+    },
+    {
+      "id": "vIn2",
+      "type": "R",
+      "params": {
+        "R": 0.25
+      }
+    },
+    {
+      "id": "vein2",
+      "type": "Vein1D",
+      "params": {
+        "L": 0.1,
+        "M": 20,
+        "R0": 0.003162,
+        "E": 70000,
+        "h0": 0.0003162,
+        "Pinit": 1000
+      }
+    },
+    {
+      "id": "distal2",
+      "type": "Junction",
+      "params": {
+        "P_pa": 10000
+      }
+    },
+    {
+      "id": "veinPort2",
+      "type": "Junction",
+      "params": {
+        "P_pa": 1000
+      }
+    },
+    {
+      "id": "pulmArtery",
+      "type": "Vessel1D",
+      "params": {
+        "L": 0.08,
+        "M": 16,
+        "R0": 0.005,
+        "E": 150000,
+        "h0": 0.0005,
+        "Pd": 1999.835811225
+      }
+    },
+    {
+      "id": "pulmVein",
+      "type": "Vein1D",
+      "params": {
+        "L": 0.08,
+        "M": 16,
+        "R0": 0.005,
+        "E": 70000,
+        "h0": 0.0005,
+        "Pinit": 1066.57909932
+      }
+    },
+    {
+      "id": "LUNG",
+      "type": "C",
+      "params": {
+        "C": 5,
+        "V0": 20,
+        "Vinit": 80
+      }
+    },
+    {
+      "id": "lungIn",
+      "type": "R",
+      "params": {
+        "R": 0.03
+      }
+    },
+    {
+      "id": "lungPre",
+      "type": "R",
+      "params": {
+        "R": 0.05
+      }
+    },
+    {
+      "id": "lungPost",
+      "type": "R",
+      "params": {
+        "R": 0.04
+      }
+    },
+    {
+      "id": "lungReturn",
+      "type": "R",
+      "params": {
+        "R": 0.03
+      }
+    },
+    {
+      "id": "pulmIn",
+      "type": "Junction",
+      "params": {
+        "P_pa": 1999.835811225
+      }
+    },
+    {
+      "id": "pulmDistal",
+      "type": "Junction",
+      "params": {
+        "P_pa": 1599.8686489800002
+      }
+    },
+    {
+      "id": "pulmVenous",
+      "type": "Junction",
+      "params": {
+        "P_pa": 1333.22387415
+      }
+    },
+    {
+      "id": "pulmReturn",
+      "type": "Junction",
+      "params": {
+        "P_pa": 1066.57909932
+      }
+    }
+  ],
+  "edges": [
+    {
+      "a": {
+        "node": "LA",
+        "port": "p"
+      },
+      "b": {
+        "node": "MV",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "MV",
+        "port": "out"
+      },
+      "b": {
+        "node": "LV",
+        "port": "p"
+      }
+    },
+    {
+      "a": {
+        "node": "LV",
+        "port": "p"
+      },
+      "b": {
+        "node": "AV",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "AV",
+        "port": "out"
+      },
+      "b": {
+        "node": "AO",
+        "port": "p"
+      }
+    },
+    {
+      "a": {
+        "node": "RA",
+        "port": "p"
+      },
+      "b": {
+        "node": "TV",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "TV",
+        "port": "out"
+      },
+      "b": {
+        "node": "RV",
+        "port": "p"
+      }
+    },
+    {
+      "a": {
+        "node": "RV",
+        "port": "p"
+      },
+      "b": {
+        "node": "PV",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "PV",
+        "port": "out"
+      },
+      "b": {
+        "node": "PA",
+        "port": "p"
+      }
+    },
+    {
+      "a": {
+        "node": "AO",
+        "port": "p"
+      },
+      "b": {
+        "node": "aIn",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "vOut",
+        "port": "out"
+      },
+      "b": {
+        "node": "RA",
+        "port": "p"
+      }
+    },
+    {
+      "a": {
+        "node": "aortaPort",
+        "port": "p"
+      },
+      "b": {
+        "node": "aIn",
+        "port": "out"
+      }
+    },
+    {
+      "a": {
+        "node": "aortaPort",
+        "port": "p"
+      },
+      "b": {
+        "node": "aorta",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "bifurcation",
+        "port": "p"
+      },
+      "b": {
+        "node": "aorta",
+        "port": "out"
+      }
+    },
+    {
+      "a": {
+        "node": "bifurcation",
+        "port": "p"
+      },
+      "b": {
+        "node": "artery1",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "bifurcation",
+        "port": "p"
+      },
+      "b": {
+        "node": "artery2",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "systemicReturn",
+        "port": "p"
+      },
+      "b": {
+        "node": "vOut",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "distal1",
+        "port": "p"
+      },
+      "b": {
+        "node": "artery1",
+        "port": "out"
+      }
+    },
+    {
+      "a": {
+        "node": "distal1",
+        "port": "p"
+      },
+      "b": {
+        "node": "aOut1",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "aOut1",
+        "port": "out"
+      },
+      "b": {
+        "node": "BED1",
+        "port": "p"
+      }
+    },
+    {
+      "a": {
+        "node": "BED1",
+        "port": "p"
+      },
+      "b": {
+        "node": "micro1",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "micro1",
+        "port": "out"
+      },
+      "b": {
+        "node": "SV1",
+        "port": "p"
+      }
+    },
+    {
+      "a": {
+        "node": "SV1",
+        "port": "p"
+      },
+      "b": {
+        "node": "vIn1",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "veinPort1",
+        "port": "p"
+      },
+      "b": {
+        "node": "vIn1",
+        "port": "out"
+      }
+    },
+    {
+      "a": {
+        "node": "veinPort1",
+        "port": "p"
+      },
+      "b": {
+        "node": "vein1",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "vein1",
+        "port": "out"
+      },
+      "b": {
+        "node": "systemicReturn",
+        "port": "p"
+      }
+    },
+    {
+      "a": {
+        "node": "distal2",
+        "port": "p"
+      },
+      "b": {
+        "node": "artery2",
+        "port": "out"
+      }
+    },
+    {
+      "a": {
+        "node": "distal2",
+        "port": "p"
+      },
+      "b": {
+        "node": "aOut2",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "aOut2",
+        "port": "out"
+      },
+      "b": {
+        "node": "BED2",
+        "port": "p"
+      }
+    },
+    {
+      "a": {
+        "node": "BED2",
+        "port": "p"
+      },
+      "b": {
+        "node": "micro2",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "micro2",
+        "port": "out"
+      },
+      "b": {
+        "node": "SV2",
+        "port": "p"
+      }
+    },
+    {
+      "a": {
+        "node": "SV2",
+        "port": "p"
+      },
+      "b": {
+        "node": "vIn2",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "veinPort2",
+        "port": "p"
+      },
+      "b": {
+        "node": "vIn2",
+        "port": "out"
+      }
+    },
+    {
+      "a": {
+        "node": "veinPort2",
+        "port": "p"
+      },
+      "b": {
+        "node": "vein2",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "vein2",
+        "port": "out"
+      },
+      "b": {
+        "node": "systemicReturn",
+        "port": "p"
+      }
+    },
+    {
+      "a": {
+        "node": "PA",
+        "port": "p"
+      },
+      "b": {
+        "node": "lungIn",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "pulmIn",
+        "port": "p"
+      },
+      "b": {
+        "node": "lungIn",
+        "port": "out"
+      }
+    },
+    {
+      "a": {
+        "node": "pulmIn",
+        "port": "p"
+      },
+      "b": {
+        "node": "pulmArtery",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "pulmDistal",
+        "port": "p"
+      },
+      "b": {
+        "node": "pulmArtery",
+        "port": "out"
+      }
+    },
+    {
+      "a": {
+        "node": "pulmDistal",
+        "port": "p"
+      },
+      "b": {
+        "node": "lungPre",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "lungPre",
+        "port": "out"
+      },
+      "b": {
+        "node": "LUNG",
+        "port": "p"
+      }
+    },
+    {
+      "a": {
+        "node": "LUNG",
+        "port": "p"
+      },
+      "b": {
+        "node": "lungPost",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "pulmVenous",
+        "port": "p"
+      },
+      "b": {
+        "node": "lungPost",
+        "port": "out"
+      }
+    },
+    {
+      "a": {
+        "node": "pulmVenous",
+        "port": "p"
+      },
+      "b": {
+        "node": "pulmVein",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "pulmReturn",
+        "port": "p"
+      },
+      "b": {
+        "node": "pulmVein",
+        "port": "out"
+      }
+    },
+    {
+      "a": {
+        "node": "pulmReturn",
+        "port": "p"
+      },
+      "b": {
+        "node": "lungReturn",
+        "port": "in"
+      }
+    },
+    {
+      "a": {
+        "node": "lungReturn",
+        "port": "out"
+      },
+      "b": {
+        "node": "LA",
+        "port": "p"
+      }
+    }
+  ]
+}

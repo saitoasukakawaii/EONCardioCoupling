@@ -6,6 +6,9 @@ on:
       - 'apps/multiscale.cpp'
       - 'include/eoncardiocoupling/periodic.hpp'
       - 'tools/audit_multiscale_periodic.py'
+      - 'tools/verify_native_discretization.py'
+      - 'include/eoncardiocoupling/cardio0d_adapter.hpp'
+      - 'src/cardio0d_adapter.cpp'
       - 'tools/multiscale_graph.py'
       - 'examples/multiscale/periodic_closed_loop.eon'
       - 'tests/test_multiscale_graph.py'
@@ -38,16 +41,16 @@ jobs:
             exit 1
           fi
           grep '^progress ' periodic-native.log | tail -n 20 || true
-          rm periodic-native.log
       - run: python3 tools/audit_multiscale_periodic.py periodic-output --expect converged | tee periodic-audit.json
+      - run: python3 tools/verify_native_discretization.py --trace-only periodic-manifest.json periodic-output periodic-grid-trace.json
       - run: |
           python3 -c 'import json; p=json.load(open("periodic-manifest.json")); p["settings"]["periodic"]["max_cycles"]=1; json.dump(p,open("one-beat.json","w"))'
           if ! build/eon-multiscale one-beat.json one-beat-output > one-beat-native.log 2>&1; then
             tail -n 80 one-beat-native.log
             exit 1
           fi
-          rm one-beat-native.log
           python3 tools/audit_multiscale_periodic.py one-beat-output --expect not-converged | tee one-beat-audit.json
+          python3 tools/verify_native_discretization.py --trace-only one-beat.json one-beat-output one-beat-grid-trace.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -56,6 +59,10 @@ jobs:
             periodic-manifest.json
             periodic-output/
             periodic-audit.json
+            periodic-grid-trace.json
+            periodic-native.log
             one-beat.json
             one-beat-output/
             one-beat-audit.json
+            one-beat-grid-trace.json
+            one-beat-native.log
