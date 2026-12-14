@@ -147,6 +147,13 @@ if(TARGET EON::Cardio1D)
         "${CMAKE_CURRENT_BINARY_DIR}/periodic_previous.csv" "${CMAKE_CURRENT_BINARY_DIR}/periodic_next.csv"
         "${CMAKE_CURRENT_BINARY_DIR}/periodic_metadata.json")
       set_tests_properties(coupling_native_periodic PROPERTIES TIMEOUT 600)
+      add_executable(test_native_biventricular_full_field tests/test_native_biventricular_full_field.cpp)
+      target_link_libraries(test_native_biventricular_full_field PRIVATE EON::CardioCoupling0D EON::CardioCoupling1D)
+      add_test(NAME coupling_native_biventricular_full_field COMMAND test_native_biventricular_full_field
+        "${CMAKE_CURRENT_BINARY_DIR}/biventricular_ledger.csv"
+        "${CMAKE_CURRENT_BINARY_DIR}/biventricular_zero.csv"
+        "${CMAKE_CURRENT_BINARY_DIR}/biventricular_cells.csv")
+      set_tests_properties(coupling_native_biventricular_full_field PROPERTIES TIMEOUT 300)
     endif()
   endif()
 endif()
