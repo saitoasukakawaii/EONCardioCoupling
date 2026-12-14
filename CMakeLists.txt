@@ -140,6 +140,16 @@ if(TARGET EON::Cardio1D)
         "${CMAKE_CURRENT_BINARY_DIR}/biventricular_zero.csv"
         "${CMAKE_CURRENT_BINARY_DIR}/biventricular_cells.csv")
       set_tests_properties(coupling_native_biventricular_full_field PROPERTIES TIMEOUT 300)
+      # Long, opt-in qualification: do not repeat this beat in the ordinary
+      # native regression suite or on unrelated source changes.
+      option(EON_COUPLING_LONG_BEAT_VALIDATION "Enable continuous full-field cardiac beat qualification" OFF)
+      if(EON_COUPLING_LONG_BEAT_VALIDATION)
+        add_executable(test_native_biventricular_beat tests/test_native_biventricular_beat.cpp)
+        target_link_libraries(test_native_biventricular_beat PRIVATE EON::CardioCoupling0D EON::CardioCoupling1D)
+        add_test(NAME coupling_native_biventricular_beat COMMAND test_native_biventricular_beat
+          "${CMAKE_CURRENT_BINARY_DIR}/biventricular_beat.csv")
+        set_tests_properties(coupling_native_biventricular_beat PROPERTIES TIMEOUT 1200)
+      endif()
     endif()
   endif()
 endif()
