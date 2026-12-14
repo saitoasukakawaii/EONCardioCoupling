@@ -106,6 +106,7 @@ jobs:
           python3 tests/native_multiscale/audit_forcing.py build-multiscale/inexact1/forcing.csv build-multiscale/inexact2/forcing.csv build-multiscale/forcing_audit.json
           mpiexec -n 4 build-multiscale/test_native_multiscale build-multiscale/case-multi/case.yaml build-multiscale/teams native-teams
           python3 tests/native_multiscale/audit_teams.py build-multiscale/teams/teams.csv build-multiscale/teams_audit.json
+          python3 tests/native_multiscale/audit_team_restart.py build-multiscale/teams/teams_restart.csv build-multiscale/teams_restart_audit.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -119,6 +120,8 @@ jobs:
             build-multiscale/forcing_audit.json
             build-multiscale/teams/teams.csv
             build-multiscale/teams_audit.json
+            build-multiscale/teams/teams_restart.csv
+            build-multiscale/teams_restart_audit.json
             build-multiscale/toolchain.txt
             build-multiscale/runtime-linkage.txt
             build-multiscale/CMakeCache.txt

@@ -1,5 +1,6 @@
 #pragma once
 #include <eoncardiocoupling/distributed_reduced.hpp>
+#include <filesystem>
 
 namespace eon::cardio::coupling {
 // One physical domain per MPI team. Construct collectively before making
@@ -53,6 +54,15 @@ public:
     const Vector& local_pressure_pa()const noexcept;
     double time_s()const noexcept;
     TeamStepReport step(double h,const TeamNewtonOptions& = {});
+    // Collective same-world/same-team/same-partition checkpoint generation.
+    // The directory must be new, on a filesystem visible to every rank.
+    // Native model checkpoint data (e.g. FSI HDF5) must remain available
+    // under the backend's original checkpoint root. This does not copy it.
+    // A COMPLETE marker is published last; partial generations are rejected.
+    void save_checkpoint(const std::filesystem::path& generation) const;
+    // Restore all model states, time and pressure atomically in memory.
+    // Failure on any rank leaves the entire accepted state unchanged.
+    void load_checkpoint(const std::filesystem::path& generation);
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
