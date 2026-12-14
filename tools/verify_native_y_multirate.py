@@ -9,6 +9,7 @@ import pathlib
 import sys
 
 from verify_native_y_rcr import PA_PER_MMHG, FIXED, E, R1, R2
+from verify_native_y_multirate_raw import audit_raw, fault_injection
 
 FIELDS = "mode,k,port,t0,t1,n0,n1,max_h0,max_dt1,p0,p1,s0,s1,storage_delta,external,q0d,q1d,work,ref_q1d,ref_work,v1_before,v1_after,max_area_error,max_flow_error".split(",")
 LIMITS = {
@@ -116,7 +117,16 @@ def audit(data):
 if __name__ == "__main__":
     if len(sys.argv) != 3:
         raise SystemExit("usage: verify_native_y_multirate.py evidence.csv audit.json")
-    result = audit(pathlib.Path(sys.argv[1]).read_bytes())
+    summary = pathlib.Path(sys.argv[1]).read_bytes()
+    result = audit(summary)
+    ports = pathlib.Path(sys.argv[1]+".ports.csv").read_bytes()
+    cells = pathlib.Path(sys.argv[1]+".cells.csv").read_bytes()
+    raw = audit_raw(summary, ports, cells)
+    if result["status"] == "pass" and raw["status"] == "pass":
+        raw["fault_injections_rejected"] = fault_injection(summary, ports, cells)
+    else:
+        result["status"] = "fail"
+    result["raw_fv"] = raw
     report = json.dumps(result, indent=2, sort_keys=True, allow_nan=False)
     pathlib.Path(sys.argv[2]).write_text(report+"\n", encoding="utf-8")
     print(report)
