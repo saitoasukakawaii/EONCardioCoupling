@@ -1,0 +1,86 @@
+name: Complex native full-reduced phase probes
+on:
+  pull_request:
+    paths:
+      - 'validation/test_native_complex_full_reduced.cpp'
+      - 'validation/audit_complex_full_reduced.py'
+      - 'validation/complex_full_reduced/**'
+      - '.github/workflows/complex-full-reduced.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  complex-probes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONCardio1D
+          ref: 2515d1f1d9487499c12ac8f14ae8bebbd9868ba6
+          path: upstream-cardio1d
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONCardio0D
+          ref: 01d285332ca03dda19558f3aeb7b230e3ce13f57
+          path: upstream-cardio0d
+          persist-credentials: false
+      - name: Register distinct coarse complex circuit and revisions
+        run: |
+          mkdir evidence
+          git rev-parse HEAD > evidence/coupling-sha.txt
+          git -C upstream-cardio1d rev-parse HEAD > evidence/cardio1d-sha.txt
+          git -C upstream-cardio0d rev-parse HEAD > evidence/cardio0d-sha.txt
+          sha256sum patches/cardio1d-state-2515d1f1.patch > evidence/overlay-sha256.txt
+          python3 - <<'PY'
+          import json,pathlib
+          g=json.loads(pathlib.Path("examples/multiscale/systemic_pulmonary_multiterritory.eon").read_text())
+          for n in g["nodes"]:
+              if n["type"].endswith("1D"):
+                  m=n["params"]["M"]
+                  assert m%4==0 and m//4>=2
+                  n["params"]["M"]=m//4
+          pathlib.Path("evidence/coarse-graph.eon").write_text(json.dumps(g,indent=2)+"\n")
+          PY
+          python3 tools/multiscale_graph.py evidence/coarse-graph.eon --out evidence/manifest.json
+          python3 -m py_compile validation/audit_complex_full_reduced.py
+      - name: Apply pinned native fixed-field overlay
+        run: |
+          git -C upstream-cardio1d apply --check "$PWD/patches/cardio1d-state-2515d1f1.patch"
+          git -C upstream-cardio1d apply "$PWD/patches/cardio1d-state-2515d1f1.patch"
+      - name: Dependencies (Ubuntu sources only)
+        run: |
+          # The validation build uses Ubuntu packages, not Microsoft's
+          # unrelated third-party feed (previous CI failed there with 403).
+          for f in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+            if [ -f "$f" ] && grep -q 'packages.microsoft.com/ubuntu/' "$f"; then
+              sudo mv "$f" "$f.disabled"
+            fi
+          done
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y gfortran libeigen3-dev libfftw3-dev libyaml-cpp-dev libjsoncpp-dev pkg-config
+      - name: Build only new paired native benchmark
+        run: |
+          cmake -S validation/complex_full_reduced -B build-probes -DCMAKE_BUILD_TYPE=Release -DEON_CARDIO1D_SOURCE_DIR="$PWD/upstream-cardio1d" -DEON_CARDIO0D_SOURCE_DIR="$PWD/upstream-cardio0d" -DHREATS_NATIVE=OFF -DHREATS_STRICT_FP=ON -DUSE_OpenMP=OFF -DUSE_TRANSPORT=OFF -DEONCARDIO1D_ALLOW_FETCH_DEPS=OFF
+          cmake --build build-probes --target test_native_complex_full_reduced --parallel 2
+          sha256sum build-probes/test_native_complex_full_reduced > evidence/executable-sha256.txt
+      - name: Native common-grid phase comparison (no fallback)
+        run: |
+          set +e
+          build-probes/test_native_complex_full_reduced evidence/manifest.json evidence/raw > evidence/solver.log 2>&1
+          rc=$?
+          printf '%s\n' "$rc" > evidence/solver.exit
+          tail -n 80 evidence/solver.log
+          test "$rc" -eq 0
+      - name: Independent physics and equivalence acceptance
+        run: python3 validation/audit_complex_full_reduced.py evidence/manifest.json evidence/raw evidence/qualification.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-complex-full-reduced-evidence
+          path: evidence/
+          if-no-files-found: warn
