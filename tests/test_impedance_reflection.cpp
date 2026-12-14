@@ -15,7 +15,7 @@
 using namespace eon::cardio::coupling;
 namespace {
 constexpr double base_pa=10000., amplitude_pa=80., rho=1060., radius=.003;
-constexpr double length_m=.125, young_pa=700000., thickness_m=.0003, poisson=.5;
+constexpr double length_m=.09375, young_pa=700000., thickness_m=.0003, poisson=.5;
 constexpr double tau_s=1./32.;
 constexpr std::size_t warm_beats=8, record_beats=2;
 const double pi=std::acos(-1.), area=pi*radius*radius;
@@ -54,7 +54,7 @@ std::unique_ptr<Model> tube(std::size_t cells){
 blood: {rho: 1060, mu: 0.0, sigma: 0.5}
 solver: {Period: 1.0, Ccfl: 0.5}
 network:
-  - {label: artery, sn: 1, tn: 2, L: 0.125, M: 32, R0: 0.003, E: 700000, h0: 0.0003, Pd: 10000, inlet: external, outletType: external}
+  - {label: artery, sn: 1, tn: 2, L: 0.09375, M: 24, R0: 0.003, E: 700000, h0: 0.0003, Pd: 10000, inlet: external, outletType: external}
 )");
     cfg["network"][0]["M"]=cells;
     auto net=std::make_unique<eon::cardio1d::CoupledNetwork>(cfg);
@@ -97,10 +97,10 @@ std::array<double,3> load_state(const Coupler& c){
 }
 void run(std::ostream& out,unsigned frequency){
 #ifdef EON_IMPEDANCE_NATIVE
-    constexpr std::size_t cells=32, steps_per_second=8192;
+    constexpr std::size_t cells=24, steps_per_second=8192;
     constexpr const char* kind="native";
 #else
-    constexpr std::size_t cells=64, steps_per_second=2048;
+    constexpr std::size_t cells=48, steps_per_second=2048;
     constexpr const char* kind="linear";
 #endif
     const std::size_t beat_steps=steps_per_second/frequency;
