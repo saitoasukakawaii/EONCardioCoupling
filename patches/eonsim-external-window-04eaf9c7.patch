@@ -165,7 +165,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
  #include "fsi/assembly.hpp"
  #include "fsi/power_audit.hpp"
  #include "fsi/state.hpp"
-@@ -150,9 +153,26 @@
+@@ -150,12 +153,29 @@
  }
  } // namespace
  double fsi_pressure(const FsiConfig& config,double time) {
@@ -193,6 +193,9 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
 +           execution.finite_difference||execution.weak_form_step!=0)
 +            throw std::invalid_argument("Native field probe requires single-rank fixed-port BE with no output or FD");
 +    }
+     if(config.inspect && !mesh.reference_projection)
+         throw std::runtime_error("FSI inspect requires the reference_projection interface");
+     const auto& f=config.fsi;
 @@ -169,6 +189,66 @@
      if(mesh.reference_projection&&(!Elastic||bdf2||alpha))throw std::runtime_error("Reference projection FSI requires elastic backward Euler");
      const bool dual=!f.domains.solid_mesh.empty();
