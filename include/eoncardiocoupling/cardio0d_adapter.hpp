@@ -1,13 +1,13 @@
 #pragma once
 #include <eoncardiocoupling/coupling.hpp>
-#include <eoncardiocoupling/linearization.hpp>
+#include <eoncardiocoupling/full_field.hpp>
 #include <eoncardio0d/cardio.hpp>
 #include <utility>
 
 namespace eon::cardio::coupling {
 // Adapter for EONCardio0D Network::step, using prescribed-pressure nodes as ports.
 // Network states are copied, not restarted, during coupling trials.
-class Cardio0DAdapter final : public Model {
+class Cardio0DAdapter final : public FullFieldModel {
 public:
     Cardio0DAdapter(eon::cardio::Config cfg, std::vector<std::string> pressure_ports,
                     double max_substep_s);
@@ -26,6 +26,9 @@ public:
     // Actual native discrete residual and inward integrated volume; pure.
     linearization::DomainBlock linearize_be(double t,double h,const Vector& x_mmhg,
                                             const Vector& port_pa) const;
+    FullFieldInitial field_initial(double t,double h)const override;
+    linearization::DomainActions field_linearization(double t,double h,const Vector& x,const PressureWaveform&)const override;
+    Vector accept_field(double t,double h,const Vector& x,const PressureWaveform&)override;
     std::string checkpoint() const override;
     void restore_checkpoint(const std::string&) override;
     void validate_checkpoint_time(double t) const override;

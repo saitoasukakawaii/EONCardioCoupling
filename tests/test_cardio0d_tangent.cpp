@@ -98,7 +98,44 @@ void residual_and_monolithic(){
     require(ar.model_trials<br.model_trials,"analytic native tangent did not save model trials");
     std::cout<<"two native 0D domains: analytic model trials="<<ar.model_trials<<", FD model trials="<<br.model_trials<<'\n';
 }
-int main()try{
+void native_full_field(){
+    auto make=[](){
+        std::vector<std::unique_ptr<Model>> m;
+        m.push_back(std::make_unique<Cardio0DAdapter>(circuit(),std::vector<std::string>{"A","B"},.002));
+        m.push_back(std::make_unique<Cardio0DAdapter>(circuit(76.),std::vector<std::string>{"A","B"},.002));
+        return m;
+    };
+    const std::vector<Junction> joints{{"A",{{0,0},{1,1}},12000.},{"B",{{0,1},{1,0}},9000.}};
+    FullFieldCoupler full(make(),joints);Coupler reference(make(),joints);
+    FullFieldOptions o;o.abs_flow_tol=1e-13;o.rel_flow_tol=1e-10;o.internal_tol=1e-9;
+    Options ref;ref.abs_flow_tol=o.abs_flow_tol;ref.rel_flow_tol=o.rel_flow_tol;
+    for(bool ramp:{false,true,false}){
+        o.waveform=ref.waveform=ramp?Waveform::linear:Waveform::held;
+        const auto a=full.step(.002,o);const auto b=reference.step(.002,ref);
+        require(a.newton_iterations>0&&a.field_state.size()==2&&a.field_state[0].size()==6&&
+            a.max_scaled_internal_residual<=o.internal_tol,"native full-field states not solved");
+        for(std::size_t j=0;j<2;++j)near(a.pressure_pa[j],b.pressure_pa[j],1e-6,1e-10,"native full-field pressure parity");
+        for(std::size_t k=0;k<2;++k){
+            const auto& x=dynamic_cast<const Cardio0DAdapter&>(full.model(k));
+            const auto& y=dynamic_cast<const Cardio0DAdapter&>(reference.model(k));
+            for(const auto member:{&State::p,&State::v,&State::q}){
+                const auto& u=x.state().*member;const auto& v=y.state().*member;
+                require(u.size()==v.size(),"native full-field reconstructed state shape");
+                for(std::size_t i=0;i<u.size();++i)near(u[i],v[i],1e-8,1e-10,"native full-field reconstructed state");
+            }
+            for(std::size_t j=0;j<2;++j)near(a.inward_volume_m3[k][j],b.inward_volume_m3[k][j],1e-15,1e-8,"native full-field exchange");
+            near(x.storage_change_m3(),y.storage_change_m3(),1e-15,1e-8,"native full-field storage");
+            near(x.other_external_inward_m3(),y.other_external_inward_m3(),1e-15,1e-8,"native full-field external supply");
+        }
+    }
+    const auto time=full.time_s();const auto pressure=full.pressure_pa();
+    const auto before=full.model(0).checkpoint();bool refused=false;
+    try{full.step(.004,o);}catch(const std::invalid_argument&){refused=true;}
+    require(refused&&full.time_s()==time&&full.pressure_pa()==pressure&&full.model(0).checkpoint()==before,
+            "unsupported subcycling must not change full-field state");
+    std::cout<<"Native two-domain simultaneous nodal BE Newton and reconstructed storage/branch flow parity passed\n";
+}
+int main()try{native_full_field();
     Cardio0DAdapter a(circuit(),{"A","B"},.002);
     require(a.supports_linear_be(),"passive linear RLC support");
     const Vector p{12000.,9000.},end{12400.,9300.};
