@@ -14,6 +14,7 @@
 #include <limits>
 #include <numeric>
 #include <stdexcept>
+#include <sstream>
 using namespace eon::cardio::coupling;
 namespace fs=std::filesystem;
 void check(bool ok,const char* message){if(!ok)throw std::invalid_argument(message);}
