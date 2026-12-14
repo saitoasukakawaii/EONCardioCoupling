@@ -1,0 +1,145 @@
+diff --git a/include/eoncardio1d/CoupledNetwork.hpp b/include/eoncardio1d/CoupledNetwork.hpp
+--- a/include/eoncardio1d/CoupledNetwork.hpp
++++ b/include/eoncardio1d/CoupledNetwork.hpp
+@@ -83,8 +83,8 @@
+     // native explicit step and commit those supplied fields (not its computed fields).
+     StepResult acceptFixedFieldStep(double dt,const Vector& state,const Vector& pressure,double cflFraction);
+     StepResult trialStep(double dt, std::span<const PortCommand> commands);
+-    // Uniform elastic single vessel, pressure ports, exactly one serial step.
+-    // Captures actual scratch fluxes/RHS before they are reused.
++    // Disconnected uniform elastic vessels, two pressure ports each, one serial step.
++    // Receipts follow committedFields() order; captures scratch fluxes/RHS before reuse.
+     StepResult trialStepWithFvLedger(double dt,std::span<const PortCommand> commands);
+     // Piecewise constant commands over an entire macro-step, with CFL subcycling.
+     StepResult trialWindow(double dt, std::span<const PortCommand> commands,
+diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
+--- a/CoupledNetwork.cpp
++++ b/CoupledNetwork.cpp
+@@ -570,26 +570,40 @@
+             throw std::invalid_argument("unknown, duplicate or nonfinite port command");
+         ordered[pos-i.ports.begin()]=&command;
+     }
+-    if(recordFv){
+-#ifdef USE_TRANSPORT
+-        throw std::invalid_argument("FV ledger does not qualify transport");
+-#endif
+-        if(subcycle||linearize||startPressure||recordJunctions||i.plan->view().size()!=1||i.ports.size()!=2)
+-            throw std::invalid_argument("FV ledger requires one uniform elastic vessel and two pressure ports");
+-        const auto& v=*i.plan->view().front();
+-        if(v.visco||v.pressurization||v.M<2||v.R_proximal!=0.||v.R_distal!=0.)
+-            throw std::invalid_argument("FV ledger does not qualify viscoelastic, pressurization or terminal resistance");
+-        const auto constant=[](const auto& x,double y){
+-            return std::all_of(x.begin(),x.end(),[&](double z){return z==y;});
+-        };
+-        if(!constant(v.A0,v.A0[0])||!constant(v.A0Interface,v.A0[0])||
+-           !constant(v.beta,v.beta[0])||!constant(v.betaInterface,v.beta[0])||
+-           !constant(v.Pext,v.Pext[0])||!constant(v.dbetadx,0.)||!constant(v.dbetaDivideSqrtA0dx,0.)||
+-           !std::isfinite(v.Cf)||v.Cf>0.)
+-            throw std::invalid_argument("FV ledger requires uniform geometry, material and pressure offset");
+-        for(const auto& c:commands)if(c.control!=Control::pressure)
+-            throw std::invalid_argument("FV ledger requires pressure commands");
+-    }
++    if(recordFv){
++#ifdef USE_TRANSPORT
++        throw std::invalid_argument("FV ledger does not qualify transport");
++#endif
++        const auto& vessels=i.plan->view();
++        if(subcycle||linearize||startPressure||recordJunctions||i.parallel||vessels.empty()||
++           i.ports.size()!=2*vessels.size()||i.vesselIds.size()!=i.ports.size())
++            throw std::invalid_argument("FV ledger requires serial disconnected uniform elastic vessels with two pressure ports each");
++        std::vector<std::array<unsigned,2>> ends(vessels.size());
++        for(std::size_t k=0;k<i.ports.size();++k){
++            const int id=i.vesselIds[k];
++            if(id<0||static_cast<std::size_t>(id)>=vessels.size()||
++               i.ports[k].vessel!=vessels[id]->name)
++                throw std::logic_error("FV ledger port/vessel identity");
++            ++ends[id][i.ports[k].end==End::inlet?0:1];
++        }
++        const auto constant=[](const auto& x,double y){
++            return std::all_of(x.begin(),x.end(),[&](double z){return z==y;});
++        };
++        for(std::size_t k=0;k<vessels.size();++k){
++            const auto& v=*vessels[k];
++            if(ends[k][0]!=1||ends[k][1]!=1)
++                throw std::invalid_argument("FV ledger does not qualify internal junctions");
++            if(v.visco||v.pressurization||v.M<2||v.R_proximal!=0.||v.R_distal!=0.)
++                throw std::invalid_argument("FV ledger does not qualify viscoelastic, pressurization or terminal resistance");
++            if(!constant(v.A0,v.A0[0])||!constant(v.A0Interface,v.A0[0])||
++               !constant(v.beta,v.beta[0])||!constant(v.betaInterface,v.beta[0])||
++               !constant(v.Pext,v.Pext[0])||!constant(v.dbetadx,0.)||!constant(v.dbetaDivideSqrtA0dx,0.)||
++               !std::isfinite(v.Cf)||v.Cf>0.)
++                throw std::invalid_argument("FV ledger requires uniform geometry, material and pressure offset");
++        }
++        for(const auto& c:commands)if(c.control!=Control::pressure)
++            throw std::invalid_argument("FV ledger requires pressure commands");
++    }
+     const bool ramp=startPressure!=nullptr;
+     if(ramp){
+         if(!subcycle||startPressure->size()!=i.ports.size())
+@@ -752,30 +766,42 @@
+                     }
+                 }catch(const ad::Unavailable&){abandon();}
+             };
+-            if(recordFv){
+-                const auto& v=*i.plan->view().front();
+-                FvVesselLedger receipt;
+-                receipt.label=v.name;receipt.venous=v.isVein();receipt.dx=v.dx;receipt.rho=v.rho;
+-                receipt.referenceArea=v.A0[0];receipt.stiffness=v.beta[0];
+-                receipt.pressureOffset=v.Pext[0]+(v.isVein()?0.:v.Pdiastole);
+-                receipt.frictionCoefficient=v.Cf;
+-                receipt.areaBefore.assign(v.Aold.begin(),v.Aold.end());
+-                receipt.flowBefore.assign(v.Qold.begin(),v.Qold.end());
+-                i.plan->advanceOneStepSerialObserved(h,boundaries,[&](const Artery& a,const Workspace::Euler& w){
+-                    if(&a!=&v)throw std::logic_error("Unexpected FV ledger vessel");
+-                    const auto n=static_cast<std::size_t>(a.M);
+-                    receipt.areaAfter.assign(a.Aold.begin(),a.Aold.end());
+-                    receipt.flowAfter.assign(a.Qold.begin(),a.Qold.end());
+-                    receipt.faceAreaFlux.assign(w.fluxA.begin(),w.fluxA.begin()+n+1);
+-                    receipt.faceMomentumFlux.assign(w.fluxQ.begin(),w.fluxQ.begin()+n+1);
+-                    receipt.rhsArea.assign(w.RHSA.begin(),w.RHSA.begin()+n);
+-                    receipt.rhsMomentum.assign(w.RHSQ.begin(),w.RHSQ.begin()+n);
+-                    for(std::size_t j=0;j<n;++j){
+-                        receipt.predictorArea.push_back(a.isVein()?.5*(a.cellAl_hat[j]+a.cellAr_hat[j]):w.Asource[j]);
+-                        receipt.predictorFlow.push_back(a.isVein()?.5*(a.cellQl_hat[j]+a.cellQr_hat[j]):w.Qsource[j]);
+-                    }
+-                });
+-                result.fvLedger.push_back(std::move(receipt));
++            if(recordFv){
++                const auto& vessels=i.plan->view();
++                std::vector<FvVesselLedger> receipts(vessels.size());
++                std::vector<bool> observed(vessels.size(),false);
++                for(std::size_t k=0;k<vessels.size();++k){
++                    const auto& v=*vessels[k];
++                    auto& receipt=receipts[k];
++                    receipt.label=v.name;receipt.venous=v.isVein();receipt.dx=v.dx;receipt.rho=v.rho;
++                    receipt.referenceArea=v.A0[0];receipt.stiffness=v.beta[0];
++                    receipt.pressureOffset=v.Pext[0]+(v.isVein()?0.:v.Pdiastole);
++                    receipt.frictionCoefficient=v.Cf;
++                    receipt.areaBefore.assign(v.Aold.begin(),v.Aold.end());
++                    receipt.flowBefore.assign(v.Qold.begin(),v.Qold.end());
++                }
++                i.plan->advanceOneStepSerialObserved(h,boundaries,[&](const Artery& a,const Workspace::Euler& w){
++                    const auto it=std::find(vessels.begin(),vessels.end(),&a);
++                    if(it==vessels.end())throw std::logic_error("Unexpected FV ledger vessel");
++                    const auto k=static_cast<std::size_t>(it-vessels.begin());
++                    if(observed[k])throw std::logic_error("Duplicate FV ledger vessel");
++                    observed[k]=true;
++                    auto& receipt=receipts[k];
++                    const auto n=static_cast<std::size_t>(a.M);
++                    receipt.areaAfter.assign(a.Aold.begin(),a.Aold.end());
++                    receipt.flowAfter.assign(a.Qold.begin(),a.Qold.end());
++                    receipt.faceAreaFlux.assign(w.fluxA.begin(),w.fluxA.begin()+n+1);
++                    receipt.faceMomentumFlux.assign(w.fluxQ.begin(),w.fluxQ.begin()+n+1);
++                    receipt.rhsArea.assign(w.RHSA.begin(),w.RHSA.begin()+n);
++                    receipt.rhsMomentum.assign(w.RHSQ.begin(),w.RHSQ.begin()+n);
++                    for(std::size_t j=0;j<n;++j){
++                        receipt.predictorArea.push_back(a.isVein()?.5*(a.cellAl_hat[j]+a.cellAr_hat[j]):w.Asource[j]);
++                        receipt.predictorFlow.push_back(a.isVein()?.5*(a.cellQl_hat[j]+a.cellQr_hat[j]):w.Qsource[j]);
++                    }
++                });
++                if(std::find(observed.begin(),observed.end(),false)!=observed.end())
++                    throw std::logic_error("Incomplete FV ledger vessel coverage");
++                result.fvLedger=std::move(receipts);
+             }else if (i.parallel) i.plan->advanceOneStepChecked(h,boundaries);
+             else i.plan->advanceOneStepSerial(h,boundaries);
+             i.plan->validateState(next);
