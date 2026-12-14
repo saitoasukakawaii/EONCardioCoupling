@@ -6,8 +6,9 @@ Run: python3 tools/verify_literature_refinement.py suite.json audit.json
 
 See self_test() for the schema. Five trajectories share one fine/fine run.
 All waveforms use a fixed declared phase and the existing SI comparator.
-Resolution and case metadata are declarations, not proof of native execution;
-retain the actual run configurations, meshes, logs and source revision too.
+Schema 1 checks archived waveform arithmetic only. Schema 2 additionally binds
+per-run effective configurations, meshes and logs, with pinned source revisions.
+Neither schema proves that the declared native execution actually occurred.
 """
 import csv
 import hashlib
@@ -124,11 +125,61 @@ def convergence(e_cm, e_mf, r, limits):
             "ratio": r, "limits": limits, "pass": passed}
 
 
+def native_evidence(root, suite, runs, occupied):
+    """Bind actual archive members; metadata remains declarative, not attested."""
+    revisions = suite["source_revisions"]
+    if set(revisions) != {"coupling", "cardio0d", "cardio1d"} or any(
+            not isinstance(v, str) or not re.fullmatch(r"[0-9a-f]{40}", v)
+            for v in revisions.values()):
+        raise ValueError("exact coupling, cardio0d and cardio1d source revisions required")
+    if revisions["coupling"] != suite["solver_revision"]:
+        raise ValueError("coupling revision disagrees with solver revision")
+
+    mesh_paths = set()
+    configs = set()
+    records = {}
+    for level in LEVELS:
+        evidence = runs[level]["native_evidence"]
+        if set(evidence) != {"effective_configuration", "mesh", "execution_log", "exit_code"}:
+            raise ValueError("incomplete or unknown native evidence fields")
+        if type(evidence["exit_code"]) is not int or evidence["exit_code"] != 0:
+            raise ValueError("declared native run did not exit successfully")
+        record = {"exit_code": 0}
+        for role in ("effective_configuration", "mesh", "execution_log"):
+            path, raw = read_bound(root, evidence[role])
+            if not raw:
+                raise ValueError(f"empty native evidence: {level}/{role}")
+            digest = sha256(raw)
+            if path in occupied or (role != "mesh" and path in mesh_paths):
+                raise ValueError("native evidence aliases another archive role")
+            if role == "mesh":
+                mesh_paths.add(path)
+            else:
+                occupied.add(path)
+            if role == "effective_configuration":
+                if digest in configs:
+                    raise ValueError("effective configurations must distinguish each resolution")
+                configs.add(digest)
+            record[role + "_sha256"] = digest
+        records[level] = record
+
+    def mesh(level):
+        return records[level]["mesh_sha256"]
+
+    if len({mesh("space_coarse"), mesh("space_medium"), mesh("fine")}) != 3:
+        raise ValueError("space sweep requires three distinct archived mesh definitions")
+    if mesh("time_coarse") != mesh("fine") or mesh("time_medium") != mesh("fine"):
+        raise ValueError("time sweep requires the identical archived fine mesh")
+    occupied.update(mesh_paths)
+    return {"source_revisions": revisions, "runs": records,
+            "scope": "archive byte binding and declared successful exits; not execution attestation"}
+
+
 def audit(manifest, output=None):
     root = manifest.parent.resolve()
     raw = manifest.read_bytes()
     s = json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant)
-    if type(s["schema"]) is not int or s["schema"] != 1:
+    if type(s["schema"]) is not int or s["schema"] not in (1, 2):
         raise ValueError("unsupported schema")
     case = nonempty(s["case_id"])
     doi = nonempty(s["reference_doi"])
@@ -153,6 +204,7 @@ def audit(manifest, output=None):
     evidence_paths = {manifest.resolve(), config_path, ref[0], *(v[0] for v in data.values())}
     if len(evidence_paths) != 8:
         raise ValueError("manifest, configuration, reference and trajectories must be distinct files")
+    native = native_evidence(root, s, runs, evidence_paths) if s["schema"] == 2 else None
     if output is not None and output.resolve() in evidence_paths:
         raise ValueError("audit output must not replace input evidence")
     results = {}
@@ -198,12 +250,15 @@ def audit(manifest, output=None):
                          "reference_checks": checks, "refinement": axes, "pass": passed}
     if not {"pressure", "flow"}.issubset(kinds):
         raise ValueError("coupling qualification requires pressure AND flow channels")
-    return {"schema": 1, "status": "pass" if all(v["pass"] for v in results.values()) else "fail",
+    report = {"schema": s["schema"], "status": "pass" if all(v["pass"] for v in results.values()) else "fail",
             "scope": "archived waveform comparison and apparent refinement order; not proof of native execution",
             "case_id": case, "reference_doi": doi, "solver_revision": revision,
             "manifest_sha256": sha256(raw), "configuration_sha256": sha256(config),
             "reference_sha256": ref[3], "run_sha256": {k: v[3] for k, v in data.items()},
             "mesh_scale": meshes, "dt_s": steps, "period_s": period, "channels": results}
+    if native is not None:
+        report["native_evidence"] = native
+    return report
 
 
 def write_report(output, report):
@@ -320,6 +375,69 @@ def self_test():
         original_receipt = receipt.read_bytes()
         reject_call(lambda: write_report(receipt, {"bad": float("nan")}))
         assert receipt.read_bytes() == original_receipt
+        # Schema 2 binds exact per-run evidence without promoting it to proof
+        # of execution. The original schema 1 remains supported.
+        assert good["schema"] == 1 and "native_evidence" not in good
+        s["schema"] = 2
+        s["source_revisions"] = {"coupling": "a"*40, "cardio0d": "b"*40,
+                                 "cardio1d": "c"*40}
+        mesh_specs = {k: bound(k+".mesh", k) for k in
+                      ("space_coarse", "space_medium", "fine")}
+        for level, spec in s["runs"].items():
+            spec["native_evidence"] = {
+                "effective_configuration": bound(level+".config",
+                    json.dumps({"mesh_scale": spec["mesh_scale"], "dt_s": spec["dt_s"]})),
+                "mesh": mesh_specs[level if level in mesh_specs else "fine"],
+                "execution_log": bound(level+".log", "manufactured run record: "+level),
+                "exit_code": 0}
+        native_report = run()
+        assert native_report["status"] == "pass" and native_report["schema"] == 2
+        assert native_report["native_evidence"]["runs"]["fine"]["mesh_sha256"] == mesh_specs["fine"]["sha256"]
+        fine = s["runs"]["fine"]["native_evidence"]
+        time = s["runs"]["time_coarse"]["native_evidence"]
+        space = s["runs"]["space_coarse"]["native_evidence"]
+        for bad in (True, 1, -1, "0"):
+            fine["exit_code"] = bad
+            rejects()
+        fine["exit_code"] = 0
+        s["source_revisions"]["coupling"] = "d"*40
+        rejects()
+        s["source_revisions"]["coupling"] = "a"*40
+        original_mesh = time["mesh"]
+        time["mesh"] = mesh_specs["space_coarse"]
+        rejects()
+        time["mesh"] = original_mesh
+        original_mesh = space["mesh"]
+        space["mesh"] = mesh_specs["fine"]
+        rejects()
+        space["mesh"] = original_mesh
+        original_config = time["effective_configuration"]
+        time["effective_configuration"] = fine["effective_configuration"]
+        rejects()
+        time["effective_configuration"] = bound("copied.config",
+            (root / fine["effective_configuration"]["file"]).read_text(encoding="utf-8"))
+        rejects()
+        time["effective_configuration"] = original_config
+        original_log = time["execution_log"]
+        time["execution_log"] = s["runs"]["fine"]
+        rejects()
+        time["execution_log"] = bound("empty.log", "")
+        rejects()
+        time["execution_log"] = original_log
+        log_path = root / original_log["file"]
+        log_bytes = log_path.read_bytes()
+        log_path.write_bytes(b"tampered")
+        rejects()
+        log_path.write_bytes(log_bytes)
+        assert run()["status"] == "pass"
+        reject_call(lambda: audit(manifest, log_path))
+        reject_call(lambda: audit(manifest, root / mesh_specs["fine"]["file"]))
+        assert log_path.read_bytes() == log_bytes
+        s["schema"] = 1
+        del s["source_revisions"]
+        for spec in s["runs"].values():
+            del spec["native_evidence"]
+        assert run()["status"] == "pass"
         p_limits = s["channels"][0]["reference_limits"]
         q_limits = s["channels"][1]["reference_limits"]
         s["channels"][0]["reference_limits"] = {"bias_si": 1.}
@@ -352,7 +470,7 @@ def self_test():
         lim = {"min_order":1., "max_fine_medium_rmse_si":1e-3, "roundoff_rmse_si":1e-9}
         assert convergence(0.,0.,2.,lim)["pass"]
         assert not convergence(1.,0.,2.,lim)["pass"]
-        print("manufactured refinement, waveform/volume limits, peak phase, strict archive, atomic receipt and corrupted evidence checks passed")
+        print("manufactured refinement, waveform/volume limits, peak phase, strict archive, native evidence, atomic receipt and corrupted evidence checks passed")
 
 
 if __name__ == "__main__":
