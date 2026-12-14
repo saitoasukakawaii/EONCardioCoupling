@@ -1,3 +1,4 @@
+#include <eoncardiocoupling/team_coupler.hpp>
 #include <eoncardiocoupling/cardio0d_adapter.hpp>
 #include <eoncardiocoupling/cardio1d_adapter.hpp>
 #include <eoncardiocoupling/eonsim_fsi_adapter.hpp>
@@ -47,16 +48,121 @@ network:
   - {label: native_artery, sn: 1, tn: 2, L: 0.3, M: 12, R0: 0.25, E: 100, h0: 0.05, Pd: 0.15, inlet: external, outletType: external}
 )"));
 }
+// 4 ranks, 3 independent physical teams: 0D on rank 0,
+// 1D on rank 1, distributed FSI on ranks 2/3.
+void native_teams(MPI_Comm world,const fs::path& file,const fs::path& root){
+    int rank=0,size=0;MPI_Comm_rank(world,&rank);MPI_Comm_size(world,&size);
+    require(size==4,"native teams test requires four ranks");
+    const int color=std::min(rank,2);
+    DomainTeam team(world,color);
+    auto sync=[&](const auto& action){
+        int bad=0,all=0;
+        try{action();}catch(const std::exception& e){std::cerr<<"rank "<<rank<<": "<<e.what()<<'\n';bad=1;}
+        MPI_Allreduce(&bad,&all,1,MPI_INT,MPI_MAX,world);
+        require(!all,"native team qualification stage failed");
+    };
+    auto cfg=eonsim::read_config(file);
+    std::shared_ptr<const eonsim::MeshPartition> mesh;
+    sync([&]{if(rank==0)fs::create_directories(root);});
+    sync([&]{
+        if(color==2&&team.leader()){
+            auto full=eonsim::read_fsi_domains(cfg.mesh,cfg.fsi.domains);
+            eonsim::prepare_partitions(full,2,root/"partition");
+        }
+    });
+    sync([&]{if(color==2)mesh=std::make_shared<const eonsim::MeshPartition>(
+        eonsim::read_partition(root/"partition",team.rank(),2));});
+    auto zero=[](){return std::make_unique<Cardio0DAdapter>(circulation(),std::vector<std::string>{"A","V"},.001);};
+    auto one=[](){return std::make_unique<Cardio1DAdapter>(artery());};
+    auto fsi=[&](bool exact,const char* where){
+        auto c=cfg;c.fsi.external_exact_port_tangent=exact;
+        return std::make_unique<EonSimFsiAdapter>(team.native(),mesh,c,std::vector<int>{1,7},root/where);
+    };
+    const std::array<std::vector<std::size_t>,3> maps{{{0,2},{0,1},{1,2}}};
+    const Vector initial{.30,.15,.10};
+    std::unique_ptr<Model> local;
+    sync([&]{
+        if(color==0)local=zero();else if(color==1)local=one();else local=fsi(true,"team-fsi");
+    });
+    Vector p;for(auto j:maps[color])p.push_back(initial[j]);
+    TeamCoupler c(team,std::move(local),3,maps[color],p);
+    // Independent dense all-FD reference executes on the FSI team only,
+    // using the SAME two-rank mesh partition, not a replicated world solve.
+    std::unique_ptr<Coupler> oracle;
+    sync([&]{if(color==2){
+        std::vector<std::unique_ptr<Model>> m;
+        m.push_back(zero());m.push_back(one());m.push_back(fsi(false,"reference-fsi"));
+        oracle=std::make_unique<Coupler>(std::move(m),std::vector<Junction>{
+            {"arterial_0d_1d",{{0,0},{1,0}},.30},
+            {"arterial_1d_fsi",{{1,1},{2,0}},.15},{"return_fsi_0d",{{2,1},{0,1}},.10}});
+    }});
+    TeamNewtonOptions o;o.abs_flow_tol=1e-10;o.rel_flow_tol=1e-8;
+    o.pressure_scale_pa=1.;o.flow_scale_m3_s=.01;o.fd_relative_step=1e-5;
+    Options ref;ref.abs_flow_tol=o.abs_flow_tol;ref.rel_flow_tol=o.rel_flow_tol;
+    ref.pressure_scale_pa=o.pressure_scale_pa;ref.flow_scale_m3_s=o.flow_scale_m3_s;
+    ref.fd_relative_step=o.fd_relative_step;ref.analytic_jacobian=false;
+    std::ofstream raw;
+    sync([&]{if(rank==0){raw.open(root/"teams.csv");require(bool(raw),"native teams evidence open");
+        raw<<std::setprecision(17)<<"step,t0,t1,p_A,p_interface,p_V,zero_A,zero_V,one_A,one_B,fsi_1,fsi_7,"
+            <<"reference_p_A,reference_p_interface,reference_p_V,reference_zero_A,reference_zero_V,reference_one_A,reference_one_B,"
+            <<"reference_fsi_1,reference_fsi_7,max_flow_residual,newton_iterations,linear_iterations,matvecs\n";
+    }});
+    int step=0;
+    for(double h:{.004,.003,.004,.003}){
+        const auto result=c.step(h,o);Vector expected(9);
+        sync([&]{if(color==2){
+            const auto r=oracle->step(h,ref);
+            for(std::size_t j=0;j<3;++j)expected[j]=r.pressure_pa[j];
+            for(std::size_t i=0;i<3;++i)for(std::size_t j=0;j<2;++j)expected[3+2*i+j]=r.inward_volume_m3[i][j];
+        }});
+        MPI_Bcast(expected.data(),9,MPI_DOUBLE,2,world);
+        sync([&]{
+            require(result.matvecs>0&&result.linear_iterations>0,"distributed native team shell not exercised");
+            for(std::size_t j=0;j<2;++j){
+                require(std::abs(result.local_pressure_pa[j]-expected[maps[color][j]])<1e-6,"native team pressure vs dense");
+                require(std::abs(result.local_inward_volume_m3[j]-expected[3+2*color+j])<1e-11,"native team exchange vs dense");
+            }
+            c.model().validate_checkpoint_time(c.time_s());
+        });
+        // Assemble the small independent fixture evidence on rank zero;
+        // this gather is a test only and is not used in TeamCoupler.
+        Vector local_values(9),global(9);
+        if(team.leader()){
+            // Each junction appears twice: one designated owner for pressure.
+            if(color==0){local_values[0]=result.local_pressure_pa[0];local_values[2]=result.local_pressure_pa[1];}
+            if(color==1)local_values[1]=result.local_pressure_pa[1];
+            for(std::size_t j=0;j<2;++j)local_values[3+2*color+j]=result.local_inward_volume_m3[j];
+        }
+        MPI_Reduce(local_values.data(),global.data(),9,MPI_DOUBLE,MPI_SUM,0,world);
+        ++step;
+        if(rank==0){
+            raw<<step<<','<<result.start_s<<','<<result.end_s;
+            for(double v:global)raw<<','<<v;
+            for(double v:expected)raw<<','<<v;
+            raw<<','<<result.max_junction_flow_residual<<','<<result.newton_iterations<<','
+                <<result.linear_iterations<<','<<result.matvecs<<'\n';
+        }
+    }
+    sync([&]{if(rank==0){raw.close();require(bool(raw),"native teams evidence write");}});
+    const auto accepted=c.time_s();const auto before=c.local_pressure_pa();
+    auto invalid=o;invalid.max_iterations=rank==0?24:25;
+    bool rejected=false;try{c.step(.004,invalid);}catch(const std::invalid_argument&){rejected=true;}
+    sync([&]{require(rejected&&c.time_s()==accepted&&c.local_pressure_pa()==before,"native team configuration rollback");});
+    if(rank==0)std::cout<<"Actual 0D/1D/two-rank FSI domain teams: dense reference and distributed Newton passed\n";
+}
 int main(int argc,char** argv){
     if(argc!=3&&argc!=4)return 2;
     const bool inexact=argc==4&&std::string(argv[3])=="petsc-schur-inexact";
     const bool use_schur=inexact||(argc==4&&std::string(argv[3])=="petsc-schur");
-    if(argc==4&&!use_schur)return 2;
+    const bool teams=argc==4&&std::string(argv[3])=="native-teams";
+    if(argc==4&&!use_schur&&!teams)return 2;
     const auto file=fs::absolute(argv[1]),root=fs::absolute(argv[2]);
     if(PetscInitialize(&argc,&argv,nullptr,nullptr))return 2;
     MPI_Comm comm=PETSC_COMM_WORLD;int rank=0,size=0,status=0;
     MPI_Comm_rank(comm,&rank);MPI_Comm_size(comm,&size);
     try{
+        if(teams)native_teams(comm,file,root);
+        else {
         auto cfg=eonsim::read_config(file);
         require(cfg.fsi.density==1.&&cfg.fsi.viscosity==1.,"unexpected synthetic FSI material");
         int ready=1;
@@ -189,6 +295,7 @@ int main(int argc,char** argv){
             std::cout<<std::setprecision(17)<<"native 0D-1D-3D ring, four windows, ranks="<<size
                 <<" max_inventory_drift_m3="<<max_global<<" activity_1d_m3="<<activity_1d
                 <<" activity_3d_m3="<<activity_3d<<" cumulative_budget_m3="<<total_budget<<'\n';}
+        }
     }catch(const std::exception& e){std::cerr<<"rank "<<rank<<": "<<e.what()<<'\n';status=1;}
     int result=0;MPI_Allreduce(&status,&result,1,MPI_INT,MPI_MAX,comm);PetscFinalize();return result;
 }
