@@ -1,0 +1,300 @@
+{
+  "archive_bytes": 289350565,
+  "archive_sha256": "615a4cac6d9e00a03d02d6c07c6f2a65d19e2062b881c0f1f49f96d02dcfa8ee",
+  "artifact_id": 16760619368,
+  "author_archive_sha256": "25fd615a0ef540d081328c760b1d2fe059f932816ac6a94eb16372c462404e5b",
+  "channels": {
+    "mid_P": {
+      "fine_reference_metrics": {
+        "integral_error_si_s": 29.73706056105259,
+        "linf_si": 69.28187935629467,
+        "rmse_si": 35.224259679808426
+      },
+      "reference_limits": {
+        "rmse_si": 162.89621418439717
+      },
+      "refinement": {
+        "space": {
+          "apparent_order": 1.8470898861986431,
+          "coarse_medium_rmse_si": 8.054820838665965,
+          "medium_fine_rmse_si": 2.2388573570799424
+        },
+        "time": {
+          "apparent_order": 0.9904687549409642,
+          "coarse_medium_rmse_si": 0.2592018696747419,
+          "medium_fine_rmse_si": 0.13045998518175714
+        }
+      }
+    },
+    "mid_Q": {
+      "fine_reference_metrics": {
+        "integral_error_si_s": 2.3416629097495687e-07,
+        "linf_si": 3.5843038184434376e-06,
+        "rmse_si": 6.723178274261469e-07
+      },
+      "reference_limits": {
+        "integral_error_si_s": 8.848737713616232e-06,
+        "rmse_si": 9.265693940959405e-06
+      },
+      "refinement": {
+        "space": {
+          "apparent_order": 1.83778987021691,
+          "coarse_medium_rmse_si": 7.900068164102157e-07,
+          "medium_fine_rmse_si": 2.2100442120910862e-07
+        },
+        "time": {
+          "apparent_order": 0.9595817495472797,
+          "coarse_medium_rmse_si": 1.1618003941519977e-08,
+          "medium_fine_rmse_si": 5.974046924882892e-09
+        }
+      }
+    }
+  },
+  "declared_executable_sha256": "c592abdada4309b5372b8fa31e20c3039ee92d64701980b051d8df008b448b4a",
+  "effective_configurations_provenance_only": 5,
+  "input_sha256": {
+    "adapter_regression_log": "8a838a819d73a8272800268f57b186c1f055c075ee7ae01cc30558f90a52ecae",
+    "author-derived.provenance.json": "e4e31aae63d9eedcee53de6896d46e6ef758868bceddf915a1c0d401c707e2e1",
+    "author-metadata.json": "1e19fe90398faa9beab638f57b9c815a434da41498ed8b88b1da7ff6bbfdc6c4",
+    "author-receipt.json": "e491fa6fea9a2c6b4ba6cf975077a1601bafac14434ec00c67884d1f185bfad2",
+    "inputs/fine/case.yaml": "c8dd5f555ae0f1412deea5c9930d35552f5feff3f15874c2372982d00e576001",
+    "inputs/fine/effective.json": "0e263b7add2f9765923b0032e8e45e2dbd91a182d0f45931b5b08765a77289b4",
+    "inputs/fine/inflow.dat": "1f98d69f9f39563064507d9133e1b84b7d73e24976a86ac3d11e184155c82e52",
+    "inputs/fine/mapping.json": "a30b30953bfa2dfc2262764435326580612707c475b0b3419dc55c2fbbca4929",
+    "inputs/fine/mid-3D.csv": "b2e5d31d31cf97e529e824b56faf0d15de6987c01069944b3389b5340c91f68a",
+    "inputs/fine/mid-DCG.csv": "17f9124499ef7276a13812f671e86fd56a05f3fdf741279701cc79f37f87f5f6",
+    "inputs/fine/mid-FVM.csv": "d78d092027a9e37066f1fd2368ec42c7df143e8afd95b8555c41e7bc916b5d72",
+    "inputs/fine/network.yaml": "9b4f82e30f7488cbb2e39f74f727eb61776c326cbcf07a52f1aa7b03270d6cda",
+    "inputs/space_coarse/case.yaml": "c8dd5f555ae0f1412deea5c9930d35552f5feff3f15874c2372982d00e576001",
+    "inputs/space_coarse/effective.json": "dddb97d5b0b9d35ea9ca46145df2a397dd9bd232fceeb11c083c25111de8173c",
+    "inputs/space_coarse/inflow.dat": "1f98d69f9f39563064507d9133e1b84b7d73e24976a86ac3d11e184155c82e52",
+    "inputs/space_coarse/mapping.json": "645a02f84115f4f57b3a7d42534ef23fc67cf312c4617d9426f520c25f83ad74",
+    "inputs/space_coarse/mid-3D.csv": "b2e5d31d31cf97e529e824b56faf0d15de6987c01069944b3389b5340c91f68a",
+    "inputs/space_coarse/mid-DCG.csv": "17f9124499ef7276a13812f671e86fd56a05f3fdf741279701cc79f37f87f5f6",
+    "inputs/space_coarse/mid-FVM.csv": "d78d092027a9e37066f1fd2368ec42c7df143e8afd95b8555c41e7bc916b5d72",
+    "inputs/space_coarse/network.yaml": "ef3b835a79e73a838d8198a7763ee9f4dfc0420ab44a05ba506fe1f1fe4bc54c",
+    "inputs/space_medium/case.yaml": "c8dd5f555ae0f1412deea5c9930d35552f5feff3f15874c2372982d00e576001",
+    "inputs/space_medium/effective.json": "ed76bf8a7cd9e9f67729a1f6c6292c4982aadf106105fef76084694a64d2179f",
+    "inputs/space_medium/inflow.dat": "1f98d69f9f39563064507d9133e1b84b7d73e24976a86ac3d11e184155c82e52",
+    "inputs/space_medium/mapping.json": "18ed62b40fccf1c996478fa2f45cf7677e6b1113d84ca7945dcad26ce3a4a906",
+    "inputs/space_medium/mid-3D.csv": "b2e5d31d31cf97e529e824b56faf0d15de6987c01069944b3389b5340c91f68a",
+    "inputs/space_medium/mid-DCG.csv": "17f9124499ef7276a13812f671e86fd56a05f3fdf741279701cc79f37f87f5f6",
+    "inputs/space_medium/mid-FVM.csv": "d78d092027a9e37066f1fd2368ec42c7df143e8afd95b8555c41e7bc916b5d72",
+    "inputs/space_medium/network.yaml": "fa3da38f2e9778b0a1e8b3e1b7bebb0897b11385dcfcb291025d8dcb61063a47",
+    "inputs/time_coarse/case.yaml": "0ade6e6b4c0f8e60ccffa7341ab6c24a1127af1467cb30c57649a887b52731b9",
+    "inputs/time_coarse/effective.json": "c8df505b68ae1ddb6cc36e02c8ce23b64b112b7e00912cc65f982f848e04d4f7",
+    "inputs/time_coarse/inflow.dat": "1f98d69f9f39563064507d9133e1b84b7d73e24976a86ac3d11e184155c82e52",
+    "inputs/time_coarse/mapping.json": "2f90b84c3b5358eb5106159e0d5593dc970b5c7fdbf94eed8dd52026ce893b94",
+    "inputs/time_coarse/mid-3D.csv": "b2e5d31d31cf97e529e824b56faf0d15de6987c01069944b3389b5340c91f68a",
+    "inputs/time_coarse/mid-DCG.csv": "17f9124499ef7276a13812f671e86fd56a05f3fdf741279701cc79f37f87f5f6",
+    "inputs/time_coarse/mid-FVM.csv": "d78d092027a9e37066f1fd2368ec42c7df143e8afd95b8555c41e7bc916b5d72",
+    "inputs/time_coarse/network.yaml": "9b4f82e30f7488cbb2e39f74f727eb61776c326cbcf07a52f1aa7b03270d6cda",
+    "inputs/time_medium/case.yaml": "9f545a52593fe4abce0defd1a5786ad0d78f6fd57b4ac52acfc4d338e29061ff",
+    "inputs/time_medium/effective.json": "286e663070dcde70724f8240d18a599fd17ff01a225efb05cf7da800630865a4",
+    "inputs/time_medium/inflow.dat": "1f98d69f9f39563064507d9133e1b84b7d73e24976a86ac3d11e184155c82e52",
+    "inputs/time_medium/mapping.json": "30af59321e31e24b25c3ab733af2819d7fc96916e56d6b15649328f2d39340ad",
+    "inputs/time_medium/mid-3D.csv": "b2e5d31d31cf97e529e824b56faf0d15de6987c01069944b3389b5340c91f68a",
+    "inputs/time_medium/mid-DCG.csv": "17f9124499ef7276a13812f671e86fd56a05f3fdf741279701cc79f37f87f5f6",
+    "inputs/time_medium/mid-FVM.csv": "d78d092027a9e37066f1fd2368ec42c7df143e8afd95b8555c41e7bc916b5d72",
+    "inputs/time_medium/network.yaml": "9b4f82e30f7488cbb2e39f74f727eb61776c326cbcf07a52f1aa7b03270d6cda",
+    "literature_audit.json": "8af4dd6888ebc76c1822d541230e10ddc9f7a220c1e6bd3ac4568478c6e077e6",
+    "plan.json": "ece1876faea340560d5252e877ecf6ed15ff5b89930dde8f1b948035232719cc",
+    "prior/plan.json": "a7712b9da2da8fbb99eecdf78b46e45664c2d4b95fae7cc30c9eff25addbfc4d",
+    "prior/qualification.json": "046252d776830f4cdcbcc9cc09dd2e57928b7e40bf5a7f1263e13846514fede9",
+    "qualification.json": "5ddcd59704c0355357ea9def84a277466715f85d7df14513e96a0710f08bae66",
+    "reference.csv": "2b3c8a6918204ae08bd6068e0dfcc68c5f20041bbe7bd3f09b7833eccade93bb",
+    "reference_mapping.json": "88cea020b85bd324690d28e8e54d920b6791788d3eabfb81f517b1511858576a",
+    "run_status.json": "ef1d0e10c27f802f40a1dfd6e047a2c14042ec9df72c68064f907995c204a09c",
+    "runs/fine.log": "f5d6827338681579c0e818dc697e90d8db125c9defd19dedd148dcae3def6fb4",
+    "runs/fine/case.yaml": "c8dd5f555ae0f1412deea5c9930d35552f5feff3f15874c2372982d00e576001",
+    "runs/fine/comparison.csv": "ed22596a3f524471a0743dc80bdad5521e127340b95145c722153a11fb0e1a88",
+    "runs/fine/coupling_windows.csv": "7aa4e88f80aa7fb8eea7eda37fd1e847d03dd77464caaf5e991d0f9041d7e199",
+    "runs/fine/inflow.dat": "1f98d69f9f39563064507d9133e1b84b7d73e24976a86ac3d11e184155c82e52",
+    "runs/fine/mesh.csv": "7332d809379bf826b5e02a1a587a6481e4725e9686558772e3b7e763a4fd0977",
+    "runs/fine/network.yaml": "9b4f82e30f7488cbb2e39f74f727eb61776c326cbcf07a52f1aa7b03270d6cda",
+    "runs/fine/waveforms.csv": "6787f46a54f51242821d74f8f0d0888eee50e8e8b26d8adfc4ef84060ee7ad4f",
+    "runs/space_coarse.log": "8e7afbd6762052f1279b5860111b18c87d773a2a1f4dbab8d88d55378849e3e0",
+    "runs/space_coarse/case.yaml": "c8dd5f555ae0f1412deea5c9930d35552f5feff3f15874c2372982d00e576001",
+    "runs/space_coarse/comparison.csv": "b3c08daab5f0d0040c822cb532a8b553529aa50fbd8975c900bcc38e6d7701a5",
+    "runs/space_coarse/coupling_windows.csv": "3195ce3d90b4763077d5925d1f7e314ca74d2aada9d4e3c46240fadceb7478e2",
+    "runs/space_coarse/inflow.dat": "1f98d69f9f39563064507d9133e1b84b7d73e24976a86ac3d11e184155c82e52",
+    "runs/space_coarse/mesh.csv": "801b2b83345306eb39fe9741cb1080c0dee52bddb6bd0cf86d836bad40d1b090",
+    "runs/space_coarse/network.yaml": "ef3b835a79e73a838d8198a7763ee9f4dfc0420ab44a05ba506fe1f1fe4bc54c",
+    "runs/space_coarse/waveforms.csv": "f3282487a9c3e26d9b0281581605fa948601b039ccb9338767bbbc3c0a84ef7a",
+    "runs/space_medium.log": "7b01452817369db55e4daed7acabe4bd30ea68c7e94b05e7ac19ead3ce52c392",
+    "runs/space_medium/case.yaml": "c8dd5f555ae0f1412deea5c9930d35552f5feff3f15874c2372982d00e576001",
+    "runs/space_medium/comparison.csv": "b604a3afdbc865a63576803bf3987f88d9faca8ee2b3ac7853c1bb080780cdb7",
+    "runs/space_medium/coupling_windows.csv": "4c26255d457cab57a96e63e9f2aa6a02d4852a127b558e93e86856af4411ffa3",
+    "runs/space_medium/inflow.dat": "1f98d69f9f39563064507d9133e1b84b7d73e24976a86ac3d11e184155c82e52",
+    "runs/space_medium/mesh.csv": "3bca74d0143adb71267efb55ee47e5e848250d726d24c0d6e70eb327d0f804ba",
+    "runs/space_medium/network.yaml": "fa3da38f2e9778b0a1e8b3e1b7bebb0897b11385dcfcb291025d8dcb61063a47",
+    "runs/space_medium/waveforms.csv": "bb1bb7147eae0c4824dccfa2057c2e62126cbd3b667dd7446ea27ee04a02e2b4",
+    "runs/time_coarse.log": "6193f2fba1997b907dfb24d535271a628a44174c7870d132d3ed276d6f9e8078",
+    "runs/time_coarse/case.yaml": "0ade6e6b4c0f8e60ccffa7341ab6c24a1127af1467cb30c57649a887b52731b9",
+    "runs/time_coarse/comparison.csv": "264663bc8f87f9201a5f10ac9a3e9c1eb41bd9789ad189a6898d91a0aceb7790",
+    "runs/time_coarse/coupling_windows.csv": "98f6ea23255b598330864a62a8e0948b7256f801f9d83757d1e1292e0ebaf84c",
+    "runs/time_coarse/inflow.dat": "1f98d69f9f39563064507d9133e1b84b7d73e24976a86ac3d11e184155c82e52",
+    "runs/time_coarse/mesh.csv": "7332d809379bf826b5e02a1a587a6481e4725e9686558772e3b7e763a4fd0977",
+    "runs/time_coarse/network.yaml": "9b4f82e30f7488cbb2e39f74f727eb61776c326cbcf07a52f1aa7b03270d6cda",
+    "runs/time_coarse/waveforms.csv": "3ce04bd6ccdf094ece51d4f856cb860eab004e0cacc1a0f34e70ba9af185810f",
+    "runs/time_medium.log": "9bf2cf5abe9564ce84adfd7c332f7ed9658f139812e2ad0f92f11b3c47e8f7c1",
+    "runs/time_medium/case.yaml": "9f545a52593fe4abce0defd1a5786ad0d78f6fd57b4ac52acfc4d338e29061ff",
+    "runs/time_medium/comparison.csv": "5033865334523a832cee555bb38fc4a8fcfed13d4c423b7b796a0b0d0106685b",
+    "runs/time_medium/coupling_windows.csv": "d9fb56359513a981c9ddc542c495046c2bdd3217101af3d7b6066fc62fed9fbd",
+    "runs/time_medium/inflow.dat": "1f98d69f9f39563064507d9133e1b84b7d73e24976a86ac3d11e184155c82e52",
+    "runs/time_medium/mesh.csv": "7332d809379bf826b5e02a1a587a6481e4725e9686558772e3b7e763a4fd0977",
+    "runs/time_medium/network.yaml": "9b4f82e30f7488cbb2e39f74f727eb61776c326cbcf07a52f1aa7b03270d6cda",
+    "runs/time_medium/waveforms.csv": "2d847d6d4d6a2da5c9032fa3122656d99bdba169e525b27d5c5b44e188e53320",
+    "suite.json": "d1217b4763d00d845f5e6178241f8f09243becfe8c39ab45fa8227756e7394eb"
+  },
+  "levels": {
+    "fine": {
+      "accepted_windows": 768000,
+      "cells_per_vessel": 64,
+      "dt_s": 2.984375e-05,
+      "maxima": {
+        "global_mass_m3": 2.3859923407237417e-14,
+        "inlet_m3": 1.6543612251060553e-24,
+        "junction_m3": 2.2575049318327708e-18,
+        "native_mass_m3": 2.8961247606706605e-20,
+        "rcr_distal_m3": 2.1683878013587578e-19,
+        "rcr_port_m3": 8.271806125530277e-24,
+        "rcr_pressure_pa": 1.9250729247484073e-11,
+        "rcr_storage_m3": 2.5144677619417563e-19
+      },
+      "mesh_sha256": "7332d809379bf826b5e02a1a587a6481e4725e9686558772e3b7e763a4fd0977",
+      "min_cfl_margin": 16.345667088702594,
+      "periodicity_worst_relative_l2": 1.1349941766536805e-06,
+      "sample_global_drift_m3": 2.3859820369454e-14,
+      "total_cells": 64
+    },
+    "space_coarse": {
+      "accepted_windows": 768000,
+      "cells_per_vessel": 16,
+      "dt_s": 2.984375e-05,
+      "maxima": {
+        "global_mass_m3": 2.3404220998424863e-14,
+        "inlet_m3": 1.6543612251060553e-24,
+        "junction_m3": 2.2687976015553447e-18,
+        "native_mass_m3": 3.198138742071428e-20,
+        "rcr_distal_m3": 2.1683547141342557e-19,
+        "rcr_port_m3": 9.926167350636332e-24,
+        "rcr_pressure_pa": 1.753153127957005e-11,
+        "rcr_storage_m3": 2.536905036057257e-19
+      },
+      "mesh_sha256": "801b2b83345306eb39fe9741cb1080c0dee52bddb6bd0cf86d836bad40d1b090",
+      "min_cfl_margin": 65.40747120075733,
+      "periodicity_worst_relative_l2": 1.1355040009896556e-06,
+      "sample_global_drift_m3": 2.3404021776141093e-14,
+      "total_cells": 16
+    },
+    "space_medium": {
+      "accepted_windows": 768000,
+      "cells_per_vessel": 32,
+      "dt_s": 2.984375e-05,
+      "maxima": {
+        "global_mass_m3": 2.3613252689617913e-14,
+        "inlet_m3": 1.6543612251060553e-24,
+        "junction_m3": 2.262469669869314e-18,
+        "native_mass_m3": 3.041873984602504e-20,
+        "rcr_distal_m3": 2.1683960731648833e-19,
+        "rcr_port_m3": 8.271806125530277e-24,
+        "rcr_pressure_pa": 1.797922056935378e-11,
+        "rcr_storage_m3": 2.5100051225370327e-19
+      },
+      "mesh_sha256": "3bca74d0143adb71267efb55ee47e5e848250d726d24c0d6e70eb327d0f804ba",
+      "min_cfl_margin": 32.695412363329694,
+      "periodicity_worst_relative_l2": 1.1350967626241166e-06,
+      "sample_global_drift_m3": 2.3612622274127304e-14,
+      "total_cells": 32
+    },
+    "time_coarse": {
+      "accepted_windows": 192000,
+      "cells_per_vessel": 64,
+      "dt_s": 0.000119375,
+      "maxima": {
+        "global_mass_m3": 1.6550605392494505e-15,
+        "inlet_m3": 6.617444900424222e-24,
+        "junction_m3": 8.362160718200669e-18,
+        "native_mass_m3": 2.927723060070186e-20,
+        "rcr_distal_m3": 2.1682223652362472e-19,
+        "rcr_port_m3": 3.3087224502121107e-23,
+        "rcr_pressure_pa": 1.0446051194268991e-10,
+        "rcr_storage_m3": 1.064012734532242e-18
+      },
+      "mesh_sha256": "7332d809379bf826b5e02a1a587a6481e4725e9686558772e3b7e763a4fd0977",
+      "min_cfl_margin": 4.086402867930346,
+      "periodicity_worst_relative_l2": 1.1352217228429316e-06,
+      "sample_global_drift_m3": 1.654926196081874e-15,
+      "total_cells": 64
+    },
+    "time_medium": {
+      "accepted_windows": 384000,
+      "cells_per_vessel": 64,
+      "dt_s": 5.96875e-05,
+      "maxima": {
+        "global_mass_m3": 3.3689693441534747e-15,
+        "inlet_m3": 3.308722450212111e-24,
+        "junction_m3": 4.246507036830829e-18,
+        "native_mass_m3": 2.9229254125173786e-20,
+        "rcr_distal_m3": 2.1683795295526323e-19,
+        "rcr_port_m3": 1.6543612251060553e-23,
+        "rcr_pressure_pa": 3.5414640200940757e-11,
+        "rcr_storage_m3": 3.597209052209507e-19
+      },
+      "mesh_sha256": "7332d809379bf826b5e02a1a587a6481e4725e9686558772e3b7e763a4fd0977",
+      "min_cfl_margin": 8.17282421092639,
+      "periodicity_worst_relative_l2": 1.1350699227446246e-06,
+      "sample_global_drift_m3": 3.3688329903469594e-15,
+      "total_cells": 64
+    }
+  },
+  "limits": {
+    "global_mass_m3": 1e-12,
+    "inlet_m3": 2e-15,
+    "junction_m3": 2e-14,
+    "native_mass_m3": 2e-13,
+    "rcr_distal_m3": 2e-13,
+    "rcr_port_m3": 2e-13,
+    "rcr_pressure_pa": 0.001,
+    "rcr_storage_m3": 2e-13
+  },
+  "native_solver_dispatches": 0,
+  "original_inputs_byte_identical": 40,
+  "pr_head": "d1b6e3ef8c03e7985f6e45129516332fd0364b09",
+  "recovery": {
+    "archive_sha256": "3993ba85a4ae0415a32552732d4bf2dfe1cf7e22e51790bc8b07b635725e5f1c",
+    "artifact_id": 16747742085,
+    "prior_plan_sha256": "a7712b9da2da8fbb99eecdf78b46e45664c2d4b95fae7cc30c9eff25addbfc4d",
+    "prior_qualification_sha256": "046252d776830f4cdcbcc9cc09dd2e57928b7e40bf5a7f1263e13846514fede9",
+    "scope": "only failed B3 levels; exact original inputs and tolerances",
+    "source_run_id": 49273332580
+  },
+  "reference_window_s": [
+    18.145,
+    19.099999999999998
+  ],
+  "reviewer_sha256": "c106d49a9e20c222d53128ed1af6f87edb40d60d25280bf0b2a4ccb3c2a2c049",
+  "runtime": {
+    "PyYAML": "6.0.3",
+    "numpy": "2.3.5",
+    "python": "3.12.16"
+  },
+  "schema": 1,
+  "scope": "immutable targeted B3 external native 0D-1D RCR recovery; author FVM midpoint P/Q, terminal BE recurrence, actual spatial and macro-time grids; original failed inputs retained without changed tolerances; not current-source or internal-substep qualification",
+  "source_member_sha256": {
+    "Benchmark3_UpperThoracicAorta/NumData/3D.txt": "e7f61f37273e26adfe23c76a582cefebe03c35283f2b1b7d8b602aad79dadc0f",
+    "Benchmark3_UpperThoracicAorta/NumData/DCG.txt": "d4af316870a5f6be9b0b4da84880eb350262a5ce39240892608202235dcee047",
+    "Benchmark3_UpperThoracicAorta/NumData/FVM.txt": "28eaafb04b7dcb5e208e8981a1735fcd64ef27881f9fea95a00adbbfe97c3eea",
+    "Benchmark3_UpperThoracicAorta/README.txt": "1fc5c681651363d376801872362b16d2534d531b1529e2b78b2c72d9d9399f40",
+    "Benchmark3_UpperThoracicAorta/inflow.txt": "6f1bceebc6875f2e42014fa09c7824088b2e64a9f2426cfbb07182050ba563e0"
+  },
+  "source_revisions": {
+    "cardio0d": "01d285332ca03dda19558f3aeb7b230e3ce13f57",
+    "cardio1d": "bdcadfe75d8cf5201c5008143ec2ad5d664f0e71",
+    "coupling": "782fa74e82a5ea5017e73433bf410400f62a01cc"
+  },
+  "source_run_id": 49299538071,
+  "status": "pass",
+  "total_accepted_windows": 2880000
+}
