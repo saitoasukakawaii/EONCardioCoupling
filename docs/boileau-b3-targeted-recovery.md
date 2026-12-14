@@ -48,6 +48,57 @@ Exact executed script SHA-256:
 ce1e5387843df24a49c17d9b42fc8beff41b62fdc61ae2f44d2bcb9df6535a03
 (Git blob 5a43c6dcfa1a2abb2954464518805cbc1ab968b9).
 
-The new B3 recovery workflow and native integration require their own CI
-results; the successful preparation test does not establish that the BE
-pressure correction resolves the original native line-search failure.
+## Completed recovery and independent offline review
+
+The recovery workflow [49299538071](https://github.com/saitoasukakawaii/EONCardioCoupling/actions/runs/49299538071)
+completed successfully. Its PR head is
+`d1b6e3ef8c03e7985f6e45129516332fd0364b09`, while the actual tested
+merge checkout recorded in every numerical configuration is
+`782fa74e82a5ea5017e73433bf410400f62a01cc`. Preserve that distinction.
+The Cardio0D and Cardio1D revisions remain
+`01d285332ca03dda19558f3aeb7b230e3ce13f57` and
+`bdcadfe75d8cf5201c5008143ec2ad5d664f0e71`, respectively. The retained
+adapter test log records the prescribed-pressure BE regression passing
+before the new long trajectories.
+
+`validation/review_boileau_b3.py` independently reviewed the actual new
+artifact 16760619368 (289,350,565 compressed bytes; SHA-256
+`615a4cac6d9e00a03d02d6c07c6f2a65d19e2062b881c0f1f49f96d02dcfa8ee`).
+It imports no production solver, mapper or auditor and streams the large
+window CSVs directly from ZIP. Thirty small regression controls passed,
+including altered clocks, signed transport, cumulative mass, capacitor
+history, reference limits and retry provenance. No original trajectory
+was recomputed during the review.
+
+All five resolutions passed independent checks over 2,880,000 accepted
+windows. The reviewer reconstructed the inlet, terminal backward Euler
+recurrence, signed domain exchanges, native and total inventory, sampled
+waveforms and periodicity. It also verified the old failed qualification,
+40 unchanged input/reference/provenance files, and the five effective
+configurations whose only changes are source and executable identity.
+The new full trajectories start from their registered initial state;
+incomplete old outputs are not treated as successful evidence.
+
+| Quantity | Independently recomputed result | Unchanged gate |
+|---|---:|---:|
+| Fine midpoint pressure RMSE | 35.22425968 Pa | 162.89621418 Pa |
+| Fine midpoint flow RMSE | 6.72317827e-7 m3/s | 9.26569394e-6 m3/s |
+| Pressure / flow spatial order | 1.84709 / 1.83779 | at least 0.5 |
+| Pressure / flow macro-time order | 0.99047 / 0.95958 | at least 0.5 |
+| Maximum cumulative inventory defect | 2.38599234e-14 m3 | 1e-12 m3 |
+| Worst final-three-beat relative L2 difference | 1.13550400e-6 | 1e-3 |
+
+The original FVM table ends at 19.999 s, before the README endpoint
+20 s. The already frozen reference uses the last completely bracketed
+forcing-aligned beat, `[19*T, 20*T] = [18.145, 19.1] s`, with
+`T = 0.955 s`. The reviewer independently reconstructed that exact
+registered interval, with no phase fitting or extrapolation. The
+registered reference and inlet samples matched the independently mapped
+author bytes exactly.
+
+The full receipt, source/build identities and member hashes are in
+`validation/receipts/boileau-b3-independent-review.json`. This closes the
+failed B3 recovery gate on its recorded revision. B2/B4 retain their own
+earlier evidence and were not rerun. It does not qualify every benchmark
+on a common new build, internal-substep instrumentation, a GUI package,
+or clinical use.
