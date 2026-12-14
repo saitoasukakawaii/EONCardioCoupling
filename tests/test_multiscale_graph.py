@@ -66,6 +66,18 @@ class GraphTests(unittest.TestCase):
         for bad in ({"phases":1},{"max_cycles":201},{"relative":-1},{"flow_abs_m3_s":0},{"consecutive":21},{"unknown":1}):
             x=copy.deepcopy(g);x["settings"]["periodic"]=bad
             with self.assertRaises(ValueError):compile_graph(x)
+    def test_native_coupling_controls(self):
+        self.assertNotIn("coupling",compile_graph(self.g)["settings"])
+        controls={"linear_solver":"sparse_gmres","abs_flow_tol_m3_s":1e-13,
+                  "rel_flow_tol":1e-9,"max_iterations":30,"max_backtracks":12,
+                  "gmres_restart":12,"gmres_max_iterations":100,"gmres_relative_tol":1e-9}
+        g=copy.deepcopy(self.g);g["settings"]["coupling"]=controls
+        self.assertEqual(compile_graph(g)["settings"]["coupling"],controls)
+        for bad in (None,[],{"linear_solver":"petsc_gmres"},{"max_iterations":True},
+                    {"max_iterations":0},{"gmres_restart":129},{"rel_flow_tol":-1},
+                    {"abs_flow_tol_m3_s":0},{"gmres_relative_tol":float("nan")},{"waveform":"linear"}):
+            g=copy.deepcopy(self.g);g["settings"]["coupling"]=bad
+            with self.assertRaises(ValueError):compile_graph(g)
     def test_reject(self):
         for change in (
             lambda g:g["edges"].pop(),
