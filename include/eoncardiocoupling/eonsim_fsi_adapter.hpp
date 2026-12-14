@@ -1,6 +1,7 @@
 #pragma once
 #include <eoncardiocoupling/coupling.hpp>
 #include <eoncardiocoupling/full_field.hpp>
+#include <eoncardiocoupling/fsi_field_partition.hpp>
 #include <eonsim/fsi.hpp>
 #include <filesystem>
 #include <memory>
@@ -14,6 +15,7 @@ struct NativeFsiScalePair { double variable=0.,residual=0.; };
 struct NativeFsiFieldScales {
     NativeFsiScalePair fluid_velocity,fluid_pressure,mesh_displacement,solid_velocity;
 };
+enum class NativeFsiSparseInverse { none,petsc_lu,native_fieldsplit };
 struct NativeFsiFieldActions {
     Vector state;
     std::vector<eonsim::FsiExternalFieldKind> field_kinds;
@@ -23,6 +25,8 @@ struct NativeFsiFieldActions {
     // Freeze these scales once at the window predictor and reuse during
     // Newton and line search. Does not accept the field or rerun assembly.
     FullFieldInitial scaled_initial(const NativeFsiFieldScales&) const;
+    // Native independent row groups, in canonical storage order.
+    linearization::FsiFieldPartition field_partition() const;
 };
 // Native MPI-collective, ordered fixed/fixed-normal ALE pressure ports.
 // BE, variable-step BDF2 and generalized-alpha discrete transport histories.
@@ -76,6 +80,8 @@ public:
     // are destroyed and execute their callbacks on the owner thread.
     NativeFsiFieldActions evaluate_sparse_field_actions(double t,double h,const Vector& pressure_pa,
         const Vector& state={},bool petsc_inverse=false) const;
+    NativeFsiFieldActions evaluate_sparse_field_actions(double t,double h,const Vector& pressure_pa,
+        const Vector& state,NativeFsiSparseInverse) const;
     Matrix trial_volume_jacobian() const override {return trial_jacobian_;}
     double trial_tangent_residual() const noexcept {return trial_tangent_residual_;}
     std::size_t trial_tangent_action_calls() const noexcept {return trial_action_calls_;}
@@ -106,7 +112,8 @@ private:
 
 // Operator storage and optional local inverse are solver choices, not
 // accepted-state physics. The original bool constructor remains compatible.
-enum class NativeFsiFieldOperator { dense_exact, dense_reference_lu, sparse_exact, sparse_petsc_lu };
+enum class NativeFsiFieldOperator { dense_exact, dense_reference_lu, sparse_exact, sparse_petsc_lu,
+                                    sparse_native_fieldsplit };
 // Explicit opt-in FullFieldModel bridge. Single-rank fixed-port held-pressure
 // BE reference; exact dense or CSR actions, optional bounded local inverse.
 // No adaptive endpoint error state or distributed nonlinear capability.

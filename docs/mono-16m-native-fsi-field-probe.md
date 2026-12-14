@@ -354,6 +354,34 @@ The same 2048-row reference bound remains. This is a single-rank
 sparse direct reference PC, not yet native four-field approximate
 FieldSplit/GAMG or a distributed solver. CI qualification is required.
 
+### MONO-17h3c: native four-field index sets and opt-in nested FieldSplit
+
+The read-only native probe independently checks semantic field membership
+against the native owned row sets before returning. The coupling header
+builds sorted disjoint velocity, pressure, ALE mesh displacement and
+solid velocity index sets, with full coverage and explicit empty-field
+rejection for the PC. Interface aliases are classified only once by
+their native independent representatives.
+
+A separate sparse-native-FieldSplit policy reuses EONSim's existing
+`configure_schur_solver` on the directly assembled serial AIJ A block.
+It uses the native multiplicative flow/mesh/structure split, nested
+velocity/pressure FULL Schur with SELFP, and native default GAMG child
+PCs. Local FGMRES solves to a strict original-CSR residual gate, with
+a distinct `eon_coupling_fsi_local_` PETSc prefix and no automatic
+MUMPS/dense fallback. The PC is lazy; exact actions never request it.
+The established sparse LU trajectory remains the default reference.
+
+The existing initial and restarted sparse probes compare the optional
+local FieldSplit inverse on the same direction/pressure-column/zero
+RHS against the already built dense factor; evidence records all four
+row counts, nonzeros and true residual/correction parity. No additional
+native nonlinear solve or duplicated reference trajectory is required.
+Core tests cover malformed field partitions. This is a bounded serial
+reference and native PC reuse; the actual iterative convergence and
+GAMG behavior require CI, and no MPI or large-scale performance claim
+is made.
+
 The existing single-rank BE tangent test now checks off-root centered
 directional A/C, independent pressure perturbations B/D, and no
 checkpoint publication. This does NOT constitute the 0D-1D-3D full-field

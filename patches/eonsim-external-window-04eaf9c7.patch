@@ -495,7 +495,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
          const double integration_dt=alpha_step?fluid_map.effective_dt():derivative.effective_dt;
          const double stabilization_dt=f.stabilization_time_scale.value_or(f.regular_tet_stabilization?dt:integration_dt);
          const double solid_dt=alpha_step?solid_map.effective_dt():derivative.effective_dt;
-@@ -617,6 +848,160 @@
+@@ -617,6 +848,173 @@
 +
 +        // Freeze the actual native stage before any inner SNES solve.
 +        // Probe returns here; external acceptance reuses the same native
@@ -525,6 +525,19 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
 +                    e.field_kinds.push_back(K::solid_velocity);
 +                else throw std::runtime_error("Unsupported native independent field kind");
 +            }
++            // Independently compare semantic classification to the actual
++            // native owned row sets used by the FSI FieldSplit solver.
++            std::map<std::string,std::vector<PetscInt>> fields{
++                {"velocity",{}},{"pressure",{}},{"mesh",{}},{"structure",{}}};
++            for(std::size_t i=0;i<n;++i){
++                using K=FsiExternalFieldKind;
++                const auto kind=e.field_kinds[i];
++                const char* name=kind==K::fluid_velocity?"velocity":kind==K::fluid_pressure?"pressure":
++                    kind==K::mesh_displacement?"mesh":"structure";
++                fields.at(name).push_back(layout.begin+static_cast<PetscInt>(i));
++            }
++            if(layout.begin!=0||layout.owned!=layout.global||fields!=layout.fields)
++                throw std::runtime_error("Native semantic field indices differ from owned FSI fields");
 +            auto check=[](const std::vector<double>& v){
 +                if(!std::all_of(v.begin(),v.end(),[](double x){return std::isfinite(x);}))
 +                    throw std::runtime_error("Nonfinite native field probe receipt");
@@ -656,7 +669,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
          };
          NonlinearAssemblyPhases phases;
          phases.step=step;
-@@ -676,6 +1061,15 @@
+@@ -676,6 +1074,15 @@
          }
          const double solve_start=phase_clock();
          try {
@@ -673,7 +686,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
 +            }else solved=system.solve(config.solver,accepted,{}, {},assemble,phases);
              solve_end=phase_clock();
              if(execution.verify_projection_action) {
-@@ -833,6 +1227,291 @@
+@@ -833,6 +1240,291 @@
                  for(double value:support_history) if(!std::isfinite(value))
                      throw std::runtime_error("Nonfinite FSI wall support history");
              }
@@ -965,7 +978,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
              body_power=Elastic?global[3]:(trial.balance+trial.fluid_force)*solved.values[reduced.body_local];
          } catch(const StepRejected& error) {
              clock.reject(error.what());
-@@ -841,6 +1520,7 @@
+@@ -841,6 +1533,7 @@
          }
          // No retry scope spans a commit, checkpoint or output publication.
          trial.commit(accepted_state,clock,next_reduced,next_physical,rcr_trial.state);
@@ -973,7 +986,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
          result.fluid_force=trial.fluid_force;
          result.balance=trial.balance;
          result.position=trial.position;
-@@ -935,6 +1615,10 @@
+@@ -935,6 +1628,10 @@
          if(history.is_open()) history.close();
          if(pressure_history.is_open()) pressure_history.close();
      });
@@ -984,7 +997,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
      if(snapshot_step!=clock.step) output_stage(comm,"final snapshot",snapshot);
      return result;
  }
-@@ -942,4 +1626,78 @@
+@@ -942,4 +1639,78 @@
  {
      return config.fsi.elastic?solve_fsi_impl<true>(comm,mesh,config):solve_fsi_impl<false>(comm,mesh,config);
  }

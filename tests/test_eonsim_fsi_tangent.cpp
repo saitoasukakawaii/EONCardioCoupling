@@ -68,6 +68,15 @@ void verify_sparse_fields(const EonSimFsiAdapter& model,double t,double h,const 
     }
     rhs.emplace_back(n,0.);
     const auto copied=inverse.actions;
+    // The actual native nested FieldSplit option is a separate local
+    // iterative inverse, not a change to the MUMPS reference trajectory.
+    auto split=model.evaluate_sparse_field_actions(t,h,p,dense.state,NativeFsiSparseInverse::native_fieldsplit);
+    const auto partition=split.field_partition();
+    li::validate_fsi_field_partition(partition,n);
+    require(split.actions.A(direction)==av&&bool(split.actions.solve_A),"native FieldSplit exact action parity");
+    std::ofstream split_evidence(root/"external_fieldsplit_inverse.csv",t==0.?std::ios::trunc:std::ios::app);
+    if(t==0.)split_evidence<<"accepted_step,rhs,velocity_rows,pressure_rows,mesh_rows,structure_rows,nnz,rhs_norm,true_residual,limit,dense_error,dense_norm\n";
+    split_evidence<<std::setprecision(17);require(bool(split_evidence),"native FieldSplit evidence open");
     for(std::size_t k=0;k<rhs.size();++k){
         const auto answer=li::checked_internal_solve(inverse.actions,rhs[k]);
         const auto expected=reference.solve(rhs[k]);
@@ -88,7 +97,17 @@ void verify_sparse_fields(const EonSimFsiAdapter& model,double t,double h,const 
         }
         evidence<<model.accepted_step()<<','<<k<<','<<n<<','<<a.values.size()<<','<<rn<<','
                 <<err<<','<<limit<<','<<delta<<','<<dn<<'\n';
+        const auto iterative=li::checked_internal_solve(split.actions,rhs[k]);
+        auto raw=actions.actions.A(iterative);Vector change(n);
+        for(std::size_t i=0;i<n;++i){raw[i]-=rhs[k][i];change[i]=iterative[i]-expected[i];}
+        const double sr=li::action_norm(raw),sd=li::action_norm(change);
+        const double slimit=split.actions.solve_absolute_tol+split.actions.solve_relative_tol*rn;
+        require(sr<=slimit&&sd<=1e-7+1e-6*dn,"native nested FieldSplit inverse vs dense reference");
+        split_evidence<<model.accepted_step()<<','<<k;
+        for(const auto& field:partition)split_evidence<<','<<field.size();
+        split_evidence<<','<<a.values.size()<<','<<rn<<','<<sr<<','<<slimit<<','<<sd<<','<<dn<<'\n';
     }
+    split_evidence.close();require(bool(split_evidence),"native FieldSplit evidence write");
     bool refused=false;
     try{(void)copied.solve_A(Vector(n+1));}catch(const std::invalid_argument&){refused=true;}
     require(refused,"sparse inverse must reject wrong RHS size");

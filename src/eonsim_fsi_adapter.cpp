@@ -377,6 +377,13 @@ NativeFsiFieldActions EonSimFsiAdapter::evaluate_field_actions(double t,double h
     return out;
 }
 NativeFsiFieldActions EonSimFsiAdapter::evaluate_sparse_field_actions(double t,double h,const Vector& p,const Vector& state,bool petsc_inverse)const{
+    return evaluate_sparse_field_actions(t,h,p,state,petsc_inverse?NativeFsiSparseInverse::petsc_lu:
+        NativeFsiSparseInverse::none);
+}
+NativeFsiFieldActions EonSimFsiAdapter::evaluate_sparse_field_actions(double t,double h,const Vector& p,const Vector& state,NativeFsiSparseInverse policy)const{
+    if(policy!=NativeFsiSparseInverse::none&&policy!=NativeFsiSparseInverse::petsc_lu&&
+       policy!=NativeFsiSparseInverse::native_fieldsplit)
+        throw std::invalid_argument("Unknown native FSI sparse inverse policy");
     auto e=evaluate_fields(t,h,p,state,false,true);
     NativeFsiFieldActions out;
     out.state=std::move(e.state);out.field_kinds=std::move(e.field_kinds);
@@ -387,12 +394,29 @@ NativeFsiFieldActions EonSimFsiAdapter::evaluate_sparse_field_actions(double t,d
     out.actions=linearization::make_shared_csr_full_field_actions(
         std::move(e.residual),std::move(e.inward_volume_m3),csr,
         std::move(e.B),std::move(e.C),std::move(e.D));
-    if(petsc_inverse){
-        out.actions.solve_A=detail::make_fsi_sparse_inverse(csr,out.state.size());
+    if(policy!=NativeFsiSparseInverse::none){
+        std::optional<linearization::FsiFieldPartition> fields;
+        if(policy==NativeFsiSparseInverse::native_fieldsplit)fields=out.field_partition();
+        out.actions.solve_A=detail::make_fsi_sparse_inverse(csr,out.state.size(),std::move(fields));
         out.actions.solve_absolute_tol=detail::FsiSparseInverse::absolute_tol;
         out.actions.solve_relative_tol=detail::FsiSparseInverse::relative_tol;
     }
     return out;
+}
+linearization::FsiFieldPartition NativeFsiFieldActions::field_partition() const{
+    using Kind=eonsim::FsiExternalFieldKind;
+    using Group=linearization::FsiFieldGroup;
+    if(state.size()!=field_kinds.size()||state.empty())
+        throw std::invalid_argument("Invalid native FSI field partition shape");
+    std::vector<Group> groups;groups.reserve(field_kinds.size());
+    for(const auto kind:field_kinds)switch(kind){
+        case Kind::fluid_velocity: groups.push_back(Group::velocity);break;
+        case Kind::fluid_pressure: groups.push_back(Group::pressure);break;
+        case Kind::mesh_displacement: groups.push_back(Group::mesh);break;
+        case Kind::solid_velocity: groups.push_back(Group::structure);break;
+        default: throw std::invalid_argument("Unknown native FSI field partition kind");
+    }
+    return linearization::make_fsi_field_partition(groups);
 }
 FullFieldInitial NativeFsiFieldActions::scaled_initial(const NativeFsiFieldScales& s) const{
     const auto positive=[](double v){return std::isfinite(v)&&v>0.;};
@@ -547,7 +571,7 @@ EonSimFsiFullFieldAdapter::EonSimFsiFullFieldAdapter(const EonSimFsiAdapter& mod
     native_(model.clone()),scales_(scales),operator_policy_(policy){
     using Kind=NativeFsiFieldOperator;
     if(policy!=Kind::dense_exact&&policy!=Kind::dense_reference_lu&&
-       policy!=Kind::sparse_exact&&policy!=Kind::sparse_petsc_lu)
+       policy!=Kind::sparse_exact&&policy!=Kind::sparse_petsc_lu&&policy!=Kind::sparse_native_fieldsplit)
         throw std::invalid_argument("Unknown native FSI operator policy");
     if(!model.supports_external_fields())
         throw std::invalid_argument("Native FSI full-field bridge requires single-rank fixed-port BE");
@@ -578,7 +602,8 @@ FullFieldInitial EonSimFsiFullFieldAdapter::field_initial(double t,double h)cons
     }
     try{
         const bool sparse=operator_policy_==NativeFsiFieldOperator::sparse_exact||
-                          operator_policy_==NativeFsiFieldOperator::sparse_petsc_lu;
+                          operator_policy_==NativeFsiFieldOperator::sparse_petsc_lu||
+                          operator_policy_==NativeFsiFieldOperator::sparse_native_fieldsplit;
         auto e=native().evaluate_fields(t,h,p,{},false,sparse);
         NativeFsiFieldActions descriptor;
         descriptor.state=std::move(e.state);descriptor.field_kinds=std::move(e.field_kinds);
@@ -595,6 +620,8 @@ linearization::DomainActions EonSimFsiFullFieldAdapter::field_linearization(
             case Kind::dense_reference_lu: return native().evaluate_field_actions(t,h,w.end_pa,x,true).actions;
             case Kind::sparse_exact: return native().evaluate_sparse_field_actions(t,h,w.end_pa,x,false).actions;
             case Kind::sparse_petsc_lu: return native().evaluate_sparse_field_actions(t,h,w.end_pa,x,true).actions;
+            case Kind::sparse_native_fieldsplit: return native().evaluate_sparse_field_actions(
+                t,h,w.end_pa,x,NativeFsiSparseInverse::native_fieldsplit).actions;
         }
         throw std::logic_error("Invalid native FSI operator policy");
     }catch(const eonsim::StepRejected& e){throw TrialFailure(std::string("Native FSI field trial rejected: ")+e.what());}

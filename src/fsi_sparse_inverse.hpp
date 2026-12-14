@@ -1,13 +1,18 @@
 #pragma once
 #include <eoncardiocoupling/csr_field.hpp>
 #include "petsc_solver.hpp"
+#include <eoncardiocoupling/fsi_field_partition.hpp>
+#include <eonsim/schur_solver.hpp>
+#include <optional>
 
 namespace eon::cardio::coupling::detail {
 // Owner-thread-only, immutable bounded native CSR with a lazily initialized
-// PETSc sparse direct reference inverse. Retire all receipts before Finalize.
+// PETSc sparse direct or native nested FieldSplit iterative inverse.
+// Retire all receipts before Finalize.
 class FsiSparseInverse {
     std::shared_ptr<const linearization::CsrFieldMatrix> matrix_;
     std::size_t n_;
+    std::optional<linearization::FsiFieldPartition> fields_;
     std::once_flag once_;
     std::unique_ptr<PetscSolveObjects> factor_;
 
@@ -32,28 +37,55 @@ class FsiSparseInverse {
         }
         petsc_check(MatAssemblyBegin(next->A,MAT_FINAL_ASSEMBLY),"FSI sparse MatAssemblyBegin");
         petsc_check(MatAssemblyEnd(next->A,MAT_FINAL_ASSEMBLY),"FSI sparse MatAssemblyEnd");
-        PetscBool available=PETSC_FALSE;
-        petsc_check(MatGetFactorAvailable(next->A,MATSOLVERMUMPS,MAT_FACTOR_LU,&available),
-                    "FSI sparse MatGetFactorAvailable");
-        if(!available)throw TrialFailure("Native sparse reference PC requires PETSc MUMPS LU");
         petsc_check(MatCreateVecs(next->A,&next->x,&next->b),"FSI sparse MatCreateVecs");
         petsc_check(KSPCreate(PETSC_COMM_SELF,&next->ksp),"FSI sparse KSPCreate");
         petsc_check(KSPSetOperators(next->ksp,next->A,next->A),"FSI sparse KSPSetOperators");
-        petsc_check(KSPSetType(next->ksp,KSPPREONLY),"FSI sparse KSPPREONLY");
-        PC pc=nullptr;
-        petsc_check(KSPGetPC(next->ksp,&pc),"FSI sparse KSPGetPC");
-        petsc_check(PCSetType(pc,PCLU),"FSI sparse PCLU");
-        petsc_check(PCFactorSetMatSolverType(pc,MATSOLVERMUMPS),"FSI sparse MUMPS");
+        if(fields_){
+            eonsim::AlgebraLayout layout;
+            layout.owned=layout.global=n;layout.begin=0;
+            for(std::size_t k=0;k<fields_->size();++k){
+                auto& indices=layout.fields[linearization::fsi_field_names[k]];
+                for(auto row:(*fields_)[k])indices.push_back(petsc_index(row));
+            }
+            // The existing native FSI configuration owns the nested
+            // flow(u/p Schur)/mesh/structure topology and child GAMG setup.
+            petsc_check(KSPSetOptionsPrefix(next->ksp,"eon_coupling_fsi_local_"),"FSI local prefix");
+            petsc_check(KSPSetType(next->ksp,KSPFGMRES),"FSI local FGMRES");
+            try{eonsim::configure_schur_solver(PETSC_COMM_SELF,next->ksp,layout,next->A);}
+            catch(const std::runtime_error& ex){throw TrialFailure(std::string("Native FSI FieldSplit setup: ")+ex.what());}
+            KSPType method=nullptr;PC pc=nullptr;PCType type=nullptr;
+            petsc_check(KSPGetType(next->ksp,&method),"FSI local method");
+            petsc_check(KSPGetPC(next->ksp,&pc),"FSI local PC");
+            petsc_check(PCGetType(pc,&type),"FSI local PC type");
+            if(!method||std::string(method)!=KSPFGMRES||!type||std::string(type)!=PCFIELDSPLIT)
+                throw TrialFailure("Native FSI local solver policy was overridden");
+            petsc_check(KSPSetPCSide(next->ksp,PC_RIGHT),"FSI local right PC");
+            petsc_check(KSPSetNormType(next->ksp,KSP_NORM_UNPRECONDITIONED),"FSI local norm");
+            petsc_check(KSPGMRESSetRestart(next->ksp,std::min<PetscInt>(n,50)),"FSI local restart");
+            petsc_check(KSPSetTolerances(next->ksp,1e-10,1e-14,PETSC_DEFAULT,300),"FSI local tolerances");
+        }else{
+            PetscBool available=PETSC_FALSE;
+            petsc_check(MatGetFactorAvailable(next->A,MATSOLVERMUMPS,MAT_FACTOR_LU,&available),
+                        "FSI sparse MatGetFactorAvailable");
+            if(!available)throw TrialFailure("Native sparse reference PC requires PETSc MUMPS LU");
+            petsc_check(KSPSetType(next->ksp,KSPPREONLY),"FSI sparse KSPPREONLY");
+            PC pc=nullptr;
+            petsc_check(KSPGetPC(next->ksp,&pc),"FSI sparse KSPGetPC");
+            petsc_check(PCSetType(pc,PCLU),"FSI sparse PCLU");
+            petsc_check(PCFactorSetMatSolverType(pc,MATSOLVERMUMPS),"FSI sparse MUMPS");
+        }
         petsc_check(KSPSetInitialGuessNonzero(next->ksp,PETSC_FALSE),"FSI sparse zero initial guess");
         petsc_check(KSPSetUp(next->ksp),"FSI sparse KSPSetUp");
         factor_=std::move(next);
     }
 public:
     static constexpr double absolute_tol=1e-12,relative_tol=1e-9;
-    FsiSparseInverse(std::shared_ptr<const linearization::CsrFieldMatrix> a,std::size_t n):
-        matrix_(std::move(a)),n_(n){
+    FsiSparseInverse(std::shared_ptr<const linearization::CsrFieldMatrix> a,std::size_t n,
+        std::optional<linearization::FsiFieldPartition> fields={}):
+        matrix_(std::move(a)),n_(n),fields_(std::move(fields)){
         if(!matrix_||n_==0||n_>2048)throw std::invalid_argument("Native FSI sparse inverse reference bound");
         linearization::validate_csr_field(n_,matrix_->row_offsets,matrix_->column_indices,matrix_->values);
+        if(fields_)linearization::validate_fsi_field_partition(*fields_,n_);
     }
     Vector solve(const Vector& rhs){
         if(rhs.size()!=n_)throw std::invalid_argument("Native FSI sparse inverse RHS shape");
@@ -69,7 +101,13 @@ public:
         petsc_check(KSPSolve(z.ksp,z.b,z.x),"FSI sparse KSPSolve");
         KSPConvergedReason reason;
         petsc_check(KSPGetConvergedReason(z.ksp,&reason),"FSI sparse convergence reason");
-        if(reason<=0)throw TrialFailure("Native FSI sparse LU did not converge");
+        if(reason<=0)throw TrialFailure("Native FSI sparse inverse did not converge");
+        if(fields_){
+            PetscInt iterations=0;
+            petsc_check(KSPGetIterationNumber(z.ksp,&iterations),"FSI local iterations");
+            if(iterations<0||(linearization::action_norm(rhs)>1e-14&&iterations==0))
+                throw TrialFailure("Native FSI local FGMRES iteration receipt missing");
+        }
         Vector x(n_);
         const PetscScalar* src=nullptr;
         petsc_check(VecGetArrayRead(z.x,&src),"FSI sparse solution array");
@@ -91,8 +129,9 @@ public:
     }
 };
 inline linearization::LinearAction make_fsi_sparse_inverse(
-    std::shared_ptr<const linearization::CsrFieldMatrix> csr,std::size_t n){
-    auto inverse=std::make_shared<FsiSparseInverse>(std::move(csr),n);
+    std::shared_ptr<const linearization::CsrFieldMatrix> csr,std::size_t n,
+    std::optional<linearization::FsiFieldPartition> fields={}){
+    auto inverse=std::make_shared<FsiSparseInverse>(std::move(csr),n,std::move(fields));
     return [inverse](const Vector& rhs){return inverse->solve(rhs);};
 }
 } // namespace eon::cardio::coupling::detail
