@@ -1,0 +1,72 @@
+name: Published external native 0D-1D RCR
+on:
+  pull_request:
+    paths:
+      - 'validation/boileau_native_coupler.cpp'
+      - 'validation/run_boileau_external.py'
+      - '.github/workflows/boileau-external-rcr.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  author-data:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONCardio1D
+          ref: bdcadfe75d8cf5201c5008143ec2ad5d664f0e71
+          path: upstream-cardio1d
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y python3-numpy python3-yaml
+      - run: |
+          /usr/bin/python3 upstream-cardio1d/validation/literature/fetch_boileau.py author-data
+          /usr/bin/python3 upstream-cardio1d/validation/literature/assemble_boileau.py author-data author-data/derived.zip
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: original-boileau-archive
+          path: author-data/
+          if-no-files-found: warn
+  external-rcr:
+    needs: author-data
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        benchmark: [2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONCardio1D
+          ref: bdcadfe75d8cf5201c5008143ec2ad5d664f0e71
+          path: upstream-cardio1d
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONCardio0D
+          ref: 01d285332ca03dda19558f3aeb7b230e3ce13f57
+          path: upstream-cardio0d
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: original-boileau-archive
+          path: author-data
+      - run: sudo apt-get update && sudo apt-get install -y gfortran libeigen3-dev libfftw3-dev libyaml-cpp-dev libjsoncpp-dev pkg-config python3-numpy python3-yaml
+      - run: |
+          cmake -S . -B build-paper -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DEON_COUPLING_BOILEAU_VALIDATION=ON -DEON_CARDIO1D_SOURCE_DIR="$PWD/upstream-cardio1d" -DEON_CARDIO0D_SOURCE_DIR="$PWD/upstream-cardio0d" -DHREATS_NATIVE=OFF -DHREATS_STRICT_FP=ON -DUSE_OpenMP=OFF -DUSE_TRANSPORT=OFF -DUSE_ADIOS2=OFF -DEONCARDIO1D_ALLOW_FETCH_DEPS=OFF
+          cmake --build build-paper --target eon-boileau-coupler --parallel 2
+      - name: New external coupling trajectories and strict independent acceptance
+        env:
+          BENCHMARK: ${{ matrix.benchmark }}
+        run: |
+          /usr/bin/python3 validation/run_boileau_external.py --upstream upstream-cardio1d --cardio0d upstream-cardio0d --author author-data --benchmark "$BENCHMARK" --executable build-paper/eon-boileau-coupler --output evidence --timeout 1500
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: external-rcr-boileau-${{ matrix.benchmark }}
+          path: evidence/
+          if-no-files-found: warn
