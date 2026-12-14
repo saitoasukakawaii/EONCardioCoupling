@@ -26,8 +26,8 @@ public:
         Vector v{g*(w.end_pa[0]-pressure),.6*g*(w.end_pa[1]-pressure-20.)};
         li::DomainBlock b{{a-x_-(v[0]+v[1])/V},v,{{1.+1.6*g*slope/V}},
             {{-g/V,-.6*g/V}},{{-g*slope},{-.6*g*slope}},{{g,0.},{0.,.6*g}}};
-        // Deliberately forbid inverse on dense full-field path.
-        auto d=li::make_dense_actions(std::move(b));d.solve_A=[](const Vector&)->Vector{throw std::logic_error("Unexpected internal inverse");};return d;
+        // No factorization or inverse is needed on the dense full-field path.
+        return li::make_dense_full_field_actions(std::move(b));
     }
     Vector accept_field(double t,double h,const Vector& x,const PressureWaveform& w)override{
         auto d=field_linearization(t,h,x,w);
@@ -196,13 +196,13 @@ int main()try{
     test_adaptive();
     test_restart_retry();
     // A=0 (cannot condense) but the full two-by-two system is invertible.
-    li::DomainActions a,b;
-    a.residual={-2.};a.volume={-4.};
-    a.A=[](const Vector&){return Vector{0.};};
-    a.B=[](const Vector& x){return x;};a.C=[](const Vector& x){return x;};
-    a.D=[](const Vector&){return Vector{0.};};
-    const auto empty=[](const Vector&){return Vector{};};
-    b.volume={0.};b.A=empty;b.B=empty;b.C=[](const Vector&){return Vector{0.};};b.D=[](const Vector& x){return x;};
+    const li::DomainBlock singular{{-2.},{-4.},{{0.}},{{1.}},{{1.}},{{0.}}};
+    const auto a=li::make_dense_full_field_actions(singular);
+    const auto b=li::make_dense_full_field_actions({{},{0.},{},{},{{}},{{1.}}});
+    require(!a.solve_A&&!b.solve_A,"Full-field-only actions must not factor A");
+    bool singular_rejected=false;
+    try{(void)li::make_dense_actions(singular);}catch(const TrialFailure&){singular_rejected=true;}
+    require(singular_rejected,"Condensed dense reference must reject singular A");
     li::FullFieldOperator op({a,b},{{0},{0}},1,{{{0.},{2.},{3.}},{{},{},{}}},5.,7.);
     auto z=li::solve_full_field(op);auto dx=op.correction(z.direction);
     near(dx.pressure_pa[0],2.,1e-12);near(dx.state[0][0],2.,1e-12);
