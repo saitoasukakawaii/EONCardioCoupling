@@ -3,6 +3,7 @@
 #include <eoncardiocoupling/cardio1d_adapter.hpp>
 #include <eoncardiocoupling/storage_port.hpp>
 #include "multiscale_periodic.hpp"
+#include "multiscale_options.hpp"
 #include <yaml-cpp/yaml.h>
 #include <algorithm>
 #include <cmath>
@@ -17,12 +18,14 @@ using namespace eon::cardio::coupling;
 namespace fs=std::filesystem;
 void check(bool ok,const char* message){if(!ok)throw std::invalid_argument(message);}
 int main(int argc,char** argv)try{
+    if(argc==2&&std::string(argv[1])=="--coupling-options-version"){std::cout<<"EON_MULTISCALE_CONTROLS_1\n";return 0;}
     check(argc==3,"usage: eon-multiscale manifest.json output-directory");
     const auto doc=YAML::LoadFile(argv[1]), s=doc["settings"], ds=doc["domains"], js=doc["junctions"];
     check(doc["version"].as<int>()==1&&ds.IsSequence()&&js.IsSequence()&&ds.size()>1&&ds.size()<=256&&js.size()>0&&js.size()<=512,"manifest shape");
     const double end=s["duration_s"].as<double>(),dt=s["macro_dt_s"].as<double>(),sub=s["max_0d_dt_s"].as<double>();
     const auto stride=s["field_stride"].as<std::size_t>();
     check(std::isfinite(end)&&std::isfinite(dt)&&std::isfinite(sub)&&end>0&&dt>0&&sub>0&&end/dt<=100000&&stride>0,"time settings");
+    const auto options=multiscale_options(s,static_cast<bool>(s["periodic"]));
     std::vector<std::unique_ptr<Model>> models;
     std::vector<eon::cardio::Config> zero_configs;
     std::vector<std::size_t> config_index;
@@ -71,7 +74,7 @@ int main(int argc,char** argv)try{
     check(!fs::exists(out)||fs::is_empty(out),"output directory must be new or empty");
     fs::create_directories(out);
     if(s["periodic"]){
-        run_multiscale_periodic(c,junctions,ds,s,out,zero_configs,config_index);
+        run_multiscale_periodic(c,junctions,ds,s,out,zero_configs,config_index,options);
         return 0;
     }
     std::ofstream interfaces(out/"interfaces.csv"), fields(out/"fields.csv"), lumped(out/"lumped.csv"), ledger(out/"ledger.csv"), exchanges(out/"exchanges.csv");
@@ -116,8 +119,9 @@ int main(int argc,char** argv)try{
             }
         }
     };
-    Options options;options.parallel_models=1;options.waveform=Waveform::held;
     std::size_t count=0,windows=static_cast<std::size_t>(std::ceil(end/dt));
+    std::size_t rejected=0,substeps=0,max_newton=0,linear_iterations=0;
+    double last_dt=0.,last_residual=0.;std::size_t worst_j=0;
     sample();
     for(std::size_t k=1;k<=windows;++k){
         const double target=end*(static_cast<double>(k)/windows);
@@ -125,7 +129,13 @@ int main(int argc,char** argv)try{
             check(++count<=200000,"accepted step budget");
             const auto before=inventory();std::vector<double> ex;
             for(std::size_t i=0;i<ds.size();++i)ex.push_back(external(i));
-            double h=target-c.time_s();auto r=c.step_with_retry(h,std::min(h,1e-9),options,18);
+            double h=target-c.time_s();StepReport r;
+            try{r=c.step_with_retry(h,std::min(h,1e-9),options,18);}
+            catch(const TrialFailure& e){std::ostringstream msg;msg<<std::setprecision(17)<<"Transient coupling failure at t="<<c.time_s()<<" requested_dt="<<h<<": "<<e.what();throw TrialFailure(msg.str());}
+            rejected+=r.rejected_steps;max_newton=std::max(max_newton,r.newton_iterations);linear_iterations+=r.linear_iterations;last_dt=r.end_s-r.start_s;
+            last_residual=0.;worst_j=0;
+            for(std::size_t j=0;j<r.junction_volume_residual_m3.size();++j){const double a=std::abs(r.junction_volume_residual_m3[j]);if(a>last_residual){last_residual=a;worst_j=j;}}
+            for(std::size_t i=0;i<ds.size();++i)if(auto* a=dynamic_cast<const Cardio1DAdapter*>(&c.model(i)))substeps+=a->last_native_substeps();
             const auto after=inventory();check(r.end_s<=target&&r.end_s>r.start_s,"invalid accepted clock");
             for(std::size_t j=0;j<junctions.size();++j)
                 interfaces<<r.end_s<<','<<junctions[j].name<<','<<r.pressure_pa.at(j)<<','<<r.junction_volume_residual_m3.at(j)<<','<<r.newton_iterations<<','<<r.rejected_steps<<'\n';
@@ -138,6 +148,7 @@ int main(int argc,char** argv)try{
             }
         }
         if(k%stride==0||k==windows)sample();
+        std::cout<<std::setprecision(17)<<"eon_diag transient "<<k<<' '<<windows<<' '<<count<<' '<<rejected<<' '<<c.time_s()<<' '<<last_dt<<' '<<substeps<<' '<<max_newton<<' '<<linear_iterations<<' '<<worst_j<<' '<<last_residual<<std::endl;
         std::cout<<"progress "<<k<<'/'<<windows<<std::endl;
     }
     check(c.time_s()==end,"incomplete time horizon");
