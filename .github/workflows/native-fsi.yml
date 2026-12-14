@@ -144,6 +144,7 @@ jobs:
             build-fsi/tangent1/external_material.csv
             build-fsi/tangent1/external_recovery.csv
             build-fsi/tangent1/external_full_field_rollback.csv
+            build-fsi/tangent1/external_full_field_newton.csv
             build-fsi/external_energy_audit.json
             build-fsi/tangent_audit.json
             build-fsi/tangent_*_audit.json

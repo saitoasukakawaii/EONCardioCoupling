@@ -208,6 +208,30 @@ commit inside the generic global transaction, not a full nonlinear
 required; two acceptance replays and read-only native assembly are added.
 The existing native test exports a two-row rollback receipt.
 
+### MONO-17g2: unseeded simultaneous nonlinear Newton reference
+
+The native two-port BE tangent fixture now also solves the actual
+simultaneous internal FSI field and two junction pressures from the
+native accepted-history predictor. Two independent algebraic
+`HeldResistorField` test peers expose the exact held-pressure relation
+`V=h(p-p_res)/R` with no internal unknowns. No solved endpoint is
+injected into this Newton solve. The already executed condensed
+FSI/resistor ring provides the independent numerical solution reference;
+it is not rerun. The bounded dense full-field correction uses exact
+A/B/C/D actions with no internal inverse or Schur PC.
+
+The regression requires nonzero Newton/linear iterations, a nontrivial
+field update, the strict native residual gate and exactly one isolated
+native generation on global acceptance. It compares all independent
+field coordinates and both pressures/port exchanges against the
+condensed result, independently checks resistor inventory and actual
+junction balance, and reloads the committed whole-coupler checkpoint
+without advancing another window. The raw two-port CSV retains
+iteration, residual, pressure and exchange evidence. Native CI must
+qualify the specified fixture tolerances. This is a single-rank,
+fixed-port, BE native FSI plus algebraic 0D boundary reference, not
+native branching 1D/3D or distributed nonlinear qualification.
+
 The existing single-rank BE tangent test now checks off-root centered
 directional A/C, independent pressure perturbations B/D, and no
 checkpoint publication. This does NOT constitute the 0D-1D-3D full-field

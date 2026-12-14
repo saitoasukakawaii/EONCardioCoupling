@@ -12,6 +12,7 @@
 #include <limits>
 #include <iterator>
 #include <map>
+#include <locale>
 #include <sstream>
 using namespace eon::cardio::coupling;
 namespace fs=std::filesystem;
@@ -283,6 +284,162 @@ void verify_full_field_rollback(const EonSimFsiAdapter& predecessor,const Vector
        <<"later_domain_reject,1,1,0\n"
        <<"subsequent_valid_transaction,1,1,1\n";
     out.close();require(bool(out),"full-field rollback receipt write");
+}
+// Independent algebraic held-pressure resistor, matching the existing
+// condensed Resistor fixture but exposing exact full-field actions.
+// No internal solve or reference endpoint is used as a predictor.
+class HeldResistorField final:public FullFieldModel{
+    double resistance_,reservoir_,time_=0.,inventory_=0.;
+    void validate(double t,double h,const Vector& x,const PressureWaveform& w)const{
+        validate_checkpoint_time(t);
+        if(!std::isfinite(h)||h<=0.||!std::isfinite(t+h)||t+h<=t||
+           !x.empty()||w.kind!=Waveform::held||w.start_pa!=w.end_pa||
+           w.end_pa.size()!=1||!std::isfinite(w.end_pa[0]))
+            throw std::invalid_argument("Held resistor full-field command");
+    }
+public:
+    HeldResistorField(double r,double p):resistance_(r),reservoir_(p){
+        if(!std::isfinite(r)||r<=0.||!std::isfinite(p))
+            throw std::invalid_argument("Held resistor configuration");
+    }
+    std::size_t port_count()const noexcept override{return 1;}
+    std::unique_ptr<Model> clone()const override{return std::make_unique<HeldResistorField>(*this);}
+    Vector advance(double,double,const Vector&)override{throw std::logic_error("unexpected condensed resistor solve");}
+    FullFieldInitial field_initial(double t,double)const override{validate_checkpoint_time(t);return {};}
+    linearization::DomainActions field_linearization(double t,double h,const Vector& x,const PressureWaveform& w)const override{
+        validate(t,h,x,w);
+        const double v=h*((w.end_pa[0]-reservoir_)/resistance_);
+        return linearization::make_dense_full_field_actions({{},{v},{},{},{{}},{{h/resistance_}}});
+    }
+    Vector accept_field(double t,double h,const Vector& x,const PressureWaveform& w)override{
+        auto a=field_linearization(t,h,x,w);
+        const double next=inventory_+a.volume[0];
+        if(!std::isfinite(next))throw TrialFailure("nonfinite held resistor inventory");
+        inventory_=next;time_=t+h;return a.volume;
+    }
+    std::string checkpoint()const override{
+        std::ostringstream s;s.imbue(std::locale::classic());
+        s<<std::setprecision(std::numeric_limits<double>::max_digits10)
+         <<"HELD-R 1 "<<resistance_<<' '<<reservoir_<<' '<<time_<<' '<<inventory_;
+        return s.str();
+    }
+    void restore_checkpoint(const std::string& payload)override{
+        std::istringstream s(payload);s.imbue(std::locale::classic());
+        std::string magic;int version=0;double r=0.,p=0.,t=0.,v=0.;
+        if(!(s>>magic>>version>>r>>p>>t>>v)||magic!="HELD-R"||version!=1||
+           r!=resistance_||p!=reservoir_||!std::isfinite(t)||t<0.||!std::isfinite(v))
+            throw std::invalid_argument("Invalid held resistor checkpoint");
+        s>>std::ws;if(!s.eof())throw std::invalid_argument("Trailing held resistor checkpoint data");
+        time_=t;inventory_=v;
+    }
+    void validate_checkpoint_time(double t)const override{
+        if(t!=time_)throw std::invalid_argument("Held resistor clock");
+    }
+    double inventory()const noexcept{return inventory_;}
+};
+
+void verify_full_field_newton(const EonSimFsiAdapter& cold,const Coupler& condensed,
+    const StepReport& reference,const fs::path& root){
+    constexpr double h=.004;
+    const Vector p0{.2,.1};
+    require(cold.time_s()==0.&&reference.start_s==0.&&reference.end_s==h&&
+            condensed.time_s()==h,"full-field nonlinear fixture clock");
+    const NativeFsiFieldScales scales{{1.,1.},{1.,.01},{1.,.01},{1.,1.}};
+    const auto before=cold.checkpoint();
+    const auto& condensed_native=dynamic_cast<const EonSimFsiAdapter&>(condensed.model(0));
+    const auto reference_descriptor=condensed_native.checkpoint();
+    const auto make=[&]{
+        std::vector<std::unique_ptr<Model>> m;
+        m.push_back(std::make_unique<EonSimFsiFullFieldAdapter>(cold,scales));
+        m.push_back(std::make_unique<HeldResistorField>(100.,p0[0]));
+        m.push_back(std::make_unique<HeldResistorField>(100.,p0[1]));
+        return FullFieldCoupler(std::move(m),{{"p1",{{0,0},{1,0}},p0[0]},
+                                             {"p7",{{0,1},{2,0}},p0[1]}});
+    };
+    const auto count=[&]{
+        std::size_t n=0;
+        for(const auto& e:fs::directory_iterator(root/"trials"))
+            if(fs::is_regular_file(e.path()/"checkpoint"/"current"))++n;
+        return n;
+    };
+    auto full=make();
+    const auto& initial_backend=dynamic_cast<const EonSimFsiFullFieldAdapter&>(full.model(0));
+    const auto initial=initial_backend.field_initial(0.,h);
+    const auto generations=count();
+    FullFieldOptions o;
+    o.pressure_scale_pa=1.;o.flow_scale_m3_s=.01;
+    // More restrictive than the native fixture absolute field gate; the
+    // native acceptance independently reassembles each residual group.
+    o.internal_tol=5e-13;o.abs_flow_tol=1e-10;o.rel_flow_tol=1e-8;
+    o.linear.dense_limit=2050; // bounded native 2048 plus two pressure unknowns
+    o.linear.absolute_tol=1e-14;
+    const auto report=full.step(h,o);
+    require(report.newton_iterations>0&&report.linear_iterations>0&&report.matvecs>0&&
+            report.evaluations>=report.newton_iterations+1&&report.pc_applications==0&&
+            report.linear_true_residuals.size()==report.newton_iterations&&
+            report.max_scaled_internal_residual<=o.internal_tol,
+            "nonlinear full-field solve was not exercised");
+    require(full.time_s()==h&&report.field_state.size()==3&&
+            report.field_state[0].size()==initial.state.size()&&
+            report.field_state[1].empty()&&report.field_state[2].empty()&&
+            report.field_state[0]!=initial.state,
+            "full-field state must advance from native predictor");
+    require(count()==generations+1,"full-field probes must not publish native generations");
+    const auto& committed=dynamic_cast<const EonSimFsiFullFieldAdapter&>(full.model(0)).native();
+    require(committed.accepted_step()==1&&committed.time_s()==h&&
+            committed.trial_volume_jacobian().empty()&&committed.trial_tangent_action_calls()==0&&
+            committed.trial_tangent_pc_calls()==0&&committed.trial_tangent_iterations()==0,
+            "full-field acceptance unexpectedly returned condensed tangent evidence");
+    // Reuse the already executed condensed ring as an independent solution
+    // reference. These post-acceptance probes are read-only; neither solves.
+    const auto ref_state=condensed_native.evaluate_fields(h,h,reference.pressure_pa).state;
+    const auto actual=committed.evaluate_fields(h,h,report.pressure_pa).state;
+    require(actual==report.field_state[0]&&actual.size()==ref_state.size(),"accepted reduced field parity");
+    double field_error=0.,field_move=0.;
+    for(std::size_t i=0;i<actual.size();++i){
+        const double scale=initial.variable_scale.at(i);
+        field_error=std::max(field_error,std::abs(actual[i]-ref_state[i])/scale);
+        field_move=std::max(field_move,std::abs(actual[i]-initial.state[i])/scale);
+        require(std::abs(actual[i]-ref_state[i])<=scale*2e-6+1e-5*std::abs(ref_state[i]),
+                "full/condensed physical field mismatch");
+    }
+    require(field_move>1e-10,"nontrivial native field update missing");
+    std::ofstream out(root/"external_full_field_newton.csv");
+    out<<std::setprecision(17)
+       <<"tag,dt_s,initial_pressure_pa,full_pressure_pa,reference_pressure_pa,"
+         "full_fsi_in_m3,reference_fsi_in_m3,full_peer_in_m3,reference_peer_in_m3,"
+         "full_junction_residual_m3,full_newton_iterations,full_evaluations,"
+         "full_matvecs,max_scaled_internal_residual,max_scaled_field_error,max_scaled_field_update\n";
+    require(report.pressure_pa.size()==2&&reference.pressure_pa.size()==2&&
+            report.inward_volume_m3.size()==3&&reference.inward_volume_m3.size()==3,
+            "nonlinear full-field receipt shape");
+    for(std::size_t i=0;i<2;++i){
+        const auto& peer=dynamic_cast<const HeldResistorField&>(full.model(i+1));
+        const double vf=report.inward_volume_m3[0].at(i),vr=reference.inward_volume_m3[0].at(i);
+        const double vp=report.inward_volume_m3[i+1].at(0),vpr=reference.inward_volume_m3[i+1].at(0);
+        require(std::abs(report.pressure_pa[i]-reference.pressure_pa[i])<1e-6&&
+                std::abs(vf-vr)<1e-11&&std::abs(vp-vpr)<1e-11,
+                "full/condensed junction pressure or exchange mismatch");
+        require(vp==h*((report.pressure_pa[i]-p0[i])/100.)&&peer.inventory()==vp&&
+                std::abs(vf+vp)<=h*o.abs_flow_tol+o.rel_flow_tol*(std::abs(vf)+std::abs(vp))&&
+                report.junction_volume_residual_m3[i]==vf+vp,
+                "independent held resistor or committed junction ledger mismatch");
+        out<<(i==0?1:7)<<','<<h<<','<<p0[i]<<','<<report.pressure_pa[i]<<','<<reference.pressure_pa[i]
+           <<','<<vf<<','<<vr<<','<<vp<<','<<vpr<<','<<report.junction_volume_residual_m3[i]
+           <<','<<report.newton_iterations<<','<<report.evaluations<<','<<report.matvecs
+           <<','<<report.max_scaled_internal_residual<<','<<field_error<<','<<field_move<<'\n';
+    }
+    out.close();require(bool(out),"full-field nonlinear evidence write");
+    std::ostringstream saved;full.save_checkpoint(saved);
+    auto replay=make();std::istringstream input(saved.str());replay.load_checkpoint(input);
+    std::ostringstream roundtrip;replay.save_checkpoint(roundtrip);
+    require(roundtrip.str()==saved.str()&&replay.time_s()==h&&replay.pressure_pa()==report.pressure_pa&&
+            dynamic_cast<const EonSimFsiFullFieldAdapter&>(replay.model(0)).native().
+                evaluate_fields(h,h,report.pressure_pa).state==actual,
+            "nonlinear full-field accepted checkpoint did not restore");
+    require(count()==generations+1&&cold.checkpoint()==before&&
+            condensed_native.checkpoint()==reference_descriptor,
+            "full-field solve or restart changed reference accepted history");
 }
 int main(int argc,char** argv){
     if(argc<3)return 2;
@@ -723,6 +880,10 @@ int main(int argc,char** argv){
         for(std::size_t i=0;i<2;++i){
             require(std::abs(e.pressure_pa[i]-f.pressure_pa[i])<1e-6,"exact/FD outer pressure parity");
             require(std::abs(e.inward_volume_m3[0][i]-f.inward_volume_m3[0][i])<1e-11,"exact/FD outer volume parity");
+        }
+        if(mode=="be"&&size==1){
+            auto cold=make(false);
+            verify_full_field_newton(*cold,exact,e,root);
         }
         auto incompatible=exact_cfg;incompatible.time_integration.scheme=eonsim::TimeScheme::generalized_alpha;incompatible.fsi.svfsi_time_integration=true;
         bool refused=false;
