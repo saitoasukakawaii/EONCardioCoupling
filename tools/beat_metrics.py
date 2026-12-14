@@ -30,7 +30,7 @@ def ventricular_metrics(t, p, v, qin, qout):
 
 
 def self_test():
-    # An intentionally nonperiodic path: ejection is NOT volume excursion.
+    # An intentionally nonperiodic path with a known signed PV integral.
     t=[0.,.25,.5,1.]
     p=[5.,6.,8.,10.]
     v=[10.,12.,11.,9.]
@@ -43,8 +43,9 @@ def self_test():
               "pv_path_work_j":16.*PA_PER_MMHG*M3_PER_ML}
     if any(not math.isclose(r[k],x,rel_tol=1e-14,abs_tol=1e-14) for k,x in expected.items()):
         raise AssertionError("right-endpoint beat metrics mismatch")
-    # Different initial volume gives a volume excursion distinct from ejection.
-    if ventricular_metrics(t,p,[11.,13.,12.,11.],qi,[0.,0.,4.,2.])["ejection_ml"] != 2.:
+    # Filling, ejection and filling again: excursion 3 mL, ejection 1 mL.
+    r=ventricular_metrics(t,p,[10.,12.,11.,13.],[0.,8.,0.,4.],[0.,0.,4.,0.])
+    if r["ejection_ml"] != 1. or r["volume_excursion_ml"] != 3. or r["volume_balance_error_ml"] != 0.:
         raise AssertionError("ejection must integrate the actual valve flow")
     for bad in (([0.,.25,.25,1.],p,v,qi,qo),(t,p,v,qi,[0.,0.,-1.,4.]),
                 (t,p,[10.,float('nan'),11.,9.],qi,qo),(t,p,v,qi,qo[:-1])):
