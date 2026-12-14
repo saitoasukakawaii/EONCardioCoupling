@@ -1,0 +1,53 @@
+{
+  "archive_sha256": "811f2a6095ade495a3a1034b9ad2887a651dd9a26d4f3799be53bd8d4077e24e",
+  "artifact_id": 16743127761,
+  "input_sha256": {
+    "native_refinement_fields.csv": "cdbfc953621ac4cc29fef3cace8ebb854fcf5240e7e220404a73423dd6a7ab9b",
+    "native_refinement_ledger.csv": "43fc91b65b31d65c41f83ff0170f1bfabac77b3cd30e46aace518162e8d5a81b"
+  },
+  "results": {
+    "max_field_inventory_error_m3": 4.235164736271502e-22,
+    "max_junction_m3": 1.0303780815224932e-18,
+    "max_native_mass_m3": 4.560459166712948e-22,
+    "max_rcr_pressure_mmhg": 4.263256414560601e-14,
+    "series": {
+      "space": {
+        "adjacent_errors": [
+          0.0002871779852737563,
+          0.00011439958319473025,
+          4.2668747967749497e-05
+        ],
+        "apparent_orders": [
+          1.3278633623088063,
+          1.4228301126230347
+        ],
+        "to_finest": [
+          0.0004057365596526773,
+          0.0001471226534867498,
+          4.2668747967749497e-05
+        ]
+      },
+      "time": {
+        "adjacent_errors": [
+          3.1676849654343233e-05,
+          1.582305174855055e-05,
+          7.910012656347545e-06
+        ],
+        "apparent_orders": [
+          1.0014009874731944,
+          1.0002759670941677
+        ],
+        "to_finest": [
+          5.540463813945886e-05,
+          2.3732570570195443e-05,
+          7.910012656347545e-06
+        ]
+      }
+    }
+  },
+  "run_id": 49270851169,
+  "schema": 1,
+  "scope": "independent archived synthetic native validation; no solver execution or literature qualification",
+  "source_head_sha": "a31a345cfce6135bcccdbfac39b250f0f4947f4b",
+  "status": "pass"
+}

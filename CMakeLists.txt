@@ -221,6 +221,9 @@ if(BUILD_TESTING)
   add_executable(test_full_field tests/test_full_field.cpp)
   target_link_libraries(test_full_field PRIVATE EON::CardioCoupling)
   add_test(NAME coupling_full_field COMMAND test_full_field)
+  add_executable(test_full_field_periodic tests/test_full_field_periodic.cpp)
+  target_link_libraries(test_full_field_periodic PRIVATE EON::CardioCoupling)
+  add_test(NAME coupling_full_field_periodic COMMAND test_full_field_periodic)
   add_executable(test_be_branch tests/test_be_branch.cpp)
   target_include_directories(test_be_branch PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
   target_compile_features(test_be_branch PRIVATE cxx_std_17)
@@ -280,7 +283,7 @@ endif()
 
 install(TARGETS eoncardiocoupling EXPORT EONCardioCouplingTargets
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-install(FILES include/eoncardiocoupling/coupling.hpp include/eoncardiocoupling/reference_models.hpp include/eoncardiocoupling/domain_adapter.hpp include/eoncardiocoupling/periodic.hpp include/eoncardiocoupling/ale_face.hpp include/eoncardiocoupling/time_exchange.hpp include/eoncardiocoupling/linearization.hpp include/eoncardiocoupling/reduced_operator.hpp include/eoncardiocoupling/reduced_petsc.hpp include/eoncardiocoupling/substep_sensitivity.hpp include/eoncardiocoupling/full_field.hpp
+install(FILES include/eoncardiocoupling/coupling.hpp include/eoncardiocoupling/reference_models.hpp include/eoncardiocoupling/domain_adapter.hpp include/eoncardiocoupling/periodic.hpp include/eoncardiocoupling/ale_face.hpp include/eoncardiocoupling/time_exchange.hpp include/eoncardiocoupling/linearization.hpp include/eoncardiocoupling/reduced_operator.hpp include/eoncardiocoupling/reduced_petsc.hpp include/eoncardiocoupling/substep_sensitivity.hpp include/eoncardiocoupling/full_field.hpp include/eoncardiocoupling/full_field_periodic.hpp
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/eoncardiocoupling)
 set(config_dir "${CMAKE_INSTALL_LIBDIR}/cmake/EONCardioCoupling")
 write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/EONCardioCouplingConfigVersion.cmake"

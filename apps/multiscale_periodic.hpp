@@ -11,6 +11,7 @@
 #include <iomanip>
 #include <iostream>
 #include <map>
+#include <locale>
 #include <numeric>
 #include <sstream>
 #include <string>
@@ -165,6 +166,10 @@ inline void run_multiscale_periodic(Coupler& c,const std::vector<Junction>& junc
     mapping.close();if(!mapping)throw std::runtime_error("Cannot write periodic labels");
     std::ofstream history(out/"periodic_history.csv");
     history<<std::setprecision(17)<<"cycle,stable_cycles,worst_scaled_error,worst_phase,worst_channel,accepted_steps,rejected_steps,inventory_change_m3,external_inward_m3,global_budget_m3\n";
+    std::ofstream grid(out/"periodic_windows.csv");
+    grid.imbue(std::locale::classic());
+    grid<<std::setprecision(17)<<"beat,phase,nominal_window,t0_s,t1_s,rejected_steps,domain,dimension,native_substeps\n";
+    if(!grid)throw std::runtime_error("Cannot open periodic window evidence");
     const auto start=inventory(c,ds.size());
     Matrix previous,last;
     const auto report=run_periodic(c,p,[&](const Coupler& x){
@@ -185,7 +190,21 @@ inline void run_multiscale_periodic(Coupler& c,const std::vector<Junction>& junc
         if(!history)throw std::runtime_error("Cannot write periodic convergence history");
         std::cout<<std::setprecision(17)<<"eon_diag periodic "<<r.cycles<<' '<<p.max_cycles<<' '<<r.accepted_steps<<' '<<r.rejected_steps<<' '<<c.time_s()<<std::endl;
         std::cout<<"progress "<<r.cycles<<'/'<<p.max_cycles<<std::endl;
+    },[&](const Coupler& accepted,const StepReport& step,std::size_t beat,std::size_t phase,std::size_t window){
+        for(std::size_t i=0;i<ds.size();++i){
+            std::size_t count=0;const char* kind=nullptr;
+            if(const auto* z=dynamic_cast<const Cardio0DAdapter*>(&accepted.model(i))){
+                z->validate_checkpoint_time(step.end_s);count=z->last_native_substeps();kind="0d";
+            }else if(const auto* a=dynamic_cast<const Cardio1DAdapter*>(&accepted.model(i))){
+                a->validate_checkpoint_time(step.end_s);count=a->last_native_substeps();kind="1d";
+            }else continue; // direct storage is not a native integration backend
+            if(!count)throw TrialFailure("Missing accepted native substep evidence");
+            grid<<beat<<','<<phase<<','<<window<<','<<step.start_s<<','<<step.end_s<<','
+                <<step.rejected_steps<<','<<i<<','<<kind<<','<<count<<'\n';
+        }
+        if(!grid)throw std::runtime_error("Cannot write periodic window evidence");
     });
+    grid.close();if(!grid)throw std::runtime_error("Cannot close periodic window evidence");
     history.close();if(!history)throw std::runtime_error("Cannot write periodic convergence history");
     const auto stop=inventory(c,ds.size());
     const double budget=(stop.first-start.first)-(stop.second-start.second);

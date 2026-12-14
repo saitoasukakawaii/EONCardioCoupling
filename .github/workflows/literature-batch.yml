@@ -1,0 +1,26 @@
+name: Literature batch runner
+on:
+  pull_request:
+    paths:
+      - 'tools/run_literature_batch.py'
+      - 'tools/verify_literature_refinement.py'
+      - '.github/workflows/literature-batch.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'tools/run_literature_batch.py'
+      - 'tools/verify_literature_refinement.py'
+      - '.github/workflows/literature-batch.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  batch-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run registered batch and evidence regression
+        run: |
+          python3 -m py_compile tools/run_literature_batch.py
+          python3 tools/run_literature_batch.py --self-test

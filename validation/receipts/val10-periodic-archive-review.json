@@ -1,0 +1,102 @@
+{
+  "archive_sha256": "e990b305fc78d09484d6823fb0b062117988719687413e7b5fe547e64fa6ecd4",
+  "artifact_id": 16741718630,
+  "input_sha256": {
+    "one-beat-output/complete.json": "5b8c1ceae32f4a8d919f388bc38353fd29c8f8914d5af55cdbfbe75f66d86f1c",
+    "one-beat-output/periodic.json": "fb4c44ebaa473b8486593036dfa8d748fae1b40db30e36c00edbccaed342f0b1",
+    "one-beat-output/periodic_windows.csv": "e6f28ec7d55a2bb881fa52e3b8aa2e26d4f5717c301294d9ee3471c08f330632",
+    "one-beat.json": "f63ee6132b3a596fc7ce9c802730d77018ddf33a025c86c1199f89eed7a7258c",
+    "periodic-manifest.json": "c3f44d6965bdce730aaa2043254632aa01e5442600777a3e1feaead516500889",
+    "periodic-output/complete.json": "4f648ea7c5f8e4c6f8facaa4f49cc5dcd2db3aed118e79ebabb16045e681933f",
+    "periodic-output/periodic.json": "376ec6112e0655759d7f07852d0635336c9a337d3eb3a61770afe56af8ea6d73",
+    "periodic-output/periodic_channels.csv": "556640467c10be562cc2948b6e617006b6c2e39f3922781729fe9976675ba500",
+    "periodic-output/periodic_history.csv": "eb40d5db7d8e1d60685df994195371d1bef01c467d0730a2d6075dd01c0f014d",
+    "periodic-output/periodic_labels.csv": "eb8418358e634a62565f596195c2d8c37788a803e6d1ddc86dd8f6090dee55ea",
+    "periodic-output/periodic_last.csv": "3a0d9f52b8df7ab6a95bd111590228a333ff90163e8dda13a34f2386fcd47e8e",
+    "periodic-output/periodic_previous.csv": "ca83b2c2444a98d735496c435771095dc96a6a9402ba44b0feca0c71bc3411c5",
+    "periodic-output/periodic_windows.csv": "f3d40a38c52744f83322249f5412f87db4bcaf2574365f563faf82fdb154be46"
+  },
+  "results": {
+    "accepted_windows": 23200,
+    "converged": true,
+    "cycles": 29,
+    "final_inventory_m3": 0.0008810477761337889,
+    "first_beat_rejection_control": false,
+    "initial_inventory_m3": 0.0008810477761337165,
+    "max_phase_domain_balance_m3": 2.579082975491336e-19,
+    "max_phase_global_drift_m3": 7.24247051220317e-17,
+    "max_phase_junction_balance_m3": 5.798380981088258e-17,
+    "negative_control": {
+      "accepted_windows": 800,
+      "converged": false,
+      "cycles": 1,
+      "first_beat_rejection_control": true,
+      "retries": 0,
+      "strict_single_substep_eligible": false,
+      "substep_histograms": {
+        "0": {
+          "5": 800
+        },
+        "1": {
+          "5": 800
+        },
+        "2": {
+          "4": 800
+        },
+        "3": {
+          "2": 800
+        }
+      },
+      "substep_totals": {
+        "0": 4000,
+        "1": 4000,
+        "2": 3200,
+        "3": 1600
+      }
+    },
+    "port_net_volume_m3": {
+      "q_d0_p0": -3.032185661208487e-05,
+      "q_d0_p1": 3.0321367130020876e-05,
+      "q_d1_p0": 3.032185658835327e-05,
+      "q_d1_p1": -3.0321369798182517e-05,
+      "q_d2_p0": 3.0321856612153846e-05,
+      "q_d2_p1": -3.0321856588350106e-05,
+      "q_d3_p0": 3.0321369798183445e-05,
+      "q_d3_p1": -3.0321367130020185e-05
+    },
+    "retries": 0,
+    "strict_single_substep_eligible": false,
+    "substep_histograms": {
+      "0": {
+        "5": 23200
+      },
+      "1": {
+        "5": 23200
+      },
+      "2": {
+        "4": 13192,
+        "5": 10008
+      },
+      "3": {
+        "2": 18360,
+        "3": 4840
+      }
+    },
+    "substep_totals": {
+      "0": 116000,
+      "1": 116000,
+      "2": 102808,
+      "3": 51240
+    },
+    "ventricular_excursion_m3": {
+      "LV": 3.0321821617302158e-05,
+      "RV": 3.0321280415837614e-05
+    },
+    "worst_scaled_error": 0.5531569749457933
+  },
+  "run_id": 49270851106,
+  "schema": 1,
+  "scope": "independent archived synthetic native validation; no solver execution or literature qualification",
+  "source_head_sha": "a31a345cfce6135bcccdbfac39b250f0f4947f4b",
+  "status": "pass"
+}

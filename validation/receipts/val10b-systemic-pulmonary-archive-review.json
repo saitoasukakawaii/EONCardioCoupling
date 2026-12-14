@@ -1,0 +1,103 @@
+{
+  "archive_sha256": "eb9b9939ea851a7329a3923600100c2ae5bc3bc740d28a398ebbeb469f90414b",
+  "artifact_id": 16748235110,
+  "declared_executable_sha256": "1c2be614de8b7f70a4a2de94c07bdbf0658d9cfe7686392f07b37ee08d71b6f5",
+  "executed_revisions": {
+    "cardio0d": "01d285332ca03dda19558f3aeb7b230e3ce13f57",
+    "cardio1d": "df4f7c765270efc3cefe40e0a614ce08832d5869",
+    "coupling": "f721db02b467683f3f7d89a57748d34892a44c11"
+  },
+  "input_sha256": {
+    "cardio0d-sha.txt": "f0024622d8a9c91d5daadb13531306a19f787b85a3cb5f87687b473363666256",
+    "cardio1d-sha.txt": "8e896adda8247bceffc05c541362937aba5fd750f673c204faa92429f01a57c1",
+    "coupling-sha.txt": "9d9c722377506620a59f53e7b699aefe5f5c31cdbb8b99c6c59f511a29a4bbea",
+    "executable-sha256.txt": "df994af8822b56fad7e9886ddb3fc44d325602e3318cd0e72f8fc3cd02b43212",
+    "manifest.json": "91ac4a831f142e9fed4deb2149743b06f7f8324932d8defcaf77bc105f3d2056",
+    "native/complete.json": "4f648ea7c5f8e4c6f8facaa4f49cc5dcd2db3aed118e79ebabb16045e681933f",
+    "native/periodic.json": "e82192f8d942a16d40cceae5b618f3548692d1e149814dade4e91fb23a70227d",
+    "native/periodic_channels.csv": "08f58ec8b12e243de52beb159a4834794cf59feeb1d5d06794eeb6f94b8b4b30",
+    "native/periodic_history.csv": "c29ef4f69988ef1ae1968ae16d1f07a322ac191b4b6083bfe7938fbf2e5ae141",
+    "native/periodic_labels.csv": "57be352398cadf117e9cf10a4a8ea2f762c8251441361c137de4792c6480c926",
+    "native/periodic_last.csv": "a24b05037728ad7671d6e972d0caa86e2c4888b9a55c7616545a293ae538a49a",
+    "native/periodic_previous.csv": "ad90e636eba2a0cffa0d47116d02c615424d2851280f21d237278d52f5c7add5",
+    "solver.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+    "systemic_pulmonary_multiterritory.eon": "809ecfc120e7625049ec767f73d4eb7788740ccd1583847362e7193f7e6b9591"
+  },
+  "limitations": [
+    "no accepted internal substep trace in this archive",
+    "not independent time/space refinement",
+    "PV work sampled diagnostic only"
+  ],
+  "limits": {
+    "global_m3": 1e-09,
+    "interface_flow_m3_s": 1e-10,
+    "passive_pressure_pa": 1e-05,
+    "phase_domain_m3": 1e-11,
+    "transport_abs_m3": 2e-07,
+    "transport_rel": 0.005
+  },
+  "pr_head_sha": "21bd7debf1ea2c6a3392d3bab4652c3b9d7e8bd3",
+  "results": {
+    "accepted_windows": 20800,
+    "cardiac_output_l_min": 2.0818559394246345,
+    "channels": 437,
+    "cycles": 26,
+    "final_inventory_m3": 0.000977435998274756,
+    "initial_final_beat_inventory_m3": 0.0009774359982743074,
+    "max_history_drift_m3": 1.043272185221461e-14,
+    "max_junction_flow_residual_m3_s": 2.229699037166119e-15,
+    "max_passive_pressure_residual_pa": 5.4569682106375694e-12,
+    "max_phase_domain_balance_m3": 2.7009779649183753e-17,
+    "max_phase_global_drift_m3": 4.486428589745017e-16,
+    "max_transport_mismatch_m3": 8.62429339402971e-09,
+    "pv_work_scope": "phase-sampled trapezoidal -integral(P dV); no forced closure; diagnostic only, not discrete energy acceptance",
+    "regional_inflow_fraction": [
+      0.6387821817838925,
+      0.3612178182161076
+    ],
+    "retries": 0,
+    "transport_limit_m3": 3.3879039596164226e-07,
+    "transport_m3_per_beat": {
+      "pulmonary_distal": 2.7753517676637177e-05,
+      "pulmonary_out": 2.7753474557948686e-05,
+      "pulmonary_return": 2.7755801081610824e-05,
+      "pulmonary_venous_in": 2.7755767817795263e-05,
+      "region1_in": 1.7731356674777156e-05,
+      "region1_return": 1.7725484641527668e-05,
+      "region2_in": 1.0026707310758188e-05,
+      "region2_return": 1.0023970257406762e-05,
+      "systemic_out": 2.775807919232846e-05
+    },
+    "ventricles": {
+      "LV": {
+        "max_volume_m3": 0.000103465871240532,
+        "min_volume_m3": 7.570670666552245e-05,
+        "sampled_ejection_fraction": 0.2682929573025728,
+        "sampled_pressure_range_pa": [
+          1013.1463719806196,
+          12227.905274748775
+        ],
+        "sampled_pressure_volume_work_j": 0.2901709501997748,
+        "volume_excursion_m3": 2.7759164575009548e-05
+      },
+      "RV": {
+        "max_volume_m3": 8.25966334258161e-05,
+        "min_volume_m3": 5.4845974324488515e-05,
+        "sampled_ejection_fraction": 0.3359780895458863,
+        "sampled_pressure_range_pa": [
+          572.8435592073428,
+          3100.7782963578857
+        ],
+        "sampled_pressure_volume_work_j": 0.061550323791282016,
+        "volume_excursion_m3": 2.775065910132759e-05
+      }
+    },
+    "worst_channel": "d0_q_1",
+    "worst_phase_index": 21,
+    "worst_scaled_error": 0.5294978662745694
+  },
+  "run_id": 49273847436,
+  "schema": 1,
+  "scope": "actual synthetic systemic-pulmonary periodic archive; no solver execution, no clinical/literature validation",
+  "status": "pass"
+}

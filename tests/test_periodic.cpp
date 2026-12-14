@@ -66,11 +66,21 @@ int main()try{
     m.push_back(std::make_unique<NoSliver>());
     Coupler sliver(std::move(m),{{"p",{{0,0},{1,0}},9000.}});
     auto q2=p;q2.period_s=.8;q2.phases=40;q2.max_step_s=.001;q2.max_cycles=4;
-    auto fixed=run_periodic(sliver,q2,[](const Coupler&){return Vector{1.};},o);
+    std::size_t observed=0;double last_end=0.;
+    auto fixed=run_periodic(sliver,q2,[](const Coupler&){return Vector{1.};},o,{},
+        [&](const Coupler& accepted,const StepReport& step,std::size_t beat,std::size_t phase,std::size_t window){
+            const auto n=static_cast<std::size_t>(std::ceil((q2.period_s/q2.phases)/q2.max_step_s));
+            require(beat==observed/(q2.phases*n)+1&&phase==(observed/n)%q2.phases+1&&window==observed%n+1,
+                    "accepted window observer index");
+            require(step.start_s==last_end&&step.end_s==accepted.time_s()&&step.end_s>step.start_s&&step.rejected_steps==0,
+                    "accepted window observer clock");
+            last_end=step.end_s;++observed;
+        });
     require(fixed.converged&&fixed.cycles==3&&fixed.rejected_steps==0&&
             sliver.time_s()==.8*3,"indexed phase subwindow regression");
     const auto expected=static_cast<std::size_t>(std::ceil((q2.period_s/q2.phases)/q2.max_step_s));
-    require(fixed.accepted_steps==fixed.cycles*q2.phases*expected,"phase discretization changed across beats");
+    require(fixed.accepted_steps==fixed.cycles*q2.phases*expected&&observed==fixed.accepted_steps&&last_end==sliver.time_s(),
+            "phase discretization changed across beats");
     std::cout<<"periodic convergence: "<<r.cycles<<" cycles, error "<<r.worst_scaled_error
              <<", peak-to-peak Pa "<<hi-lo<<", drift rejected\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
