@@ -12,6 +12,7 @@ ABS = {"p": 1., "hp": .01, "bp": .01, "hv": .005, "bv": .005,
        "hq": .01, "bq": .01, "a": 1e-9, "f": 1e-9}
 PORT_FLOW_ABS = 1e-9
 NET_VOLUME_ABS = 1e-8
+FLOW_PHASE_BINS = 40
 
 
 def phase_grid(times, begin, end):
@@ -58,35 +59,37 @@ def scaled(difference, amplitude, absolute):
     return abs(difference)/(absolute+REL*amplitude)
 
 
-def compare_channel(t,a,u,b,absolute,interval=False):
-    """Maximum discrepancy divided by a fixed per-channel amplitude scale.
+def phase_bin_means(t, v):
+    """Conservatively integrate interval-mean flows into fixed phase bins."""
+    means = []
+    for i in range(FLOW_PHASE_BINS):
+        lo,hi = PERIOD*i/FLOW_PHASE_BINS,PERIOD*(i+1)/FLOW_PHASE_BINS
+        j = bisect.bisect_right(t,lo)-1
+        pieces = []
+        while j < len(v) and t[j] < hi:
+            overlap = min(hi,t[j+1])-max(lo,t[j])
+            if overlap > 0:
+                pieces.append(overlap*v[j])
+            j += 1
+        means.append(math.fsum(pieces)/(hi-lo))
+    return means
 
-    States use piecewise-linear interpolation; interval flows are piecewise
-    constant, computed from actual signed volume / actual step duration.
-    """
+
+def compare_channel(t,a,u,b,absolute,interval=False):
+    """Fixed amplitude scaling; state knots or conservative phase-bin flows."""
     n = int(interval)
     if len(a) != len(t)-n or len(b) != len(u)-n or not a or not b:
         raise ValueError("invalid channel shape")
     if not all(math.isfinite(x) for x in a+b):
         raise ValueError("nonfinite channel")
+    if interval:
+        a,b = phase_bin_means(t,a),phase_bin_means(u,b)
+        amplitude = max(map(abs,a+b))
+        return max((scaled(x-y,amplitude,absolute),PERIOD*(i+.5)/FLOW_PHASE_BINS)
+                   for i,(x,y) in enumerate(zip(a,b)))
     amplitude = max(map(abs,a+b))
-    grid = sorted(set(t+u))
-    worst = (0.,0.)
-    for x,y in zip(grid,grid[1:]):
-        if interval:
-            # x belongs to the half-open interval to its right; no averaging
-            # across an event and no dividing the original volume twice.
-            va = a[bisect.bisect_right(t,x)-1]
-            vb = b[bisect.bisect_right(u,x)-1]
-            points = [(va,vb,x)]
-        else:
-            points = [(linear(t,a,x),linear(u,b,x),x),
-                      (linear(t,a,y),linear(u,b,y),y)]
-        for va,vb,p in points:
-            score = scaled(va-vb,amplitude,absolute)
-            if score > worst[0]:
-                worst = (score,p)
-    return worst
+    return max((scaled(linear(t,a,x)-linear(u,b,x),amplitude,absolute),x)
+               for x in sorted(set(t+u)))
 
 
 def cycle(phase,block,prefix):
@@ -168,7 +171,8 @@ def audit(data,cycles):
     return {"schema":1,"status":"pass" if all(r["pass"] for r in result.values()) else "fail",
             "scope":"coarse synthetic held-pressure periodicity of exported physical fields, not hidden solver history or clinical validation",
             "cycles":cycles,"limits":{"relative":REL,"state_abs":ABS,"port_flow_abs_m3_s":PORT_FLOW_ABS,
-                                         "net_volume_abs_m3":NET_VOLUME_ABS,"consecutive_transitions":2},
+                                         "net_volume_abs_m3":NET_VOLUME_ABS,"consecutive_transitions":2,
+                                         "flow_phase_bins":FLOW_PHASE_BINS},
             "physical":physical,"periodic":result}
 
 
@@ -176,7 +180,9 @@ def self_test():
     t=[0.,.4,.8]; u=[0.,.2,.4,.6,.8]
     assert compare_channel(t,[0.,1.,0.],u,[0.,.5,1.,.5,0.],1e-6)[0]<1e-10
     assert compare_channel(t,[0.,1.,0.],u,[0.,.6,1.1,.6,0.],1e-6)[0]>1
-    assert compare_channel(t,[1.,2.],u,[1.,1.,2.,2.],1e-9,True)[0]==0.
+    assert compare_channel(t,[1.,2.],u,[1.,1.,2.,2.],1e-9,True)[0]<1e-10
+    assert compare_channel(t,[1.,2.],[0.,math.nextafter(.4,.8),.8],[1.,2.],1e-9,True)[0]<1e-10
+    assert math.isclose(math.fsum(phase_bin_means(t,[1.,2.]))*.8/FLOW_PHASE_BINS,1.2,abs_tol=1e-14)
     assert compare_channel(t,[1.,2.],u,[1.,2.,2.,2.],1e-9,True)[0]>1
     rows=[{"t0":.8,"t1":.8}]
     for i in range(1,4):
@@ -188,7 +194,24 @@ def self_test():
         except ValueError:
             continue
         raise AssertionError("incomplete trajectory accepted")
-    print("Periodic phase interpolation, signed interval-flow comparison and cycle partition tests passed")
+    # Synthetic exported-state track tests only; these are not physical PDE evidence.
+    prefix="full_"
+    rows=[]
+    widths={"p":4,"hp":8,"bp":4,"hv":8,"bv":4,"hq":7,"bq":3,"a":8,"f":8}
+    for k in range(7):
+        end=.8*(k//2+1) if k%2==0 else .8*(k//2+1)+.4
+        start=rows[-1]["t1"] if rows else end
+        row={"t0":start,"t1":end}
+        for field,width in widths.items():
+            for i in range(width):
+                row[prefix+field+"_"+str(i)] = float(k%2) if field=="hq" and i<4 else 1.
+        for i in range(8):
+            row[prefix+"q_"+str(i)]=(end-start)*1e-6*({2:1.,5:-1.}.get(i,0.))
+        rows.append(row)
+    assert track(partition(rows,3),prefix)["pass"]
+    rows[-2]["full_hp_1"]+=1.
+    assert not track(partition(rows,3),prefix)["pass"]
+    print("Periodic phase interpolation, conservative flow bins, cycle partition and synthetic track tests passed")
 
 
 if __name__=="__main__":
