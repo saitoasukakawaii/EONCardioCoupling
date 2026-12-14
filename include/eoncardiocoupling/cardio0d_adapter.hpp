@@ -41,6 +41,8 @@ public:
     void validate_checkpoint_time(double t) const override;
     const eon::cardio::State& state() const noexcept { return state_; }
     double storage_change_m3() const;
+    // Diagnostic only: accepted native grid, zero before first step or after restore.
+    std::size_t last_native_substeps() const noexcept { return last_substeps_; }
     // Net inflow from all external sources OTHER than the coupling ports.
     double other_external_inward_m3() const noexcept { return external_; }
 private:
@@ -51,5 +53,6 @@ private:
     std::vector<std::pair<std::size_t,double>> other_crossings_;
     std::string identity_;
     double max_h_, initial_volume_, supplied_ = 0, external_ = 0, time_ = 0;
+    std::size_t last_substeps_=0;
 };
 } // namespace eon::cardio::coupling

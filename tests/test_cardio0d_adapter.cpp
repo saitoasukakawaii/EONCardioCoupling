@@ -28,7 +28,7 @@ void indexed_substep_regression(){
             volume+=(next-prev)*m3_per_ml*state.q[0];prev=next;
         }
         auto result=adapter.advance(time,h,{p});
-        if(adapter.state().p!=state.p||adapter.state().q!=state.q||result.at(0)!=volume)
+        if(adapter.last_native_substeps()!=5||adapter.state().p!=state.p||adapter.state().q!=state.q||result.at(0)!=volume)
             throw std::runtime_error("0D nominal substep count differs from five indexed steps");
         time=target;
     }
@@ -61,6 +61,8 @@ int main(){try{
         std::stringstream checkpoint;c.save_checkpoint(checkpoint);
         const auto payload=checkpoint.str();
         restart.load_checkpoint(checkpoint);
+        if(dynamic_cast<const Cardio0DAdapter&>(restart.model(1)).last_native_substeps()!=0)
+            throw std::runtime_error("0D restore retained stale step diagnostics");
         for(int k=0;k<5;++k){
             auto a=c.step(.001),b=restart.step(.001);
             if(a.pressure_pa!=b.pressure_pa||a.inward_volume_m3!=b.inward_volume_m3)
@@ -111,7 +113,7 @@ int main(){try{
                 expected+=.001*(pin-p)*m3_per_ml;
             }
             auto v=ramp.advance_waveform(0,.004,w);
-            if(std::abs(v[0]-expected)>1e-12||std::abs(ramp.state().p[1]-p)>1e-5)
+            if(ramp.last_native_substeps()!=4||std::abs(v[0]-expected)>1e-12||std::abs(ramp.state().p[1]-p)>1e-5)
                 throw std::runtime_error("BE ramp discrete analytic reference mismatch");
         }
     }
