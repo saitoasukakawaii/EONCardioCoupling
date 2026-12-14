@@ -260,10 +260,14 @@ Vector EonSimFsiAdapter::advance_waveform(double t,double h,const PressureWavefo
 }
 eonsim::FsiExternalFieldEvaluation EonSimFsiAdapter::evaluate_fields(double t,double h,const Vector& p,const Vector& state)const{
     const auto& c=*ctx_;
+    const auto finite=[](const Vector& v){
+        return std::all_of(v.begin(),v.end(),[](double x){return std::isfinite(x);});
+    };
     if(c.ranks!=1||c.cfg.time_integration.scheme!=eonsim::TimeScheme::backward_euler||
-       !c.cfg.fsi.external_normal_axes.empty()||p.size()!=port_count()||t!=time_||
-       !std::isfinite(h)||h<=0.||!std::isfinite(t+h)||t+h<=t||
-       !std::all_of(p.begin(),p.end(),[](double x){return std::isfinite(x);}))
+       !c.cfg.fsi.external_normal_axes.empty()||p.size()!=port_count()||
+       !std::isfinite(t)||t!=time_||!std::isfinite(h)||h<=0.||
+       !std::isfinite(t+h)||t+h<=t||step_<0||step_>=1000000000||
+       state.size()>2048||!finite(p)||!finite(state))
         throw std::invalid_argument("Unsupported native full-field probe command");
     auto cfg=c.cfg;
     eonsim::FsiExternalWindow w{0,step_,t,h,0.,{}};
@@ -276,7 +280,20 @@ eonsim::FsiExternalFieldEvaluation EonSimFsiAdapter::evaluate_fields(double t,do
     // the normal solve, time acceptance and checkpoint/output publication.
     cfg.checkpoint=c.root/"full-field-probe-never-write";
     cfg.output=c.root/"full-field-probe-never-write.vtu";
-    return eonsim::evaluate_fsi_external_fields(c.comm,*c.mesh,cfg,state);
+    auto e=eonsim::evaluate_fsi_external_fields(c.comm,*c.mesh,cfg,state);
+    const auto n=e.state.size(),m=p.size();
+    const auto shape=[&](const Matrix& a,std::size_t rows,std::size_t cols){
+        return a.size()==rows&&std::all_of(a.begin(),a.end(),[&](const Vector& row){
+            return row.size()==cols&&finite(row);
+        });
+    };
+    if(n==0||n>2048||(!state.empty()&&e.state!=state)||
+       e.accepted_step!=step_||e.start_s!=t||e.dt_s!=h||
+       e.residual.size()!=n||e.inward_volume_m3.size()!=m||
+       !finite(e.state)||!finite(e.residual)||!finite(e.inward_volume_m3)||
+       !shape(e.A,n,n)||!shape(e.B,n,m)||!shape(e.C,m,n)||!shape(e.D,m,m))
+        throw std::runtime_error("Invalid native full-field probe receipt");
+    return e;
 }
 std::string EonSimFsiAdapter::checkpoint() const{
     const auto& c=*ctx_;
