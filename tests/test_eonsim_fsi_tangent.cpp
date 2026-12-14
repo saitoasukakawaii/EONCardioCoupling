@@ -10,10 +10,155 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <iterator>
+#include <map>
 #include <sstream>
 using namespace eon::cardio::coupling;
 namespace fs=std::filesystem;
 void require(bool x,const char* msg){if(!x)throw std::runtime_error(msg);}
+
+// Read-only checks on an already accepted generation. All intentional
+// filesystem faults are confined to a private test workspace.
+void verify_external_recovery(MPI_Comm comm,const std::shared_ptr<const eonsim::MeshPartition>& mesh,
+    const eonsim::Config& cfg,const fs::path& root,const EonSimFsiAdapter& source,
+    const Vector& endpoint,double next_h,const Vector& pressure){
+    require(mesh->ranks==1&&source.accepted_step()==1,"external recovery fixture scope");
+    const auto faults=root/"external-recovery";
+    require(fs::create_directory(faults),"external recovery workspace must be new");
+    std::ofstream report(root/"external_recovery.csv");
+    report<<"case,rejected,accepted_unchanged,recovered\n";
+    const auto record=[&](const char* name){
+        report<<name<<",1,1,1\n";report.flush();
+        require(bool(report),"external recovery evidence write");
+    };
+    const auto source_path=source.checkpoint_directory();
+    const auto descriptor=source.checkpoint();
+    const auto read_bytes=[](const fs::path& path){
+        std::ifstream in(path,std::ios::binary);
+        require(bool(in),"read immutable checkpoint bytes");
+        std::string bytes((std::istreambuf_iterator<char>(in)),std::istreambuf_iterator<char>());
+        require(!in.bad()&&!bytes.empty(),"read immutable checkpoint bytes");
+        return bytes;
+    };
+    const auto original_manifest=read_bytes(source_path/"manifest");
+    const auto original_rank=read_bytes(source_path/"state_rank0.h5");
+    const auto signature=eonsim::fsi_external_checkpoint_signature(*mesh,cfg,std::vector<int>{1,7});
+    const std::map<std::string,std::size_t> sizes{{"reduced",endpoint.size()},
+        {"physical",10*mesh->nodes.size()},{"solid_displacement",3*mesh->nodes.size()},{"rigid",2}};
+    const auto accepted=eonsim::read_checkpoint(source_path,*mesh,signature,sizes);
+    require(accepted.fields.at("reduced")==endpoint,"external recovery source state");
+    const auto original_relative=source_path.lexically_relative(root/"trials");
+    const auto token=[](const fs::path& path){
+        std::ostringstream out;out<<std::quoted(path.generic_string());return out.str();
+    };
+    const auto relocate=[&](const fs::path& relative){
+        const auto from=token(original_relative);
+        auto payload=descriptor;
+        const auto pos=payload.find(from);
+        require(pos!=std::string::npos&&payload.find(from,pos+from.size())==std::string::npos,
+                "external recovery descriptor path");
+        payload.replace(pos,from.size(),token(relative));return payload;
+    };
+    const auto copy_generation=[&](unsigned number){
+        const auto relative=fs::path("trial-"+std::to_string(number))/"checkpoint"/source_path.filename();
+        const auto dest=faults/relative;
+        require(fs::create_directories(dest),"private copied generation");
+        fs::copy_file(source_path/"manifest",dest/"manifest");
+        fs::copy_file(source_path/"state_rank0.h5",dest/"state_rank0.h5");
+        return relative;
+    };
+    const auto good=copy_generation(1000);
+    EonSimFsiAdapter recovered(comm,mesh,cfg,std::vector<int>{1,7},faults);
+    const auto good_payload=relocate(good);
+    recovered.restore_checkpoint(good_payload);
+    const auto assert_unchanged=[&]{
+        require(recovered.checkpoint()==good_payload&&
+                recovered.checkpoint_directory()==fs::canonical(faults/good)&&
+                recovered.time_s()==source.time_s()&&recovered.accepted_step()==source.accepted_step()&&
+                recovered.trial_volume_jacobian().empty(),"failed recovery changed accepted descriptor");
+        require(source.checkpoint()==descriptor&&source.checkpoint_directory()==source_path&&
+                read_bytes(source_path/"manifest")==original_manifest&&
+                read_bytes(source_path/"state_rank0.h5")==original_rank&&
+                read_bytes(faults/good/"manifest")==original_manifest&&
+                read_bytes(faults/good/"state_rank0.h5")==original_rank,
+                "fault damaged immutable accepted checkpoint bytes");
+    };
+    const auto reject_restore=[&](const std::string& payload,const char* expected,const char* name){
+        bool refused=false;
+        try{recovered.restore_checkpoint(payload);}
+        catch(const std::exception& e){refused=std::string(e.what()).find(expected)!=std::string::npos;}
+        require(refused,"expected specific external restore failure");
+        assert_unchanged();
+        recovered.restore_checkpoint(good_payload);
+        assert_unchanged();record(name);
+    };
+    reject_restore(good_payload+" trailing","Trailing FSI checkpoint data","descriptor_trailing");
+    reject_restore(relocate("../outside/checkpoint/generation_1"),
+                   "Invalid native generation descriptor","descriptor_traversal");
+    const auto missing=copy_generation(1001);
+    require(fs::remove(faults/missing/"state_rank0.h5"),"remove copied rank shard");
+    reject_restore(relocate(missing),"Missing checkpoint rank file","missing_rank");
+    const auto malformed=copy_generation(1002);
+    {
+        std::ofstream out(faults/malformed/"manifest",std::ios::trunc);
+        out<<"broken manifest\n";out.close();require(bool(out),"write copied bad manifest");
+    }
+    reject_restore(relocate(malformed),"Incomplete checkpoint","malformed_manifest");
+    const auto corrupt=copy_generation(1003);
+    {
+        std::ofstream out(faults/corrupt/"state_rank0.h5",std::ios::binary|std::ios::trunc);
+        out<<"not an HDF5 file\n";out.close();require(bool(out),"write copied bad HDF5");
+    }
+    reject_restore(relocate(corrupt),"Checkpoint HDF5 operation failed","corrupt_rank");
+    const auto wrong_clock=copy_generation(1004);
+    {
+        std::ofstream out(faults/wrong_clock/"manifest",std::ios::trunc);
+        out<<std::setprecision(17)<<"EONSim_checkpoint_v3 1 "<<accepted.step<<' '
+           <<accepted.time+.001<<' '<<accepted.next_dt<<'\n';
+        out.close();require(bool(out),"write copied mismatched clock");
+    }
+    reject_restore(relocate(wrong_clock),"Checkpoint clock/manifest mismatch","clock_mismatch");
+
+    // The fresh private context will allocate trial-1 first. A plain file
+    // there forces allocation to fail before native assembly or commit.
+    {
+        const auto blocked=faults/"trial-1";
+        std::ofstream out(blocked);out<<"allocation fault\n";out.close();
+        require(bool(out)&&fs::is_regular_file(blocked),"private allocation obstacle");
+        bool refused=false;
+        try{(void)recovered.accept_fields(source.time_s(),next_h,pressure,endpoint);}
+        catch(const std::runtime_error& e){refused=std::string(e.what()).find("trial-1")!=std::string::npos;}
+        require(refused,"candidate workspace allocation failure not exercised");
+        assert_unchanged();
+        require(fs::remove(blocked),"remove private allocation obstacle");
+        recovered.restore_checkpoint(good_payload);
+        require(recovered.evaluate_fields(source.time_s(),next_h,pressure).state==endpoint,
+                "accepted field unavailable after allocation fault");
+        assert_unchanged();record("workspace_allocation");
+    }
+    // Exercise the actual native HDF5 publication layer without rerunning
+    // a solve. Rename of current.tmp onto a directory fails after rank
+    // data and manifest are written. Retry only the publication operation.
+    const auto publish_root=faults/"publication";
+    require(fs::create_directories(publish_root/"current"),"private publication obstacle");
+    bool failed=false;
+    try{eonsim::write_checkpoint(comm,publish_root,*mesh,signature,accepted);}
+    catch(const std::runtime_error& e){
+        failed=std::string(e.what()).find("Checkpoint publication failed")!=std::string::npos;
+    }
+    require(failed&&fs::is_directory(publish_root/"current")&&
+            fs::is_regular_file(publish_root/"current.tmp"),"native publication failure not exercised");
+    assert_unchanged();
+    require(fs::remove(publish_root/"current"),"remove publication obstacle");
+    eonsim::write_checkpoint(comm,publish_root,*mesh,signature,accepted);
+    require(fs::is_regular_file(publish_root/"current"),"native checkpoint retry did not publish");
+    const auto replay=eonsim::read_checkpoint(publish_root,*mesh,signature,sizes);
+    require(replay.step==accepted.step&&replay.time==accepted.time&&
+            replay.next_dt==accepted.next_dt&&replay.fields==accepted.fields,
+            "native publication retry changed accepted fields");
+    assert_unchanged();record("native_publication");
+    report.close();require(bool(report),"external recovery evidence close");
+}
 int main(int argc,char** argv){
     if(argc<3)return 2;
     const std::string mode=argc>=4?argv[3]:"be";
@@ -401,6 +546,8 @@ int main(int argc,char** argv){
                     export_fields("native",native);export_fields("external",*external);
                     require(bool(external_fields),"raw accepted field write");
                 }
+                if(step==0)verify_external_recovery(comm,mesh,exact_cfg,root,*external,endpoint,.003,
+                                                     Vector{.22,.09});
                 external=std::move(restarted);
             }
             require(J.size()==2&&J[0].size()==2&&J[1].size()==2,"exact native response shape");

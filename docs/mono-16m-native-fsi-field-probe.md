@@ -161,6 +161,29 @@ or loading policies; native CI must qualify the tolerance against
 actual fixture outputs. No claim is made for nonlinear wall laws,
 backflow, moving ports, BDF2/generalized-alpha or patient models.
 
+### MONO-17f1: external accepted-generation failure recovery
+
+The already accepted first BE window is reused as a fault fixture. A
+private workspace receives independent copies of its manifest and rank
+HDF5 file. Restore must reject trailing descriptor data, traversal,
+missing rank data, malformed manifest, invalid HDF5 and a manifest/field
+clock mismatch. After each rejection, the previously accepted descriptor,
+clock, generation and original/copy file bytes must be unchanged; the
+valid descriptor must still restore. No production generation is mutated.
+
+A regular file at the fresh context's first candidate-directory name
+exercises adapter workspace allocation failure, followed by a successful
+read-only probe of the same accepted state. An isolated directory at
+the native checkpoint publication target exercises failure of the actual
+native current-pointer rename after rank data and manifest output. After
+removing the obstacle, retry the checkpoint writer on the already
+accepted fields and compare all field vectors and clock values exactly.
+This tests the native publication layer, not an injected failure inside
+the adapter's entire external acceptance operation. The CSV records
+successful fault/recovery assertions. No extra native nonlinear solve
+is needed. Cross-domain atomic acceptance, filesystem crash durability
+and BE receipt-to-field authentication are separate remaining gates.
+
 The existing single-rank BE tangent test now checks off-root centered
 directional A/C, independent pressure perturbations B/D, and no
 checkpoint publication. This does NOT constitute the 0D-1D-3D full-field
