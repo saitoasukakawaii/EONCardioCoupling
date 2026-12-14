@@ -43,3 +43,18 @@ Actual integrated native execution and audit remain required. Complete
 continuous full-field heartbeat, all four valve transitions within that
 beat, independent stroke volume/PV loop, adaptive/multirate closed-loop,
 long-time periodic orbit and literature validation are still separate gates.
+
+## CI diagnosis and indexed phase clock
+
+Run 49234541686, native job 151466143887, failed before the first full-field
+window. Its archived LastTest.log reported native 0D pressure Newton failure
+at 0.080000 s; all three biventricular CSVs contained only their headers.
+The prior nominal-step accumulation reaches 0.07999999999999974 s after
+200 steps of 0.0004 s, leaving a 2.636779683484747e-16 s BE interval.
+Replace accumulation with indexed phase endpoints, enforce a 1e-9 s minimum
+warmup/retry interval and require exact clocks at each target. A dependency-free
+C++17 self-test of the same uploaded header passed 4002 indexed steps over
+seven phase boundaries, including the failing first phase, and rejected a
+microscopic interval. No Newton tolerance or acceptance gate is relaxed.
+The actual native rerun remains required; the arithmetic reproduction is
+strong evidence for the scheduling cause, not proof of complete native parity.
