@@ -1,5 +1,7 @@
 #pragma once
 #include <eoncardiocoupling/csr_field.hpp>
+#include <eoncardiocoupling/eonsim_fsi_adapter.hpp>
+#include <chrono>
 #include "petsc_solver.hpp"
 #include <eoncardiocoupling/fsi_field_partition.hpp>
 #include <eonsim/schur_solver.hpp>
@@ -15,8 +17,14 @@ class FsiSparseInverse {
     std::optional<linearization::FsiFieldPartition> fields_;
     std::once_flag once_;
     std::unique_ptr<PetscSolveObjects> factor_;
+    NativeFsiSparseInverseStats stats_;
+    using Clock=std::chrono::steady_clock;
+    static double elapsed(Clock::time_point start){
+        return std::chrono::duration<double>(Clock::now()-start).count();
+    }
 
     void setup(){
+        const auto start=Clock::now();
         auto next=std::make_unique<PetscSolveObjects>();
         const auto n=petsc_index(n_);
         const auto& a=*matrix_;
@@ -77,6 +85,7 @@ class FsiSparseInverse {
         petsc_check(KSPSetInitialGuessNonzero(next->ksp,PETSC_FALSE),"FSI sparse zero initial guess");
         petsc_check(KSPSetUp(next->ksp),"FSI sparse KSPSetUp");
         factor_=std::move(next);
+        ++stats_.setups;stats_.setup_seconds+=elapsed(start);
     }
 public:
     static constexpr double absolute_tol=1e-12,relative_tol=1e-9;
@@ -86,12 +95,19 @@ public:
         if(!matrix_||n_==0||n_>2048)throw std::invalid_argument("Native FSI sparse inverse reference bound");
         linearization::validate_csr_field(n_,matrix_->row_offsets,matrix_->column_indices,matrix_->values);
         if(fields_)linearization::validate_fsi_field_partition(*fields_,n_);
+        stats_.policy=fields_?NativeFsiSparseInverse::native_fieldsplit:NativeFsiSparseInverse::petsc_lu;
+        stats_.unknowns=n_;stats_.nnz=matrix_->values.size();
+        stats_.csr_payload_bytes=matrix_->row_offsets.size()*sizeof(std::size_t)+
+            matrix_->column_indices.size()*sizeof(std::size_t)+matrix_->values.size()*sizeof(double);
+        stats_.dense_payload_bytes=n_*n_*sizeof(double);
     }
+    NativeFsiSparseInverseStats stats()const noexcept{return stats_;}
     Vector solve(const Vector& rhs){
         if(rhs.size()!=n_)throw std::invalid_argument("Native FSI sparse inverse RHS shape");
         linearization::finite_vector(rhs,"Nonfinite native FSI sparse RHS");
         require_petsc();
         std::call_once(once_,[this]{setup();});
+        const auto start=Clock::now();
         auto& z=*factor_;
         PetscScalar* dst=nullptr;
         petsc_check(VecGetArray(z.b,&dst),"FSI sparse RHS array");
@@ -102,12 +118,10 @@ public:
         KSPConvergedReason reason;
         petsc_check(KSPGetConvergedReason(z.ksp,&reason),"FSI sparse convergence reason");
         if(reason<=0)throw TrialFailure("Native FSI sparse inverse did not converge");
-        if(fields_){
-            PetscInt iterations=0;
-            petsc_check(KSPGetIterationNumber(z.ksp,&iterations),"FSI local iterations");
-            if(iterations<0||(linearization::action_norm(rhs)>1e-14&&iterations==0))
-                throw TrialFailure("Native FSI local FGMRES iteration receipt missing");
-        }
+        PetscInt iterations=0;
+        petsc_check(KSPGetIterationNumber(z.ksp,&iterations),"FSI local iterations");
+        if(iterations<0||(fields_&&linearization::action_norm(rhs)>1e-14&&iterations==0))
+            throw TrialFailure("Native FSI local iteration receipt missing");
         Vector x(n_);
         const PetscScalar* src=nullptr;
         petsc_check(VecGetArrayRead(z.x,&src),"FSI sparse solution array");
@@ -123,15 +137,15 @@ public:
             residual[i]-=rhs[i];
         }
         const double limit=absolute_tol+relative_tol*linearization::action_norm(rhs);
-        if(!std::isfinite(limit)||linearization::action_norm(residual)>limit)
+        const double actual=linearization::action_norm(residual);
+        if(!std::isfinite(limit)||actual>limit)
             throw TrialFailure("Native FSI sparse inverse true residual above tolerance");
+        ++stats_.solves;
+        stats_.last_iterations=static_cast<std::size_t>(iterations);
+        stats_.total_iterations+=stats_.last_iterations;
+        stats_.last_true_residual=actual;
+        stats_.solve_seconds+=elapsed(start);
         return x;
     }
 };
-inline linearization::LinearAction make_fsi_sparse_inverse(
-    std::shared_ptr<const linearization::CsrFieldMatrix> csr,std::size_t n,
-    std::optional<linearization::FsiFieldPartition> fields={}){
-    auto inverse=std::make_shared<FsiSparseInverse>(std::move(csr),n,std::move(fields));
-    return [inverse](const Vector& rhs){return inverse->solve(rhs);};
-}
 } // namespace eon::cardio::coupling::detail

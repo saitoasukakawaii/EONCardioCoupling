@@ -397,7 +397,9 @@ NativeFsiFieldActions EonSimFsiAdapter::evaluate_sparse_field_actions(double t,d
     if(policy!=NativeFsiSparseInverse::none){
         std::optional<linearization::FsiFieldPartition> fields;
         if(policy==NativeFsiSparseInverse::native_fieldsplit)fields=out.field_partition();
-        out.actions.solve_A=detail::make_fsi_sparse_inverse(csr,out.state.size(),std::move(fields));
+        auto inverse=std::make_shared<detail::FsiSparseInverse>(csr,out.state.size(),std::move(fields));
+        out.actions.solve_A=[inverse](const Vector& rhs){return inverse->solve(rhs);};
+        out.sparse_inverse_stats=[inverse]{return inverse->stats();};
         out.actions.solve_absolute_tol=detail::FsiSparseInverse::absolute_tol;
         out.actions.solve_relative_tol=detail::FsiSparseInverse::relative_tol;
     }

@@ -4,6 +4,7 @@
 #include <eoncardiocoupling/fsi_field_partition.hpp>
 #include <eonsim/fsi.hpp>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -16,12 +17,24 @@ struct NativeFsiFieldScales {
     NativeFsiScalePair fluid_velocity,fluid_pressure,mesh_displacement,solid_velocity;
 };
 enum class NativeFsiSparseInverse { none,petsc_lu,native_fieldsplit };
+// Snapshot of one frozen, owner-thread sparse inverse receipt. Counters
+// describe successful work only; no factorization is triggered by reading.
+// Storage counts are payload bytes, not allocator/PC/factor/peak RSS memory.
+struct NativeFsiSparseInverseStats {
+    NativeFsiSparseInverse policy=NativeFsiSparseInverse::none;
+    std::size_t unknowns=0,nnz=0,csr_payload_bytes=0,dense_payload_bytes=0;
+    std::size_t setups=0,solves=0,last_iterations=0,total_iterations=0;
+    double setup_seconds=0.,solve_seconds=0.,last_true_residual=0.;
+};
 struct NativeFsiFieldActions {
     Vector state;
     std::vector<eonsim::FsiExternalFieldKind> field_kinds;
     int accepted_step=0;
     double start_s=0.,dt_s=0.;
     linearization::DomainActions actions;
+    // Empty for exact-only or dense actions; shares the solve_A receipt's
+    // lifetime. Query on the PETSc owner thread, before finalization.
+    std::function<NativeFsiSparseInverseStats()> sparse_inverse_stats;
     // Freeze these scales once at the window predictor and reuse during
     // Newton and line search. Does not accept the field or rerun assembly.
     FullFieldInitial scaled_initial(const NativeFsiFieldScales&) const;

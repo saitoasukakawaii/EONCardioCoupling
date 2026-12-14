@@ -41,7 +41,7 @@ void verify_sparse_fields(const EonSimFsiAdapter& model,double t,double h,const 
         require(k==a.row_offsets[i+1],"native CSR row coverage");
     }
     auto actions=model.evaluate_sparse_field_actions(t,h,p,dense.state);
-    require(!actions.actions.solve_A&&actions.state==dense.state&&
+    require(!actions.actions.solve_A&&!actions.sparse_inverse_stats&&actions.state==dense.state&&
             actions.field_kinds==dense.field_kinds&&actions.actions.residual==dense.residual&&
             actions.actions.volume==dense.inward_volume_m3,"native sparse action receipt");
     Vector direction(n);for(std::size_t i=0;i<n;++i)direction[i]=std::sin(.37*(i+1));
@@ -80,6 +80,40 @@ void verify_sparse_fields(const EonSimFsiAdapter& model,double t,double h,const 
     // Raw, independently auditable coefficients and all solved vectors.
     // These are the same existing frozen receipts, not additional solves.
     const auto mode=t==0.?std::ios::trunc:std::ios::app;
+    std::ofstream profile(root/"external_sparse_profile.csv",mode);
+    if(t==0.)profile<<"accepted_step,solver,call,rhs,replay,unknowns,nnz,index_bytes,value_bytes,csr_payload_bytes,dense_payload_bytes,setups,solves,last_iterations,total_iterations,setup_seconds,solve_seconds,true_residual\n";
+    profile<<std::setprecision(17);require(bool(profile),"native sparse profile open");
+    const auto lu_initial=inverse.sparse_inverse_stats(),split_initial=split.sparse_inverse_stats();
+    auto check_initial=[&](const NativeFsiSparseInverseStats& stats,NativeFsiSparseInverse policy){
+        require(stats.policy==policy&&stats.unknowns==n&&stats.nnz==a.values.size()&&
+                stats.csr_payload_bytes==(n+1+a.values.size())*sizeof(std::size_t)+a.values.size()*sizeof(double)&&
+                stats.dense_payload_bytes==n*n*sizeof(double)&&stats.setups==0&&stats.solves==0&&
+                stats.last_iterations==0&&stats.total_iterations==0&&stats.setup_seconds==0.&&
+                stats.solve_seconds==0.&&stats.last_true_residual==0.,
+                "exact action/stat read must not initialize sparse inverse");
+    };
+    check_initial(lu_initial,NativeFsiSparseInverse::petsc_lu);
+    check_initial(split_initial,NativeFsiSparseInverse::native_fieldsplit);
+    auto previous_lu=lu_initial,previous_split=split_initial;
+    auto emit_profile=[&](const NativeFsiFieldActions& receipt,NativeFsiSparseInverseStats& previous,
+                          const char* solver,std::size_t rhs_index,bool replay){
+        const auto stats=receipt.sparse_inverse_stats();
+        require(stats.policy==previous.policy&&stats.unknowns==previous.unknowns&&stats.nnz==previous.nnz&&
+                stats.csr_payload_bytes==previous.csr_payload_bytes&&stats.dense_payload_bytes==previous.dense_payload_bytes&&
+                stats.setups==1&&stats.solves==previous.solves+1&&
+                stats.total_iterations==previous.total_iterations+stats.last_iterations&&
+                std::isfinite(stats.setup_seconds)&&stats.setup_seconds>=0.&&
+                (previous.setups==0||stats.setup_seconds==previous.setup_seconds)&&
+                std::isfinite(stats.solve_seconds)&&stats.solve_seconds>=previous.solve_seconds&&
+                std::isfinite(stats.last_true_residual)&&stats.last_true_residual>=0.,
+                "sparse inverse must reuse one setup and account for each successful RHS");
+        profile<<model.accepted_step()<<','<<solver<<','<<stats.solves<<','<<rhs_index<<','<<(replay?1:0)<<','
+               <<stats.unknowns<<','<<stats.nnz<<','<<sizeof(std::size_t)<<','<<sizeof(double)<<','
+               <<stats.csr_payload_bytes<<','<<stats.dense_payload_bytes<<','<<stats.setups<<','<<stats.solves<<','
+               <<stats.last_iterations<<','<<stats.total_iterations<<','<<stats.setup_seconds<<','
+               <<stats.solve_seconds<<','<<stats.last_true_residual<<'\n';
+        previous=stats;
+    };
     std::ofstream rows(root/"external_sparse_rows.csv",mode),
                   matrix(root/"external_sparse_matrix.csv",mode),
                   vectors(root/"external_sparse_vectors.csv",mode);
@@ -101,6 +135,7 @@ void verify_sparse_fields(const EonSimFsiAdapter& model,double t,double h,const 
     }
     for(std::size_t k=0;k<rhs.size();++k){
         const auto answer=li::checked_internal_solve(inverse.actions,rhs[k]);
+        emit_profile(inverse,previous_lu,"lu",k,false);
         const auto expected=reference.solve(rhs[k]);
         auto defect=actions.actions.A(answer);
         Vector difference(n);
@@ -113,6 +148,7 @@ void verify_sparse_fields(const EonSimFsiAdapter& model,double t,double h,const 
         require(err<=limit&&delta<=1e-8+1e-7*dn,"native sparse LU vs dense reference");
         if(k==0){
             const auto again=li::checked_internal_solve(copied,rhs[k]);
+            emit_profile(inverse,previous_lu,"lu",k,true);
             Vector change(n);for(std::size_t i=0;i<n;++i)change[i]=again[i]-answer[i];
             require(li::action_norm(change)<=1e-12+1e-10*li::action_norm(answer),
                     "shared sparse factor must replay the same RHS");
@@ -120,6 +156,7 @@ void verify_sparse_fields(const EonSimFsiAdapter& model,double t,double h,const 
         evidence<<model.accepted_step()<<','<<k<<','<<n<<','<<a.values.size()<<','<<rn<<','
                 <<err<<','<<limit<<','<<delta<<','<<dn<<'\n';
         const auto iterative=li::checked_internal_solve(split.actions,rhs[k]);
+        emit_profile(split,previous_split,"fieldsplit",k,false);
         auto raw=actions.actions.A(iterative);Vector change(n);
         for(std::size_t i=0;i<n;++i){raw[i]-=rhs[k][i];change[i]=iterative[i]-expected[i];}
         const double sr=li::action_norm(raw),sd=li::action_norm(change);
@@ -137,7 +174,10 @@ void verify_sparse_fields(const EonSimFsiAdapter& model,double t,double h,const 
     split_evidence.close();require(bool(split_evidence),"native FieldSplit evidence write");
     bool refused=false;
     try{(void)copied.solve_A(Vector(n+1));}catch(const std::invalid_argument&){refused=true;}
-    require(refused,"sparse inverse must reject wrong RHS size");
+    require(refused&&inverse.sparse_inverse_stats().solves==5&&split.sparse_inverse_stats().solves==4&&
+            inverse.sparse_inverse_stats().setups==1&&split.sparse_inverse_stats().setups==1,
+            "wrong RHS rejection must not alter setup or successful solve counts");
+    profile.close();require(bool(profile),"native sparse profile write");
     evidence.close();require(bool(evidence),"sparse inverse evidence write");
     require(model.checkpoint()==before,"native sparse probe or inverse changed accepted checkpoint");
 }

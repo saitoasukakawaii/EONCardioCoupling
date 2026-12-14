@@ -156,6 +156,7 @@ jobs:
             build-fsi/tangent1/external_sparse_rows.csv
             build-fsi/tangent1/external_sparse_matrix.csv
             build-fsi/tangent1/external_sparse_vectors.csv
+            build-fsi/tangent1/external_sparse_profile.csv
             build-fsi/external_sparse_inverse_audit.json
             build-fsi/external_energy_audit.json
             build-fsi/tangent_audit.json

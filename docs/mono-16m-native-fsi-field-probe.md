@@ -399,6 +399,23 @@ Synthetic tests include corrupt coefficients, fields, vectors, limits,
 and missing or duplicate rows. Actual native CI remains required before
 enabling the FieldSplit nonlinear trajectory.
 
+### MONO-17h3e1: sparse inverse lifecycle and work receipts
+
+Each opt-in sparse inverse receipt now exposes owner-thread diagnostic
+snapshots, shared with its copied solve callback. Snapshots report
+successful setup and RHS counts, last/cumulative PETSc iterations,
+steady-clock setup and cumulative solve durations (including the
+original CSR residual gate), and raw CSR/dense payload bytes. Reading
+statistics or applying exact actions must not initialize the factor.
+Each initial/restarted probe checks exactly one setup per solver, five
+LU calls (including the existing repeated RHS) and four FieldSplit
+calls, and verifies malformed RHS rejection does not increment those
+counts. A separate CSV records the actual work per call. No additional
+RHS or nonlinear solve is introduced. Payload bytes exclude PETSc,
+factor, allocator, and process memory; timings are observational only
+and do not establish a performance speedup. Native integration CI
+must qualify the instrumentation before further trajectory changes.
+
 The existing single-rank BE tangent test now checks off-root centered
 directional A/C, independent pressure perturbations B/D, and no
 checkpoint publication. This does NOT constitute the 0D-1D-3D full-field
