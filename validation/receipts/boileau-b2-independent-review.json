@@ -31,7 +31,7 @@
       "refinement": {
         "space": {
           "apparent_order": 1.881996230895963,
-          "coarse_medium_rmse_si": 2.016503479611521e-09,
+          "coarse_medium_rmse_si": 2.016503479611523e-09,
           "medium_fine_rmse_si": 5.470936304482979e-10
         },
         "time": {
