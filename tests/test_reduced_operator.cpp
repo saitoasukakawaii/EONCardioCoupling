@@ -24,7 +24,8 @@ void cancellation_residual(){
     }
     ReducedOperator op({a,b},{{0},{0}},1);
     const Vector p{1e-8};const auto r=op.residual(op.recover(p));
-    require(r.junction.size()==1&&r.junction[0]==2e-8,"Full junction residual lost a sub-ulp port increment");
+    if(r.junction.size()!=1||r.junction[0]!=2e-8)
+        throw std::runtime_error("Full junction residual lost a sub-ulp port increment");
 }
 int main()try{cancellation_residual();
     // Nonsymmetric, pivoting required, nonzero F, repeated pressure mapping,
