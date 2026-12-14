@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <iomanip>
 #include <iostream>
+#include <numeric>
 using namespace eon::cardio;
 using namespace eon::cardio::coupling;
 namespace li=eon::cardio::coupling::linearization;
@@ -227,7 +228,123 @@ void diode_switching(){
     require(!unsupported.supports_full_field_be(),"inertial diode remains unsupported");
     std::cout<<"Native ideal diode open/close transitions, action, inverse and transactional acceptance passed\n";
 }
+// Native prescribed-pressure oracle across a complete beat and across the
+// periodic wrap. Independently advance Network::step at each right endpoint;
+// do not call the expanded residual, derivative, or acceptance in that oracle.
+void active_elastance_beat(bool valve){
+    Config cfg;cfg.hr=75.;
+    auto port=[](const char* name,double p){Node n;n.name=name;n.activation=Activation::pressure;n.pext=p;return n;};
+    auto chamber=[](const char* name,Activation law,double ep,double ea,double volume,double viscosity){
+        Node n;n.name=name;n.activation=law;n.ep=ep;n.ea=ea;n.v0=20.;n.vinit=n.v0+volume;n.s=viscosity;return n;
+    };
+    cfg.nodes={port("A",12.),chamber("LA",Activation::atrium,.15,.12,60.,.008),
+        chamber("LV",Activation::ventricle,.12,1.5,85.,.006),
+        chamber("C",Activation::cosine,.7,.15,100.,.01),port("B",75.)};
+    // Cosine activation crosses the cycle boundary. A nonzero viscosity
+    // tests the active storage history terms in the chronological inverse.
+    cfg.nodes[3].start=.75;cfg.nodes[3].rise=.10;cfg.nodes[3].fall=.15;
+    auto edge=[](const char* name,const char* from,const char* to,double R,bool diode){
+        Branch b;b.name=name;b.from=from;b.to=to;b.r=R;b.valve=diode;return b;
+    };
+    cfg.branches={edge("inlet","A","LA",.2,valve),edge("mitral","LA","LV",.2,valve),
+        edge("aortic","LV","C",.3,valve),edge("outlet","C","B",.5,false)};
+    constexpr double max_h=.002;
+    Cardio0DAdapter z(cfg,{"A","B"},max_h);
+    require(z.supports_full_field_be()&&!z.supports_linear_be(),"active expanded-only capability");
+    const Vector initial_p{12.*pa_per_mmhg,75.*pa_per_mmhg};
+    require(z.volume_jacobian(0.,.004,{initial_p,initial_p,Waveform::held}).empty(),"active reduced FD fallback");
+    const double initial_v=std::accumulate(z.state().v.begin(),z.state().v.end(),0.);
+    Vector old_p=initial_p,loE(3,1e100),hiE(3,-1e100);
+    std::vector<bool> saw_open(3,false),saw_closed(3,false);
+    double t=0.,total_exchange=0.;
+    constexpr std::size_t n=5,m=4,width=2*n+m,count=2;
+    for(std::size_t widx=0;widx<205;++widx){
+        const double end=.004*double(widx+1),h=end-t;
+        const Vector target{(12.+.5*std::sin(7.*end))*pa_per_mmhg,(75.+.8*std::cos(9.*end))*pa_per_mmhg};
+        const bool ramp=widx%2!=0;
+        const PressureWaveform w{ramp?old_p:target,target,ramp?Waveform::linear:Waveform::held};
+        auto oracle=z.state();Vector x,exchange(2);
+        for(std::size_t k=1;k<=count;++k){
+            const double a=ramp?double(k)/count:1.;
+            for(std::size_t j=0;j<2;++j)cfg.nodes[j?4:0].pext=((1-a)*w.start_pa[j]+a*w.end_pa[j])/pa_per_mmhg;
+            const double t0=t+h*(double(k-1)/count),t1=k==count?end:t+h*(double(k)/count);
+            const auto previous=oracle;
+            oracle=Network(cfg).step(t1,t1-t0,oracle);
+            for(std::size_t i=1;i<=3;++i){
+                const double dv=oracle.v[i]-previous.v[i];
+                const double E=(oracle.p[i]-cfg.nodes[i].pext-cfg.nodes[i].s*dv/(t1-t0))/(oracle.v[i]-cfg.nodes[i].v0);
+                require(std::isfinite(E)&&E>0.,"active oracle elastance");
+                loE[i-1]=std::min(loE[i-1],E);hiE[i-1]=std::max(hiE[i-1],E);
+            }
+            if(valve)for(std::size_t j=0;j<3;++j){
+                require(oracle.q[j]>=0.,"native ideal valve nonnegative flow");
+                saw_open[j]=saw_open[j]||oracle.q[j]>1e-6;
+                saw_closed[j]=saw_closed[j]||oracle.q[j]==0.;
+            }
+            for(const auto* f:{&oracle.p,&oracle.v,&oracle.q})x.insert(x.end(),f->begin(),f->end());
+            exchange[0]+=(t1-t0)*oracle.q[0]*m3_per_ml;
+            exchange[1]-=(t1-t0)*oracle.q[3]*m3_per_ml;
+        }
+        const auto before=z.checkpoint();
+        require(x.size()==count*width,"active expanded BE shape");
+        const auto d=z.field_linearization(t,h,x,w);
+        for(double f:d.residual)near(f,0.,1e-8,0.,"active expanded vs native BE residual");
+        // All derivatives are affine within a fixed valve active set.
+        // Audit at a smooth, non-valved point including arbitrary old-volume
+        // directions, not only pressure perturbations.
+        if(!valve&&(widx%17==0)){
+            Vector direction(x.size());
+            for(std::size_t i=0;i<x.size();++i)direction[i]=.03*std::sin(double(i+1));
+            const auto av=d.A(direction),inv=d.solve_A(av),cv=d.C(direction);
+            auto xp=x,xm=x;
+            constexpr double eps=.001;
+            for(std::size_t i=0;i<x.size();++i){xp[i]+=eps*direction[i];xm[i]-=eps*direction[i];}
+            const auto dp=z.field_linearization(t,h,xp,w),dm=z.field_linearization(t,h,xm,w);
+            for(std::size_t i=0;i<x.size();++i){
+                near(av[i],(dp.residual[i]-dm.residual[i])/(2*eps),1e-7,1e-6,"active expanded action");
+                near(inv[i],direction[i],1e-8,1e-7,"active chronological inverse");
+            }
+            for(std::size_t j=0;j<2;++j)
+                near(cv[j],(dp.volume[j]-dm.volume[j])/(2*eps),1e-16,1e-7,"active exchange action");
+            // Solve the affine window from the actual field_initial guess.
+            auto guess=z.field_initial(t,h).state;
+            auto linear=z.field_linearization(t,h,guess,w);
+            auto correction=linear.solve_A(linear.residual);
+            for(std::size_t i=0;i<x.size();++i)
+                near(guess[i]-correction[i],x[i],1e-7,1e-8,"active local correction vs native oracle");
+        }
+        if(widx==17){
+            auto bad=x;bad[1]+=.01;bool rejected=false;
+            try{z.accept_field(t,h,bad,w);}catch(const TrialFailure&){rejected=true;}
+            require(rejected&&z.checkpoint()==before,"active invalid candidate rollback");
+        }
+        require(z.checkpoint()==before,"active pure residual/tangent");
+        auto replay=z.clone();
+        const auto actual=z.accept_field(t,h,x,w);
+        if(widx==200){
+            replay->restore_checkpoint(before);
+            require(replay->accept_field(t,h,x,w)==actual&&replay->checkpoint()==z.checkpoint(),"active phase-wrap checkpoint replay");
+        }
+        for(std::size_t j=0;j<2;++j)near(actual[j],exchange[j],1e-15,1e-8,"active accepted volume exchange");
+        for(const auto member:{&State::p,&State::v,&State::q})
+            for(std::size_t i=0;i<(oracle.*member).size();++i)
+                near((z.state().*member)[i],(oracle.*member)[i],1e-8,1e-10,"active accepted native state");
+        total_exchange+=actual[0]+actual[1];
+        const double storage=(std::accumulate(z.state().v.begin(),z.state().v.end(),0.)-initial_v)*m3_per_ml;
+        near(storage,total_exchange,2e-13,0.,"active global inventory");
+        t=end;old_p=target;
+    }
+    for(std::size_t i=0;i<3;++i)
+        require(hiE[i]-loE[i]>.5*cfg.nodes[i+1].ea,"all active laws must exercise varying elastance");
+    if(valve){
+        bool switched=false;
+        for(std::size_t j=0;j<3;++j)switched=switched||(saw_open[j]&&saw_closed[j]);
+        require(switched,"active fixture must exercise valve switching");
+    }
+    std::cout<<"Native active BE "<<(valve?"with ideal valves":"smooth")<<" one-beat-plus-wrap state, actions and volume parity passed\n";
+}
 int main()try{expanded_action_audit();native_full_field();diode_switching();
+    active_elastance_beat(false);active_elastance_beat(true);
     Cardio0DAdapter a(circuit(),{"A","B"},.002);
     require(a.supports_linear_be(),"passive linear RLC support");
     const Vector p{12000.,9000.},end{12400.,9300.};
