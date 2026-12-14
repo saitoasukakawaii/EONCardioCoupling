@@ -1,0 +1,33 @@
+{
+  "archive_sha256": "fae02535babf2167efcc260617f0d999f1f5097628ebf4c0938097b2539ac9b1",
+  "artifact_id": 16741969656,
+  "input_sha256": {
+    "native_multiterritory_fields.csv": "1009026d0a281663c6156479805e2acdeb9fedc07db1e05e57e78ca4fba67aaf",
+    "native_multiterritory_ledger.csv": "130886926d555b9dec4c3a3a0ee88dfa50b4195c2ec14b62c70189980e5c2ba5"
+  },
+  "results": {
+    "accepted_windows": 2000,
+    "arterial_inflow_m3": [
+      7.395815878460656e-06,
+      3.461923896324452e-06
+    ],
+    "heart_out_m3": 1.0821623155390221e-05,
+    "heart_return_m3": 1.3460914976272665e-05,
+    "heart_storage_change_m3": 2.6392918208830232e-06,
+    "heart_transport_storage_error_m3": 5.793705359219414e-19,
+    "max_domain_balance_m3": 2.2194248451532796e-19,
+    "max_field_inventory_error_m3": 3.3881317890172014e-21,
+    "max_global_drift_m3": 1.1987372899868731e-14,
+    "max_junction_balance_m3": 5.81742327435927e-17,
+    "periodicity_claimed": false,
+    "venous_return_m3": [
+      8.409837134294172e-06,
+      5.051077849998626e-06
+    ]
+  },
+  "run_id": 49270851210,
+  "schema": 1,
+  "scope": "independent archived synthetic native validation; no solver execution or literature qualification",
+  "source_head_sha": "a31a345cfce6135bcccdbfac39b250f0f4947f4b",
+  "status": "pass"
+}
