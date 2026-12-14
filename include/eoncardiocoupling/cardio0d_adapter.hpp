@@ -21,6 +21,9 @@ public:
     // volume/inertial-flow history. Unsupported physics returns {} for FD.
     Matrix volume_jacobian(double t,double h,const PressureWaveform&) const override;
     bool supports_linear_be() const noexcept;
+    // Expanded BE also supports zero-inertance, positive-R ideal diodes.
+    // The eliminated linear tangent remains restricted to smooth linear physics.
+    bool supports_full_field_be() const noexcept;
     // One native BE substep, no subcycling. All native nodal pressures are
     // internal trial variables x (mmHg), external port commands are Pa.
     // Actual native discrete residual and inward integrated volume; pure.

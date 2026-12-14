@@ -164,7 +164,70 @@ void expanded_action_audit(){
     for(std::size_t i=0;i<x.size();++i)near(recovered[i],z[i],1e-8,1e-8,"expanded chronological block inverse");
     std::cout<<"Expanded native BE time-coupled block actions and chronological inverse passed\n";
 }
-int main()try{expanded_action_audit();native_full_field();
+// Local imposed-pressure switching oracle: native Network::step on the same
+// BE grid, no call to the new residual/acceptance implementation.
+void diode_switching(){
+    Config cfg;
+    Node a;a.name="A";a.activation=Activation::pressure;a.pext=95.;
+    Node b;b.name="B";b.activation=Activation::pressure;b.pext=70.;
+    Node v;v.name="S";v.ep=.01;v.v0=20.;v.vinit=v.v0+75./v.ep;
+    cfg.nodes={a,v,b};
+    Branch d;d.name="valve";d.from="A";d.to="S";d.r=.5;d.valve=true;
+    Branch r;r.name="drain";r.from="S";r.to="B";r.r=1.;
+    cfg.branches={d,r};
+    Cardio0DAdapter z(cfg,{"A","B"},.001);
+    require(z.supports_full_field_be()&&!z.supports_linear_be(),"ideal diode expanded-only capability");
+    require(z.volume_jacobian(0.,.004,{{95.*pa_per_mmhg,70.*pa_per_mmhg},{63.*pa_per_mmhg,70.*pa_per_mmhg},Waveform::linear}).empty(),"diode reduced FD fallback");
+    double t=0.;bool saw_open=false,saw_closed=false,saw_open_to_closed=false,saw_closed_to_open=false;
+    bool was_open=z.state().q[0]>0.;
+    for(const auto ends:{std::pair<double,double>{95.,63.},{63.,95.}}){
+        const double h=.004,end=t+h;
+        const PressureWaveform w{{ends.first*pa_per_mmhg,70.*pa_per_mmhg},{ends.second*pa_per_mmhg,70.*pa_per_mmhg},Waveform::linear};
+        auto oracle=z.state();Vector x,exchange(2);
+        const auto before=z.checkpoint();
+        for(int k=1;k<=4;++k){
+            const double p=(1.-k/4.)*ends.first+(k/4.)*ends.second;
+            cfg.nodes[0].pext=p;
+            const double t0=t+(end-t)*((k-1)/4.),t1=k==4?end:t+(end-t)*(k/4.);
+            oracle=Network(cfg).step(t1,t1-t0,oracle);
+            const double dp=oracle.p[0]-oracle.p[1],q=oracle.q[0];
+            near(q,std::max(0.,dp)/d.r,1e-10,1e-10,"native ideal diode constitutive law");
+            require(q>=0.&&std::abs(dp)>1.,"switching fixture away from kink");
+            const bool open=q>0.;
+            saw_open|=open;saw_closed|=!open;
+            saw_open_to_closed|=was_open&&!open;saw_closed_to_open|=!was_open&&open;was_open=open;
+            for(const auto* f:{&oracle.p,&oracle.v,&oracle.q})x.insert(x.end(),f->begin(),f->end());
+            exchange[0]+=(t1-t0)*q*m3_per_ml;exchange[1]-=(t1-t0)*oracle.q[1]*m3_per_ml;
+        }
+        auto action=z.field_linearization(t,h,x,w);
+        for(double f:action.residual)near(f,0.,1e-8,0.,"diode expanded native residual");
+        Vector direction(x.size());for(std::size_t i=0;i<x.size();++i)direction[i]=.1*std::sin(double(i+1));
+        const auto av=action.A(direction),recover=action.solve_A(av);
+        auto plus=x,minus=x;
+        for(std::size_t i=0;i<x.size();++i){plus[i]+=.001*direction[i];minus[i]-=.001*direction[i];}
+        const auto ap=z.field_linearization(t,h,plus,w),am=z.field_linearization(t,h,minus,w);
+        for(std::size_t i=0;i<x.size();++i){
+            near(av[i],(ap.residual[i]-am.residual[i])/.002,1e-7,1e-6,"diode generalized action off kink");
+            near(recover[i],direction[i],1e-8,1e-7,"diode chronological inverse");
+        }
+        auto bad=x;bad[6]+=.01;bool rejected=false;
+        try{z.accept_field(t,h,bad,w);}catch(const TrialFailure&){rejected=true;}
+        require(rejected&&z.checkpoint()==before,"diode invalid candidate rollback");
+        const auto actual=z.accept_field(t,h,x,w);
+        for(std::size_t j=0;j<2;++j)near(actual[j],exchange[j],1e-15,1e-8,"diode accepted exchange");
+        for(const auto member:{&State::p,&State::v,&State::q})
+            for(std::size_t i=0;i<(oracle.*member).size();++i)
+                near((z.state().*member)[i],(oracle.*member)[i],1e-8,1e-10,"diode accepted native state");
+        if(!was_open)require(z.state().q[0]==0.,"closed diode exact zero");
+        t=end;
+    }
+    require(saw_open&&saw_closed&&saw_open_to_closed&&saw_closed_to_open,"both ideal valve transitions required");
+    auto inertial=cfg;inertial.branches[0].l=.01;
+    Cardio0DAdapter unsupported(inertial,{"A","B"},.001);
+    require(!unsupported.supports_full_field_be(),"inertial diode remains unsupported");
+    std::cout<<"Native ideal diode open/close transitions, action, inverse and transactional acceptance passed\n";
+}
+int main()try{expanded_action_audit();native_full_field();diode_switching();
     Cardio0DAdapter a(circuit(),{"A","B"},.002);
     require(a.supports_linear_be(),"passive linear RLC support");
     const Vector p{12000.,9000.},end{12400.,9300.};
