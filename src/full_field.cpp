@@ -1,6 +1,12 @@
 #include <eoncardiocoupling/full_field.hpp>
 #include <exception>
 #include <set>
+#include <algorithm>
+#include <cmath>
+#include <iomanip>
+#include <limits>
+#include <locale>
+#include <sstream>
 #ifdef EON_COUPLING_HAS_PETSC
 #include "petsc_solver.hpp"
 #endif
@@ -224,7 +230,7 @@ FullFieldLinearResult solve_full_field(const FullFieldOperator& op,const FullFie
 }
 }
 FullFieldCoupler::FullFieldCoupler(std::vector<std::unique_ptr<Model>> models,
-    std::vector<Junction> junctions,double time):models_(std::move(models)),time_(time){
+    std::vector<Junction> junctions,double time):models_(std::move(models)),junctions_(junctions),time_(time){
     if(models_.empty()||junctions.empty()||!std::isfinite(time_)||time_<0.)
         throw std::invalid_argument("Invalid full-field coupling topology/clock");
     for(const auto& m:models_){
@@ -358,5 +364,87 @@ FullFieldReport FullFieldCoupler::step(double h,const FullFieldOptions& o){
         }
         if(!accepted)throw TrialFailure("Full-field Newton line search failed");
     }
+}
+
+FullFieldReport FullFieldCoupler::step_with_retry(double h,double min_h,
+    const FullFieldOptions& o,std::size_t max_retries){
+    if(!positive(h)||!positive(min_h)||min_h>h)
+        throw std::invalid_argument("Invalid full-field retry interval bounds");
+    for(std::size_t k=0;;++k){
+        try{
+            auto report=step(h,o);report.rejected_steps=k;return report;
+        }catch(const TrialFailure&){
+            if(k>=max_retries||h<=min_h)throw;
+            h=std::max(min_h,h*.5);
+        }
+    }
+}
+FullFieldCoupler FullFieldCoupler::clone()const{
+    std::vector<std::unique_ptr<Model>> models;models.reserve(models_.size());
+    for(std::size_t k=0;k<models_.size();++k){
+        auto m=models_[k]->clone();
+        if(!m||!dynamic_cast<const FullFieldModel*>(m.get())||m->port_count()!=map_[k].size())
+            throw std::logic_error("Full-field clone contract");
+        models.push_back(std::move(m));
+    }
+    auto junctions=junctions_;
+    for(std::size_t j=0;j<junctions.size();++j)junctions[j].initial_pressure_pa=pressure_[j];
+    return FullFieldCoupler(std::move(models),std::move(junctions),time_);
+}
+void FullFieldCoupler::save_checkpoint(std::ostream& out)const{
+    std::ostringstream s;s.imbue(std::locale::classic());
+    s<<std::setprecision(std::numeric_limits<double>::max_digits10);
+    s<<"EONFULLFIELD 1 "<<time_<<' '<<junctions_.size()<<' '<<models_.size()<<'\n';
+    for(std::size_t j=0;j<junctions_.size();++j){
+        const auto& x=junctions_[j];
+        s<<std::quoted(x.name)<<' '<<pressure_[j]<<' '<<x.ports.size();
+        for(const auto& p:x.ports)s<<' '<<p.model<<' '<<p.port;
+        s<<'\n';
+    }
+    for(const auto& m:models_){
+        m->validate_checkpoint_time(time_);
+        s<<std::quoted(m->checkpoint())<<'\n';
+    }
+    const auto data=s.str();
+    out.write(data.data(),static_cast<std::streamsize>(data.size()));
+    if(!out)throw std::runtime_error("Full-field checkpoint write failed");
+}
+void FullFieldCoupler::load_checkpoint(std::istream& in){
+    struct LocaleGuard{
+        std::istream& stream;std::locale previous;
+        ~LocaleGuard()noexcept{try{stream.imbue(previous);}catch(...){}}
+    } guard{in,in.getloc()};
+    in.imbue(std::locale::classic());
+    std::string magic;int version=0;double t=0.;std::size_t nj=0,nm=0;
+    if(!(in>>magic>>version>>t>>nj>>nm)||magic!="EONFULLFIELD"||version!=1||
+       !std::isfinite(t)||t<0.||nj!=junctions_.size()||nm!=models_.size())
+        throw std::invalid_argument("Incompatible full-field checkpoint");
+    Vector pressure(nj);
+    for(std::size_t j=0;j<nj;++j){
+        std::string name;std::size_t np=0;const auto& x=junctions_[j];
+        in>>std::ws;
+        if(in.peek()!='"'||!(in>>std::quoted(name)>>pressure[j]>>np)||
+           name!=x.name||!std::isfinite(pressure[j])||np!=x.ports.size())
+            throw std::invalid_argument("Full-field checkpoint junction mismatch");
+        for(const auto& expected:x.ports){
+            Endpoint e{};
+            if(!(in>>e.model>>e.port)||e.model!=expected.model||e.port!=expected.port)
+                throw std::invalid_argument("Full-field checkpoint topology mismatch");
+        }
+    }
+    auto candidate=clone();
+    for(std::size_t k=0;k<nm;++k){
+        std::string payload;in>>std::ws;
+        if(in.peek()!='"'||!(in>>std::quoted(payload)))
+            throw std::invalid_argument("Truncated full-field checkpoint");
+        auto& m=candidate.models_[k];
+        m->restore_checkpoint(payload);
+        if(m->port_count()!=map_[k].size())
+            throw std::invalid_argument("Full-field checkpoint changed port count");
+        m->validate_checkpoint_time(t);
+    }
+    in>>std::ws;
+    if(in.bad()||!in.eof())throw std::invalid_argument("Trailing or unreadable full-field checkpoint data");
+    models_.swap(candidate.models_);pressure_.swap(pressure);time_=t;
 }
 }
