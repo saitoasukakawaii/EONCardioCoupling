@@ -9,7 +9,7 @@ or make a new published/clinical accuracy claim.
 
 Use the registered seven-vessel, four-chamber, two systemic territory and
 explicit pulmonary circuit. Divide each 1D vessel cell count by four
-(3/4/5 cells, 28 cells total), keeping the geometry, circuit, material
+(3/4/5 cells, 29 cells total), keeping the geometry, circuit, material
 parameters, initial volumes and native BE physics unchanged. The graph
 compiler writes the exact manifest. The native fixed-field comparison uses
 the same documented pinned 0D and older 1D state/tangent overlay as the
