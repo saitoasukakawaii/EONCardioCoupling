@@ -106,7 +106,7 @@ void close_to(double a,double b,double abs,double rel,const char* what){
 double grid_end(double t,double end,std::size_t k,std::size_t n){
     return k==n?end:t+(end-t)*(double(k)/double(n));
 }
-void multirate(std::ostream& raw,Waveform mode){
+void multirate(std::ostream& raw,std::ostream& ports,std::ostream& cells_raw,Waveform mode){
     const auto initial=make_y();
     const double zero_h=.30*one(initial).network().maxDt();
     auto seed=make_y(zero_h);
@@ -172,6 +172,7 @@ void multirate(std::ostream& raw,Waveform mode){
             std::vector<eon::cardio1d::PortCommand> commands;
             for(std::size_t i=0;i<3;++i)
                 commands.push_back({oracle->ports()[i].node,eon::cardio1d::Control::pressure,p[i]});
+            const auto predecessor=oracle->committedFields();
             const auto result=oracle->trialStep(dt,commands);oracle->commit();
             require(oracle->time()==target&&result.ports.size()==3,"Y oracle native step");
             for(std::size_t i=0;i<3;++i){
@@ -179,16 +180,26 @@ void multirate(std::ostream& raw,Waveform mode){
                 const double v=-result.ports[i].outwardVolume,w=p[i]*v;
                 close_to(-result.ports[i].outwardPressureWork,w,2e-12,1e-8,"Y native substep work quadrature");
                 native_volume[i]+=v;native_work[i]+=w;
+                ports<<(mode==Waveform::held?"held":"linear")<<','<<k<<','<<j<<','<<i
+                     <<','<<start<<','<<target<<','<<p[i]<<','<<result.ports[i].outwardVolume
+                     <<','<<result.ports[i].outwardPressureWork<<'\n';
             }
             const auto fields=oracle->committedFields();std::size_t cell=0;
-            for(const auto& f:fields){
-                require(f.area.size()==f.flow.size()&&cell+f.area.size()<=cells,"Y oracle fields");
+            require(predecessor.size()==3&&fields.size()==3,"Y oracle vessel count");
+            for(std::size_t vessel=0;vessel<fields.size();++vessel){
+                const auto& f=fields[vessel];
+                const auto& old=predecessor[vessel];
+                require(f.area.size()==4&&old.area.size()==4&&old.flow.size()==4&&
+                        f.area.size()==f.flow.size()&&cell+f.area.size()<=cells,"Y oracle fields");
                 for(std::size_t i=0;i<f.area.size();++i,++cell){
                     const auto a1=report.field_state[3][j*width+cell],q1=report.field_state[3][j*width+cells+cell];
                     close_to(a1,f.area[i],1e-15,1e-8,"Y intermediate FV area");
                     close_to(q1,f.flow[i],1e-13,1e-8,"Y intermediate FV flow");
                     max_area=std::max(max_area,std::abs(a1-f.area[i]));
                     max_flow=std::max(max_flow,std::abs(q1-f.flow[i]));
+                    cells_raw<<(mode==Waveform::held?"held":"linear")<<','<<k<<','<<j<<','<<vessel<<','<<i
+                             <<','<<old.area[i]<<','<<old.flow[i]<<','<<f.area[i]<<','<<f.flow[i]
+                             <<','<<a1<<','<<q1<<'\n';
                 }
             }
             require(cell==cells,"Y oracle cell count");
@@ -251,8 +262,14 @@ int main(int argc,char** argv)try{
     if(argc==3&&std::string(argv[1])=="--multirate"){
         std::ofstream out(argv[2]);require(bool(out),"Y multirate evidence open");
         out<<std::setprecision(17)<<"mode,k,port,t0,t1,n0,n1,max_h0,max_dt1,p0,p1,s0,s1,storage_delta,external,q0d,q1d,work,ref_q1d,ref_work,v1_before,v1_after,max_area_error,max_flow_error\n";
-        multirate(out,Waveform::held);multirate(out,Waveform::linear);
-        out.close();require(bool(out),"Y multirate evidence write");return 0;
+        const std::string path=argv[2];
+        std::ofstream ports(path+".ports.csv"),cells(path+".cells.csv");
+        require(bool(ports)&&bool(cells),"Y multirate raw evidence open");
+        ports<<std::setprecision(17)<<"mode,k,step,port,t0,t1,pressure_pa,outward_volume_m3,outward_work_j\n";
+        cells<<std::setprecision(17)<<"mode,k,step,vessel,cell,area_before,flow_before,area_after,flow_after,solved_area,solved_flow\n";
+        multirate(out,ports,cells,Waveform::held);multirate(out,ports,cells,Waveform::linear);
+        out.close();ports.close();cells.close();
+        require(bool(out)&&bool(ports)&&bool(cells),"Y multirate evidence write");return 0;
     }
     if(argc!=2)throw std::invalid_argument("usage: test_native_y_rcr [--multirate] evidence.csv");
     std::ofstream out(argv[1]);require(bool(out),"Y evidence open");

@@ -135,6 +135,175 @@ generalized-alpha/BDF2, arbitrary moving interfaces nor complete physical
 energy balance is inferred. The extra evidence does not require another
 native solve.
 
+### MONO-17e3: independent discrete mechanical work balance
+
+For this fixed-port BE fixture with a linear elastic solid, the same raw
+checkpoint vectors and the explicitly exported material coefficients
+reconstruct physical endpoint fluid/solid kinetic energy, elastic energy,
+viscous and grad-div dissipation, BE velocity/strain increment terms,
+ALE changing-volume inertia correction, relative advection work,
+SUPG and PSPG work, and signed prescribed-pressure work. The pressure
+test is the endpoint pressure, so the Galerkin pressure/divergence
+terms cancel in the combined momentum/continuity work balance. Affine
+P1 products are integrated by exact simplex mass moments. Stabilization
+uses the original frozen predecessor-speed tau formula or explicit
+constant tau. No residual, stress, energy, quadrature or geometry kernel
+is called by the verifier.
+
+The resulting identity is a discrete tested-equation work balance,
+not a continuum energy inequality: ALE and stabilization terms can
+have either sign. The report keeps their signs and never labels an
+unexplained residual as numerical dissipation. The provisional fixture
+acceptance budget is 1e-11 J + 1e-7 times the sum of absolute reconstructed
+work terms. A separate parity check compares each term across native
+and external candidate paths. The oracle rejects unsupported material
+or loading policies; native CI must qualify the tolerance against
+actual fixture outputs. No claim is made for nonlinear wall laws,
+backflow, moving ports, BDF2/generalized-alpha or patient models.
+
+### MONO-17f1: external accepted-generation failure recovery
+
+The already accepted first BE window is reused as a fault fixture. A
+private workspace receives independent copies of its manifest and rank
+HDF5 file. Restore must reject trailing descriptor data, traversal,
+missing rank data, malformed manifest, invalid HDF5 and a manifest/field
+clock mismatch. After each rejection, the previously accepted descriptor,
+clock, generation and original/copy file bytes must be unchanged; the
+valid descriptor must still restore. No production generation is mutated.
+
+A regular file at the fresh context's first candidate-directory name
+exercises adapter workspace allocation failure, followed by a successful
+read-only probe of the same accepted state. An isolated directory at
+the native checkpoint publication target exercises failure of the actual
+native current-pointer rename after rank data and manifest output. After
+removing the obstacle, retry the checkpoint writer on the already
+accepted fields and compare all field vectors and clock values exactly.
+This tests the native publication layer, not an injected failure inside
+the adapter's entire external acceptance operation. The CSV records
+successful fault/recovery assertions. No extra native nonlinear solve
+is needed. Cross-domain atomic acceptance, filesystem crash durability
+and BE receipt-to-field authentication are separate remaining gates.
+
+### MONO-17f2/17g1: opt-in full-field bridge and later-domain rollback
+
+The separate `EonSimFsiFullFieldAdapter` implements the existing
+`FullFieldModel` contract with explicit native scales, accepted-field
+predictor, exact frozen A/B/C/D actions, clone-owned external acceptance,
+and native checkpoint delegation. The original condensed adapter
+remains unchanged. Only single-rank fixed-port held-pressure BE is
+supported; condensed advance, ramps, local inverse/Schur preconditioning,
+and adaptive endpoint error state are deliberately unavailable.
+
+The native tangent regression reuses the already solved first-window
+endpoint as a test-only predictor. A second, prescribed exchange domain
+balances the actual FSI exchange but intentionally rejects acceptance
+after the FSI clone has written a complete isolated generation.
+The global coupler must keep its original time, pressures and serialized
+accepted states byte-for-byte unchanged. A separate valid transaction
+from the same predecessor must commit the supplied root with zero Newton
+corrections. Isolated unreferenced candidate generations are retained,
+not mistaken for global accepted state. This is a real native local
+commit inside the generic global transaction, not a full nonlinear
+0D-1D-3D root qualification. No extra condensed native nonlinear solve is
+required; two acceptance replays and read-only native assembly are added.
+The existing native test exports a two-row rollback receipt.
+
+### MONO-17g2: unseeded simultaneous nonlinear Newton reference
+
+The native two-port BE tangent fixture now also solves the actual
+simultaneous internal FSI field and two junction pressures from the
+native accepted-history predictor. Two independent algebraic
+`HeldResistorField` test peers expose the exact held-pressure relation
+`V=h(p-p_res)/R` with no internal unknowns. No solved endpoint is
+injected into this Newton solve. The already executed condensed
+FSI/resistor ring provides the independent numerical solution reference;
+it is not rerun. The bounded dense full-field correction uses exact
+A/B/C/D actions with no internal inverse or Schur PC.
+
+The regression requires nonzero Newton/linear iterations, a nontrivial
+field update, the strict native residual gate and exactly one isolated
+native generation on global acceptance. It compares all independent
+field coordinates and both pressures/port exchanges against the
+condensed result, independently checks resistor inventory and actual
+junction balance, and reloads the committed whole-coupler checkpoint
+without advancing another window. The raw two-port CSV retains
+iteration, residual, pressure and exchange evidence. Native CI must
+qualify the specified fixture tolerances. This is a single-rank,
+fixed-port, BE native FSI plus algebraic 0D boundary reference, not
+native branching 1D/3D or distributed nonlinear qualification.
+
+### MONO-17h1: native three-domain simultaneous Newton reference
+
+A new single-rank closed-ring mode connects actual Cardio0D passive BE,
+Cardio1D finite-volume and native FSI full-field adapters. Two short
+windows (0.5 and 0.4 ms) require a common one-substep native FV grid in
+both full and condensed paths; these are new reference windows, not a
+repeat of the existing four-window adaptive-subcycling qualification.
+The condensed reference advances once per new window. The full-field
+Newton starts at the accepted predictor, uses exact simultaneous
+actions without an inner inverse/Schur PC, and commits a single FSI
+generation only after global convergence. Field and interface comparisons
+use declared fixture budgets. FSI row reference scales are tightened
+relative to its native residual scale; the original native gate still
+reassembles and checks the candidate at acceptance.
+
+The test checks actual port volumes, signed work, domain inventory,
+junction balance and all independent endpoint field coordinates,
+including a nontrivial FSI update. It restores the whole-coupler
+checkpoint after the first accepted window without solving it again,
+then continues on the second. A standalone Python oracle reads raw
+three-domain receipts and independently recomputes balance, work and
+continuity, preserving an evidence hash. This is a bounded single-rank
+linear-wall fixed-port held-pressure BE reference. Native CI must
+qualify all tolerances and the actual nonlinear path; no distributed
+nonlinear or physiological validation is claimed.
+
+### MONO-17h2a: frozen three-domain FGMRES reference preconditioner
+
+A separate explicit reference-inverse option on the bounded native FSI
+full-field bridge supplies `solve_A` from the same immutable dense
+linearization. Factorization is lazy and shared across copies of the
+action receipt; exact A/B/C/D products and default no-inverse behavior
+are unchanged. Singular A fails only when its optional inverse is
+requested. The generic dense condensed helper remains eager. A hard
+2048-row bound prevents use of this helper as a general large sparse PC.
+
+The controlled native ring additionally constructs one actual frozen
+initial three-domain operator and compares PETSc right-preconditioned
+FGMRES against the dense correction on the identical operator, using
+the existing Schur PC and local 0D/1D inverse actions. Both must pass
+the independently recomputed scaled true linear residual; the test
+requires real PC applications, correction agreement and unchanged
+accepted checkpoint state. It writes a raw linear receipt without
+another native nonlinear advance. Synthetic core tests cover singular
+lazy-factor failure isolation, valid solves, copied actions and wrong
+RHS shape. This qualifies only the bounded serial frozen-reference
+path after CI passes. It is not a scalable FE block inverse, a
+distributed nonlinear solver, or a FGMRES nonlinear trajectory test.
+
+### MONO-17h2b: restarted FGMRES nonlinear continuation and linear ledger
+
+The follow-up reference fixture uses one dense first window and one
+right-preconditioned PETSc FGMRES second window, after restoring the
+complete accepted three-domain checkpoint. Both use the same explicit
+lazy native inverse policy; dense exact action does not request it.
+The second window has no dense fallback. No additional nonlinear
+trajectory or condensed reference solve is introduced. Existing
+field, pressure, volume, pressure-work and single-generation gates
+remain unchanged.
+
+FullFieldReport now pairs each successful Newton correction's scaled
+RHS norm with the true linear residual norm. Accepted adaptive reports
+preserve coarse/first-half/second-half ordering for both vectors.
+A new per-correction CSV and independent Python gate check contiguous
+iteration coverage, fixed fixture tolerances, recomputed residual limits,
+solver selection and actual PC/matvec counts against the accepted-window
+receipt. This is an audit of reported true-residual norms, not an
+independent reconstruction of the full Jacobian. The original frozen
+linear dense-vs-FGMRES correction test remains as the independent
+linear comparison. Native and core CI must qualify the new trajectory;
+this does not establish scalable sparse or MPI-distributed FSI.
+
 The existing single-rank BE tangent test now checks off-root centered
 directional A/C, independent pressure perturbations B/D, and no
 checkpoint publication. This does NOT constitute the 0D-1D-3D full-field
@@ -145,7 +314,7 @@ Remaining gates:
   energy and mass ledgers, including rejection and restart edge cases;
 - expose a reusable stage/session lifetime and rank-local exact actions with team collectives and
   a coordinated nonlinear line search/rejection protocol;
-- integrate that backend with 0D/1D FullFieldModel and compare accepted
+- qualify simultaneous nonlinear Newton with native 0D/1D/FSI FullFieldModel and compare accepted
   physical fields, port volumes, inventories, clocks and restart with
   independent native condensed references;
 - qualify BE first, then BDF2/generalized-alpha, moving ALE ports and

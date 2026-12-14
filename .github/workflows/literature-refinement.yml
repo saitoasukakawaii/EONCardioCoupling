@@ -1,0 +1,29 @@
+name: Literature refinement gate
+on:
+  pull_request:
+    paths:
+      - 'tools/compare_waveforms.py'
+      - 'tools/test_compare_waveforms.py'
+      - 'tools/verify_literature_refinement.py'
+      - '.github/workflows/literature-refinement.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'tools/compare_waveforms.py'
+      - 'tools/test_compare_waveforms.py'
+      - 'tools/verify_literature_refinement.py'
+      - '.github/workflows/literature-refinement.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  archived-waveform-gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and execute independent arithmetic tests
+        run: |
+          python3 -m py_compile tools/compare_waveforms.py tools/test_compare_waveforms.py tools/verify_literature_refinement.py
+          python3 tools/test_compare_waveforms.py
+          python3 tools/verify_literature_refinement.py --self-test

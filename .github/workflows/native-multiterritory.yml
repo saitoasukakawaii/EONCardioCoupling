@@ -1,0 +1,57 @@
+name: Native 0D-1D multiterritory closed loop
+on:
+  pull_request:
+    paths:
+      - 'tests/test_native_multiterritory.cpp'
+      - 'tests/native_fixture.hpp'
+      - 'tools/verify_native_multiterritory.py'
+      - 'src/coupling.cpp'
+      - 'src/cardio0d_adapter.cpp'
+      - 'src/cardio1d_adapter.cpp'
+      - 'include/eoncardiocoupling/**'
+      - 'patches/cardio1d-state-2515d1f1.patch'
+      - 'CMakeLists.txt'
+      - '.github/workflows/native-multiterritory.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  closed-loop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 tools/verify_native_multiterritory.py --self-test
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONCardio1D
+          ref: 2515d1f1d9487499c12ac8f14ae8bebbd9868ba6
+          path: upstream-cardio1d
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONCardio0D
+          ref: 01d285332ca03dda19558f3aeb7b230e3ce13f57
+          path: upstream-cardio0d
+          persist-credentials: false
+      - name: Apply pinned native state overlay
+        run: |
+          git -C upstream-cardio1d apply --check "$PWD/patches/cardio1d-state-2515d1f1.patch"
+          git -C upstream-cardio1d apply "$PWD/patches/cardio1d-state-2515d1f1.patch"
+      - run: sudo apt-get update && sudo apt-get install -y gfortran libeigen3-dev libfftw3-dev libyaml-cpp-dev libjsoncpp-dev pkg-config
+      - run: cmake -S . -B build-native -DCMAKE_BUILD_TYPE=Release -DEON_CARDIO1D_SOURCE_DIR="$PWD/upstream-cardio1d" -DEON_CARDIO0D_SOURCE_DIR="$PWD/upstream-cardio0d" -DHREATS_NATIVE=OFF -DHREATS_STRICT_FP=ON -DUSE_OpenMP=OFF -DEONCARDIO1D_ALLOW_FETCH_DEPS=OFF
+      - run: cmake --build build-native --target test_native_multiterritory --parallel 2
+      - run: ctest --test-dir build-native -R '^coupling_native_multiterritory$' --output-on-failure -V
+      - run: python3 tools/verify_native_multiterritory.py build-native/native_multiterritory_ledger.csv build-native/native_multiterritory_fields.csv build-native/native_multiterritory_audit.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-multiterritory-evidence
+          path: |
+            build-native/native_multiterritory_ledger.csv
+            build-native/native_multiterritory_fields.csv
+            build-native/native_multiterritory_audit.json
+            build-native/Testing/Temporary/LastTest.log
+          if-no-files-found: warn
