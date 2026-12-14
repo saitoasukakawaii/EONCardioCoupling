@@ -86,6 +86,8 @@ void native_teams(MPI_Comm world,const fs::path& file,const fs::path& root){
     });
     Vector p;for(auto j:maps[color])p.push_back(initial[j]);
     TeamCoupler c(team,std::move(local),3,maps[color],p);
+    std::unique_ptr<TeamCoupler> restarted;
+    std::ofstream restart_evidence;
     // Independent dense all-FD reference executes on the FSI team only,
     // using the SAME two-rank mesh partition, not a replicated world solve.
     std::unique_ptr<Coupler> oracle;
@@ -109,7 +111,38 @@ void native_teams(MPI_Comm world,const fs::path& file,const fs::path& root){
     }});
     int step=0;
     for(double h:{.004,.003,.004,.003}){
+        if(step==2){
+            const auto generation=root/"team-restart-generation";
+            c.save_checkpoint(generation);
+            std::unique_ptr<Model> fresh;
+            sync([&]{if(color==0)fresh=zero();else if(color==1)fresh=one();else fresh=fsi(true,"team-fsi");});
+            restarted=std::make_unique<TeamCoupler>(team,std::move(fresh),3,maps[color],p);
+            restarted->load_checkpoint(generation);
+            sync([&]{
+                require(restarted->time_s()==c.time_s()&&restarted->local_pressure_pa()==c.local_pressure_pa()&&
+                        restarted->model().checkpoint()==c.model().checkpoint(),"native team checkpoint descriptor parity");
+                if(rank==0){restart_evidence.open(root/"teams_restart.csv");require(bool(restart_evidence),"restart evidence open");
+                    restart_evidence<<std::setprecision(17)<<"step,time_s,max_pressure_error_pa,max_volume_error_m3\n";}
+            });
+        }
         const auto result=c.step(h,o);Vector expected(9);
+        if(restarted){
+            const auto replay=restarted->step(h,o);
+            double local_errors[2]{},global_errors[2]{};
+            sync([&]{
+                require(replay.start_s==result.start_s&&replay.end_s==result.end_s,"native team restart clock");
+                for(std::size_t j=0;j<2;++j){
+                    local_errors[0]=std::max(local_errors[0],std::abs(replay.local_pressure_pa[j]-result.local_pressure_pa[j]));
+                    local_errors[1]=std::max(local_errors[1],std::abs(replay.local_inward_volume_m3[j]-result.local_inward_volume_m3[j]));
+                }
+                restarted->model().validate_checkpoint_time(restarted->time_s());
+            });
+            MPI_Allreduce(local_errors,global_errors,2,MPI_DOUBLE,MPI_MAX,world);
+            sync([&]{
+                require(global_errors[0]<=1e-9&&global_errors[1]<=1e-14,"native team restart continuation mismatch");
+                if(rank==0)restart_evidence<<step+1<<','<<result.end_s<<','<<global_errors[0]<<','<<global_errors[1]<<'\n';
+            });
+        }
         sync([&]{if(color==2){
             const auto r=oracle->step(h,ref);
             for(std::size_t j=0;j<3;++j)expected[j]=r.pressure_pa[j];
@@ -143,7 +176,7 @@ void native_teams(MPI_Comm world,const fs::path& file,const fs::path& root){
                 <<result.linear_iterations<<','<<result.matvecs<<'\n';
         }
     }
-    sync([&]{if(rank==0){raw.close();require(bool(raw),"native teams evidence write");}});
+    sync([&]{if(rank==0){raw.close();restart_evidence.close();require(bool(raw)&&bool(restart_evidence),"native teams evidence write");}});
     const auto accepted=c.time_s();const auto before=c.local_pressure_pa();
     auto invalid=o;invalid.max_iterations=rank==0?24:25;
     bool rejected=false;try{c.step(.004,invalid);}catch(const std::invalid_argument&){rejected=true;}
