@@ -95,13 +95,13 @@ def inflow(raw, period):
             return {"PI":math.pi,"T":period,"t":t}[n.id]
         if isinstance(n, ast.UnaryOp) and isinstance(n.op, (ast.UAdd,ast.USub)):
             return evaluate(n.operand,t)*(1 if isinstance(n.op,ast.UAdd) else -1)
-        if isinstance(n, ast.BinOp):
+        if isinstance(n,ast.BinOp):
             a,b=evaluate(n.left,t),evaluate(n.right,t)
             if isinstance(n.op,ast.Add): return a+b
             if isinstance(n.op,ast.Sub): return a-b
             if isinstance(n.op,ast.Mult): return a*b
             if isinstance(n.op,ast.Div): return a/b
-        if isinstance(n, ast.Call) and isinstance(n.func,ast.Name) and n.func.id=="sin" and len(n.args)==1 and not n.keywords:
+        if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=="sin" and len(n.args)==1 and not n.keywords:
             return math.sin(evaluate(n.args[0],t))
         raise ValueError("unsupported author expression")
     ts=[period*k/10000 for k in range(10001)]
