@@ -12,6 +12,8 @@ Build using both native upstream source directories (full 0D parser, not numeric
 
 Network1D encapsulates a native tree with explicitly external terminal nodes. The compiler expands it before same-dimension partition; external ports are n<node-id>. The supported import subset includes elastic uniform and explicitly balanced tapered arteries and veins, with explicit geometry/material parameters; rejects unrecognized physics, native internal/external boundary mismatches, and incompatible global blood/time settings. No native data or physics is silently discarded. The tree import graph unit test is added; runtime qualification pending.
 
+All newly compiled 1D domains explicitly enable `solver.couplingConservativeJunctions`. Native-tree imports require this field to be the boolean `true`; missing or legacy settings fail with an explicit migration message. See [the behavior correction, short native regression and source-evidence mapping](gui-conservative-junctions.md). Existing result identities must not be reused for newly compiled manifests.
+
 ## Acceptance boundary
 
 GUI-01–18: implemented for the supported module subset; exact candidate build and integrated numerical/browser CI required. GUI-19: synthetic regression fixtures are included, not published waveform reproductions or calibrated long-cycle validation. GUI-20: browser regression and CI workflow are included; integrated cross-platform installer and final release acceptance are not complete. No clinical-use claim.

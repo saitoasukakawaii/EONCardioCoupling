@@ -37,7 +37,8 @@ class GraphTests(unittest.TestCase):
     def test_encapsulated_native_tree(self):
         g=self.g
         g["nodes"][2]={"id":"tree","type":"Network1D","params":{"config":{
-            "blood":{"rho":1060,"mu":.004,"sigma":.5},"solver":{"Period":.8,"Ccfl":.5},
+            "blood":{"rho":1060,"mu":.004,"sigma":.5},
+            "solver":{"Period":.8,"Ccfl":.5,"couplingConservativeJunctions":True},
             "network":[{"label":"root","sn":1,"tn":2,"L":.1,"M":20,"R0":.003,"E":700000,"h0":.0003,"Pd":10000,"inlet":"external"},
                        {"label":"distal","sn":2,"tn":3,"L":.1,"M":20,"R0":.003,"E":700000,"h0":.0003,"Pd":10000,"outletType":"external"}]
         }}}
@@ -50,6 +51,37 @@ class GraphTests(unittest.TestCase):
         self.assertEqual(len(one[0]["ports"]),2)
         g["nodes"][2]["params"]["config"]["network"][0]["viscoelastic"]=True
         with self.assertRaises(ValueError):compile_graph(g)
+    def test_all_compiled_networks_use_conservative_junctions(self):
+        root=Path(__file__).resolve().parents[1]/"examples/multiscale"
+        for path in sorted(root.glob("*.eon")):
+            with self.subTest(graph=path.name):
+                graph=json.loads(path.read_text())
+                before=copy.deepcopy(graph)
+                manifest=compile_graph(graph)
+                self.assertEqual(graph,before)
+                self.assertEqual(manifest["version"],1)
+                networks=[d for d in manifest["domains"] if d["dimension"]=="1d"]
+                self.assertTrue(networks)
+                for domain in networks:
+                    self.assertIs(domain["config"]["solver"]["couplingConservativeJunctions"],True)
+    def test_import_requires_explicit_conservative_junctions(self):
+        path=Path(__file__).resolve().parents[1]/"examples/multiscale/imported_tree.eon"
+        original=json.loads(path.read_text())
+        for value in (None,False,0,1,"true","false",[],{}):
+            with self.subTest(value=value):
+                graph=copy.deepcopy(original)
+                graph["nodes"][2]["params"]["config"]["solver"]["couplingConservativeJunctions"]=value
+                with self.assertRaisesRegex(ValueError,"requires explicit solver.couplingConservativeJunctions=true"):
+                    compile_graph(graph)
+        del original["nodes"][2]["params"]["config"]["solver"]["couplingConservativeJunctions"]
+        with self.assertRaisesRegex(ValueError,"review and migrate legacy junction settings"):
+            compile_graph(original)
+    def test_import_still_rejects_unmapped_solver_fields(self):
+        path=Path(__file__).resolve().parents[1]/"examples/multiscale/imported_tree.eon"
+        graph=json.loads(path.read_text())
+        graph["nodes"][2]["params"]["config"]["solver"]["couplingParallel"]=True
+        with self.assertRaisesRegex(ValueError,"unsupported native solver or blood field"):
+            compile_graph(graph)
     def test_direct_storage(self):
         root=Path(__file__).resolve().parents[1]/"examples/multiscale"
         g=json.loads((root/"direct_storage.eon").read_text())
