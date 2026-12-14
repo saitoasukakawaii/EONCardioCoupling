@@ -115,6 +115,12 @@ if(TARGET EON::Cardio1D)
     target_link_libraries(test_cardio1d_adapter PRIVATE EON::CardioCoupling1D)
     add_test(NAME coupling_cardio1d_adapter COMMAND test_cardio1d_adapter)
     if(TARGET EON::CardioCoupling0D)
+      add_executable(test_native_refinement tests/test_native_refinement.cpp)
+      target_link_libraries(test_native_refinement PRIVATE EON::CardioCoupling0D EON::CardioCoupling1D)
+      add_test(NAME coupling_native_refinement COMMAND test_native_refinement
+        "${CMAKE_CURRENT_BINARY_DIR}/native_refinement_ledger.csv"
+        "${CMAKE_CURRENT_BINARY_DIR}/native_refinement_fields.csv")
+      set_tests_properties(coupling_native_refinement PROPERTIES TIMEOUT 300)
       add_executable(test_native_full_field_1d tests/test_native_full_field_1d.cpp)
       target_link_libraries(test_native_full_field_1d PRIVATE EON::CardioCoupling0D EON::CardioCoupling1D)
       add_test(NAME coupling_native_full_field_1d COMMAND test_native_full_field_1d)
