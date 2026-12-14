@@ -287,7 +287,14 @@ eonsim::FsiExternalFieldEvaluation EonSimFsiAdapter::evaluate_fields(double t,do
             return row.size()==cols&&finite(row);
         });
     };
-    if(n==0||n>2048||(!state.empty()&&e.state!=state)||
+    using Kind=eonsim::FsiExternalFieldKind;
+    const auto valid_kind=[](Kind k){
+        return k==Kind::fluid_velocity||k==Kind::fluid_pressure||
+               k==Kind::mesh_displacement||k==Kind::solid_velocity;
+    };
+    if(n==0||n>2048||e.field_kinds.size()!=n||
+       !std::all_of(e.field_kinds.begin(),e.field_kinds.end(),valid_kind)||
+       (!state.empty()&&e.state!=state)||
        e.accepted_step!=step_||e.start_s!=t||e.dt_s!=h||
        e.residual.size()!=n||e.inward_volume_m3.size()!=m||
        !finite(e.state)||!finite(e.residual)||!finite(e.inward_volume_m3)||
@@ -299,11 +306,39 @@ NativeFsiFieldActions EonSimFsiAdapter::evaluate_field_actions(double t,double h
     auto e=evaluate_fields(t,h,p,state);
     NativeFsiFieldActions out;
     out.state=std::move(e.state);
+    out.field_kinds=std::move(e.field_kinds);
     out.accepted_step=e.accepted_step;out.start_s=e.start_s;out.dt_s=e.dt_s;
     out.actions=linearization::make_dense_full_field_actions({
         std::move(e.residual),std::move(e.inward_volume_m3),
         std::move(e.A),std::move(e.B),std::move(e.C),std::move(e.D)});
     return out;
+}
+FullFieldInitial NativeFsiFieldActions::scaled_initial(const NativeFsiFieldScales& s) const{
+    const auto positive=[](double v){return std::isfinite(v)&&v>0.;};
+    for(const auto pair:{s.fluid_velocity,s.fluid_pressure,s.mesh_displacement,s.solid_velocity})
+        if(!positive(pair.variable)||!positive(pair.residual))
+            throw std::invalid_argument("Invalid native FSI reference scale");
+    if(state.empty()||state.size()>2048||field_kinds.size()!=state.size()||
+       !std::all_of(state.begin(),state.end(),[](double x){return std::isfinite(x);}))
+        throw std::invalid_argument("Invalid native FSI scale layout");
+    FullFieldInitial initial;
+    initial.state=state;
+    initial.variable_scale.reserve(state.size());
+    initial.residual_scale.reserve(state.size());
+    using Kind=eonsim::FsiExternalFieldKind;
+    for(const auto kind:field_kinds){
+        NativeFsiScalePair pair;
+        switch(kind){
+            case Kind::fluid_velocity: pair=s.fluid_velocity;break;
+            case Kind::fluid_pressure: pair=s.fluid_pressure;break;
+            case Kind::mesh_displacement: pair=s.mesh_displacement;break;
+            case Kind::solid_velocity: pair=s.solid_velocity;break;
+            default: throw std::invalid_argument("Unknown native FSI independent field kind");
+        }
+        initial.variable_scale.push_back(pair.variable);
+        initial.residual_scale.push_back(pair.residual);
+    }
+    return initial;
 }
 std::string EonSimFsiAdapter::checkpoint() const{
     const auto& c=*ctx_;

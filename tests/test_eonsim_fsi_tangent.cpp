@@ -49,8 +49,45 @@ int main(int argc,char** argv){
             const Vector p{.2,.1};const double h=.004;
             auto e=reference->evaluate_fields(0.,h,p);
             const auto n=e.state.size();
-            require(n>0&&e.A.size()==n&&e.B.size()==n&&e.C.size()==2&&e.D.size()==2,
-                    "native arbitrary field probe shape");
+            require(n>0&&e.A.size()==n&&e.B.size()==n&&e.C.size()==2&&e.D.size()==2&&
+                    e.field_kinds.size()==n,"native arbitrary field probe shape");
+            using Kind=eonsim::FsiExternalFieldKind;
+            // Distinct reference magnitudes are test values, not recommended SI defaults.
+            const NativeFsiFieldScales scales{{2.,3.},{5.,7.},{11.,13.},{17.,19.}};
+            NativeFsiFieldActions synthetic;
+            synthetic.state={0.,1.,2.,3.};
+            synthetic.field_kinds={Kind::solid_velocity,Kind::fluid_pressure,
+                                   Kind::mesh_displacement,Kind::fluid_velocity};
+            const auto mapped=synthetic.scaled_initial(scales);
+            require(mapped.state==synthetic.state&&mapped.variable_scale==Vector{17.,5.,11.,2.}&&
+                    mapped.residual_scale==Vector{19.,7.,13.,3.},"semantic scale mapping");
+            auto invalid_scales=scales;invalid_scales.mesh_displacement.residual=0.;
+            bool scale_refused=false;
+            try{(void)synthetic.scaled_initial(invalid_scales);}
+            catch(const std::invalid_argument&){scale_refused=true;}
+            require(scale_refused,"zero native residual scale must fail closed");
+            invalid_scales=scales;invalid_scales.fluid_pressure.variable=std::numeric_limits<double>::quiet_NaN();
+            scale_refused=false;
+            try{(void)synthetic.scaled_initial(invalid_scales);}
+            catch(const std::invalid_argument&){scale_refused=true;}
+            require(scale_refused,"nonfinite native variable scale must fail closed");
+            synthetic.field_kinds.pop_back();scale_refused=false;
+            try{(void)synthetic.scaled_initial(scales);}
+            catch(const std::invalid_argument&){scale_refused=true;}
+            require(scale_refused,"native scale layout mismatch must fail closed");
+            const auto frozen=reference->evaluate_field_actions(0.,h,p,e.state);
+            const auto initial=frozen.scaled_initial(scales);
+            require(frozen.field_kinds==e.field_kinds&&initial.state==e.state&&
+                    initial.variable_scale.size()==n&&initial.residual_scale.size()==n,
+                    "native semantic scale receipt");
+            for(std::size_t i=0;i<n;++i){
+                const auto kind=e.field_kinds[i];
+                const auto expected=kind==Kind::fluid_velocity?scales.fluid_velocity:
+                    kind==Kind::fluid_pressure?scales.fluid_pressure:
+                    kind==Kind::mesh_displacement?scales.mesh_displacement:scales.solid_velocity;
+                require(initial.variable_scale[i]==expected.variable&&initial.residual_scale[i]==expected.residual,
+                        "native independent row/column scale ordering");
+            }
             auto rejects_probe=[&](double t,double dt,const Vector& pressure,const Vector& state){
                 bool refused=false;
                 try{(void)reference->evaluate_fields(t,dt,pressure,state);}
@@ -113,11 +150,17 @@ int main(int argc,char** argv){
                 const auto again=reference->evaluate_fields(time,h,p,e.state);
                 require(again.state==e.state&&again.residual==e.residual&&
                         again.inward_volume_m3==e.inward_volume_m3&&
-                        again.A==e.A&&again.B==e.B&&again.C==e.C&&again.D==e.D,
+                        again.A==e.A&&again.B==e.B&&again.C==e.C&&again.D==e.D&&
+                        again.field_kinds==e.field_kinds,
                         "repeated restart field probe is not reproducible");
                 // Bind all exact actions to the same immutable history.
                 const auto frozen=reference->evaluate_field_actions(time,h,p,e.state);
                 const auto& action=frozen.actions;
+                const NativeFsiFieldScales scales{{2.,3.},{5.,7.},{11.,13.},{17.,19.}};
+                const auto initial=frozen.scaled_initial(scales);
+                require(initial.state==e.state&&initial.variable_scale.size()==e.state.size()&&
+                        initial.residual_scale.size()==e.state.size()&&frozen.field_kinds==e.field_kinds,
+                        "restart native semantic scale layout");
                 require(frozen.state==e.state&&frozen.accepted_step==step&&
                         frozen.start_s==time&&frozen.dt_s==h&&!action.solve_A&&
                         action.residual==e.residual&&action.volume==e.inward_volume_m3,

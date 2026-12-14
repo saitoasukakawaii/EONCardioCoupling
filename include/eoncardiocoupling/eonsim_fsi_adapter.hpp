@@ -1,17 +1,28 @@
 #pragma once
 #include <eoncardiocoupling/coupling.hpp>
-#include <eoncardiocoupling/reduced_operator.hpp>
+#include <eoncardiocoupling/full_field.hpp>
 #include <eonsim/fsi.hpp>
 #include <filesystem>
 #include <memory>
 #include <optional>
 
 namespace eon::cardio::coupling {
+// Explicit positive column and row reference magnitudes, in the native
+// variable and residual units of each independent equation group.
+// No universal scale or convergence tolerance is implied.
+struct NativeFsiScalePair { double variable=0.,residual=0.; };
+struct NativeFsiFieldScales {
+    NativeFsiScalePair fluid_velocity,fluid_pressure,mesh_displacement,solid_velocity;
+};
 struct NativeFsiFieldActions {
     Vector state;
+    std::vector<eonsim::FsiExternalFieldKind> field_kinds;
     int accepted_step=0;
     double start_s=0.,dt_s=0.;
     linearization::DomainActions actions;
+    // Freeze these scales once at the window predictor and reuse during
+    // Newton and line search. Does not accept the field or rerun assembly.
+    FullFieldInitial scaled_initial(const NativeFsiFieldScales&) const;
 };
 // Native MPI-collective, ordered fixed/fixed-normal ALE pressure ports.
 // BE, variable-step BDF2 and generalized-alpha discrete transport histories.

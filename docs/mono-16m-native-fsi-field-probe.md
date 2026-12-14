@@ -35,6 +35,27 @@ FE implementation. Regression tests exercise A/B/C/D actions against
 centered perturbations after an accepted restart generation and verify
 that the full-field-only generic action helper supports singular A.
 
+### MONO-17b: independent field and residual scales
+
+The pinned native layout exports one field kind per independently owned
+coordinate, based on its canonical `DofKey`: fluid velocity, fluid pressure,
+interior ALE displacement, or solid velocity. An interface velocity alias
+belongs to its solid representative, and the associated residual includes
+the coupled momentum contributions. Eliminated ALE trace slots do not add
+rows or columns. Unsupported entities and shape mismatches fail closed.
+
+`NativeFsiFieldActions::scaled_initial` maps explicitly supplied positive
+column/row reference magnitudes into `FullFieldInitial`. Velocity column
+scales are in m/s, pressure in Pa, and ALE displacement in m. Row scales
+must be in the native equation's integrated residual units: fluid
+momentum, continuity, mesh extension (operator dependent), and solid/shared
+momentum respectively. No universal numerical defaults are supplied.
+Choose the scales once at the predictor and keep them unchanged during
+Newton/line search. Scaling does not change the physical residual or
+A/B/C/D; it is not a native convergence or acceptance criterion.
+Tests use distinguishable artificial scales, reject invalid input and
+verify native storage ordering on the initial and restarted stages.
+
 The existing single-rank BE tangent test now checks off-root centered
 directional A/C, independent pressure perturbations B/D, and no
 checkpoint publication. This does NOT constitute the 0D-1D-3D full-field
