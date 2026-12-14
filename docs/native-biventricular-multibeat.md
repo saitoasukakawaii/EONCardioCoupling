@@ -20,18 +20,20 @@ inventory limit, CFL and restart checks. A separate periodicity audit
 partitions at the exact declared 0.8 s boundaries (no phase fit). For each
 of the two trajectories, compare every exported interface pressure, 0D
 p/v/q, and FV A/Q channel using piecewise-linear interpolation on the
-union of accepted phase grids. Compare the actual signed exchange / actual
-window duration as piecewise-constant interval-mean flow on the union
-grid. No flow rescaling, no fitted phase shift, no interpolated integrated
-volume. Report the worst channel and phase. Sharp valve/flux transitions
-on different grids may fail this conservative pointwise gate; do not
-relax it after observing results.
+union of accepted phase grids. Integrate actual signed exchange / actual
+window duration as piecewise-constant interval-mean flow into 40 fixed
+phase bins, then compare the bin means. This preserves signed transport
+and avoids spurious pointwise jumps from near-identical floating-point
+phase boundaries. No flow rescaling, no fitted phase shift, no
+interpolated integrated volume. Report the worst channel and phase
+(or bin center for a port flow). State channels retain the pointwise
+gate; port flow qualification is explicitly bin-resolved, not pointwise.
 
 Normalize each absolute discrepancy by abs_tol + 0.001 times the maximum
 absolute amplitude of the two compared channels. Predeclared absolute
 limits (same units and magnitudes as the reduced periodic test for shared
 fields): interface pressure 1 Pa; 0D p 0.01 mmHg, v 0.005 mL, q 0.01 mL/s;
-FV A 1e-9 m2 and Q 1e-9 m3/s; port interval-mean Q 1e-9 m3/s.
+FV A 1e-9 m2 and Q 1e-9 m3/s; port phase-bin mean Q 1e-9 m3/s.
 Cycle net transported volume uses 1e-8 m3 plus 0.001 relative tolerance.
 Require last two consecutive phase comparisons and net-port-volume
 comparisons <= 1 scaled unit for both trajectories. Require endpoint
@@ -59,8 +61,10 @@ beat, and no additional native run has been launched by this branch.
 
 Local verification: the independent periodic script was compiled with
 Python and its arithmetic self-test passed, on byte-identical Git blob
-1b519fc949b8a9b09fc66ccc1a753dc98b17323b. It exercises different phase
-grids, interval-flow differences and incomplete/discontinuous evidence.
+b5ab01ed892751494733bd09980c234e82f3f179. It exercises different phase
+grids, conservative flow integration, near-identical grid boundaries,
+incomplete/discontinuous evidence and synthetic whole-track acceptance/
+rejection.
 The extended C++ fixture and generalized physical auditor are not yet
 qualified by a native multibeat run. Even a passing multibeat audit
 qualifies only the exported coarse-grid physical states, not all hidden
