@@ -26,6 +26,15 @@ read-only repeated probes from a committed restart generation. These checks
 are preparation for a transactional external-candidate acceptance API; they
 do not implement that API.
 
+The opt-in `evaluate_field_actions` interface wraps a validated native
+receipt in owned, frozen `DomainActions` and retains the candidate and
+accepted clock. It deliberately constructs no local inverse or factor;
+a singular internal block need not exclude a full-field exact action.
+This is a dense single-rank reference, not a native sparse or matrix-free
+FE implementation. Regression tests exercise A/B/C/D actions against
+centered perturbations after an accepted restart generation and verify
+that the full-field-only generic action helper supports singular A.
+
 The existing single-rank BE tangent test now checks off-root centered
 directional A/C, independent pressure perturbations B/D, and no
 checkpoint publication. This does NOT constitute the 0D-1D-3D full-field
