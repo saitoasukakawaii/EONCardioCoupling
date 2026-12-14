@@ -104,6 +104,10 @@ jobs:
           mpiexec -n 2 build-multiscale/test_native_multiscale build-multiscale/case-multi/case.yaml build-multiscale/inexact2 petsc-schur-inexact
           python3 tests/native_multiscale/audit.py build-multiscale/inexact1/multiscale.csv build-multiscale/inexact2/multiscale.csv build-multiscale/inexact_audit.json
           python3 tests/native_multiscale/audit_forcing.py build-multiscale/inexact1/forcing.csv build-multiscale/inexact2/forcing.csv build-multiscale/forcing_audit.json
+          mpiexec -n 1 build-multiscale/test_native_multiscale build-multiscale/case-multi/case.yaml build-multiscale/reduced1 petsc-reduced-inexact
+          mpiexec -n 2 build-multiscale/test_native_multiscale build-multiscale/case-multi/case.yaml build-multiscale/reduced2 petsc-reduced-inexact
+          python3 tests/native_multiscale/audit.py build-multiscale/reduced1/multiscale.csv build-multiscale/reduced2/multiscale.csv build-multiscale/reduced_audit.json
+          python3 tests/native_multiscale/audit_forcing.py build-multiscale/reduced1/forcing.csv build-multiscale/reduced2/forcing.csv build-multiscale/reduced_forcing_audit.json
           mpiexec -n 4 build-multiscale/test_native_multiscale build-multiscale/case-multi/case.yaml build-multiscale/teams native-teams
           python3 tests/native_multiscale/audit_teams.py build-multiscale/teams/teams.csv build-multiscale/teams_audit.json
       - uses: actions/upload-artifact@v4
@@ -117,6 +121,10 @@ jobs:
             build-multiscale/inexact_audit.json
             build-multiscale/inexact*/forcing.csv
             build-multiscale/forcing_audit.json
+            build-multiscale/reduced*/multiscale.csv
+            build-multiscale/reduced*/forcing.csv
+            build-multiscale/reduced_audit.json
+            build-multiscale/reduced_forcing_audit.json
             build-multiscale/teams/teams.csv
             build-multiscale/teams_audit.json
             build-multiscale/toolchain.txt

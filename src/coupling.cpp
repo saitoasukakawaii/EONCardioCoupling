@@ -1,5 +1,6 @@
 #include <eoncardiocoupling/coupling.hpp>
 #include "sparse.hpp"
+#include <eoncardiocoupling/reduced_petsc.hpp>
 #ifdef EON_COUPLING_HAS_PETSC
 #include "petsc_solver.hpp"
 #endif
@@ -27,7 +28,7 @@ void validate(const Options& o) {
         o.gmres_relative_tol >= 1 ||
         (o.waveform != Waveform::held && o.waveform != Waveform::linear) ||
         (o.linear_solver != LinearSolver::dense && o.linear_solver != LinearSolver::sparse_gmres &&
-         o.linear_solver != LinearSolver::petsc_gmres) ||
+         o.linear_solver != LinearSolver::petsc_gmres && o.linear_solver != LinearSolver::petsc_reduced) ||
         (o.petsc_preconditioner!=PetscPreconditioner::jacobi&&o.petsc_preconditioner!=PetscPreconditioner::ilu&&
          o.petsc_preconditioner!=PetscPreconditioner::interface_schur) ||
         (o.sparse_preconditioner!=SparsePreconditioner::jacobi&&o.sparse_preconditioner!=SparsePreconditioner::interface_schur))
@@ -36,10 +37,14 @@ void validate(const Options& o) {
        o.forcing_max>=1.||o.forcing_max<10*o.gmres_relative_tol||!positive(o.forcing_gamma)||
        o.forcing_gamma>1.||!positive(o.forcing_power)||o.forcing_power>2.))
         throw std::invalid_argument("Invalid inexact Newton forcing options");
+    if(o.linear_solver==LinearSolver::petsc_reduced&&o.petsc_preconditioner==PetscPreconditioner::ilu)
+        throw std::invalid_argument("Reduced MatShell supports Jacobi or interface Schur, not assembled ILU");
 #ifndef EON_COUPLING_HAS_PETSC
-    if(o.linear_solver==LinearSolver::petsc_gmres)throw std::invalid_argument("PETSc backend was not built");
+    if(o.linear_solver==LinearSolver::petsc_gmres||o.linear_solver==LinearSolver::petsc_reduced)
+        throw std::invalid_argument("PETSc backend was not built");
 #else
-    if(o.linear_solver==LinearSolver::petsc_gmres)detail::require_petsc();
+    if(o.linear_solver==LinearSolver::petsc_gmres||o.linear_solver==LinearSolver::petsc_reduced)
+        detail::require_petsc();
 #endif
 }
 struct Evaluation {
@@ -130,14 +135,17 @@ StepReport Coupler::step(double h, const Options& o) {
     const std::size_t n = junctions_.size();
     const bool sparse_schur=o.sparse_preconditioner==SparsePreconditioner::interface_schur;
     const bool petsc_schur=o.petsc_preconditioner==PetscPreconditioner::interface_schur;
+    const bool shell=o.linear_solver==LinearSolver::petsc_reduced;
+    namespace lin=linearization;
     if((sparse_schur&&o.linear_solver!=LinearSolver::sparse_gmres)||
-       (petsc_schur&&o.linear_solver!=LinearSolver::petsc_gmres))
+       (petsc_schur&&o.linear_solver!=LinearSolver::petsc_gmres&&!shell))
         throw std::invalid_argument("Schur preconditioner selected for inactive linear solver");
     if(sparse_schur||petsc_schur)detail::InterfaceSchur::validate(n,o);
     else if(!o.schur_retained_junctions.empty())
         throw std::invalid_argument("Retained junctions require the interface Schur preconditioner");
     std::size_t evaluations = 0, model_trials = 0, linear_iterations = 0, linear_retries=0;
     double previous_rhs_norm=0.;Vector forcing_targets,achieved_residuals;
+    std::size_t matvecs=0,pc_calls=0,peak_pc_entries=0;
     auto boundary = [&](std::size_t i,const Vector& p) {
         PressureWaveform w;w.kind=o.waveform;
         for(auto j:port_to_junction_[i]) {
@@ -191,11 +199,16 @@ StepReport Coupler::step(double h, const Options& o) {
             report.model_trials=model_trials;report.linear_iterations=linear_iterations;
             report.forcing_targets=std::move(forcing_targets);report.achieved_linear_relative_residuals=std::move(achieved_residuals);
             report.inexact_linear_retries=linear_retries;
+            report.reduced_matvecs=matvecs;report.reduced_pc_applications=pc_calls;
+            report.peak_reduced_pc_entries=peak_pc_entries;
             models_.swap(e.models); pressure_.swap(p); time_ = end;
             return report;
         }
         if (iter >= o.max_iterations) throw TrialFailure("Interface Newton iteration limit reached");
-        detail::Sparse sparse(n);
+        detail::Sparse sparse(shell?0:n);
+        lin::ReducedSparseMatrix approximate(shell?n:0);
+        std::vector<lin::DomainActions> actions;
+        if(shell)actions.reserve(models_.size());
         // Model-local derivatives: only rows/columns touched by a domain can
         // be nonzero. Multiple ports on the same junction accumulate by chain rule.
         for(std::size_t i=0;i<models_.size();++i){
@@ -230,15 +243,84 @@ StepReport Coupler::step(double h, const Options& o) {
             for(std::size_t l=0;l<m;++l){
                 if(jac[l].size()!=m)throw std::logic_error("Incorrect model Jacobian row size");
                 for(std::size_t k=0;k<m;++k){
-                    const double v=(jac[l][k]/h)*(o.pressure_scale_pa/o.flow_scale_m3_s);
-                    if(!finite(v))throw TrialFailure("Nonfinite local Jacobian");
-                    if(v!=0){auto& entry=sparse[port_to_junction_[i][l]][port_to_junction_[i][k]];entry+=v;if(!finite(entry))throw TrialFailure("Nonfinite assembled Jacobian");}
+                    const auto row=port_to_junction_[i][l],col=port_to_junction_[i][k];
+                    if(!finite(jac[l][k]))throw TrialFailure("Nonfinite local Jacobian");
+                    if(shell){
+                        // MatShell keeps physical local dV/dp. The PC sees
+                        // only requested entries, including repeated port
+                        // aliases on the SAME global junction.
+                        if((petsc_schur||row==col)&&jac[l][k]!=0.){
+                            auto& entry=approximate[row][col];entry+=jac[l][k];
+                            if(!finite(entry))throw TrialFailure("Nonfinite reduced preconditioner");
+                        }
+                    }else{
+                        const double v=(jac[l][k]/h)*(o.pressure_scale_pa/o.flow_scale_m3_s);
+                        if(!finite(v))throw TrialFailure("Nonfinite local Jacobian");
+                        if(v!=0){auto& entry=sparse[row][col];entry+=v;if(!finite(entry))throw TrialFailure("Nonfinite assembled Jacobian");}
+                    }
                 }
             }
+            if(shell){
+                // Domain state is already condensed by the accepted
+                // nonlinear trial. Expose only its frozen port map; this
+                // is NOT an unreduced physical-field Newton system.
+                lin::DomainActions a;
+                a.volume=e.volumes[i];
+                const auto empty=[](const Vector&){return Vector{};};
+                a.A=empty;a.solve_A=empty;a.B=empty;
+                a.C=[m](const Vector&){return Vector(m);};
+                a.D=[jac=std::move(jac),m](const Vector& x){
+                    if(x.size()!=m)throw std::logic_error("Frozen port action shape");
+                    Vector y(m);
+                    for(std::size_t l=0;l<m;++l)for(std::size_t k=0;k<m;++k)y[l]+=jac[l][k]*x[k];
+                    return y;
+                };
+                actions.push_back(std::move(a));
+            }
         }
-        Vector rhs(n);for(std::size_t i=0;i<n;++i)rhs[i]=-e.residual[i]/o.flow_scale_m3_s;
+        std::unique_ptr<lin::ReducedOperator> op;
+        if(shell){
+            op=std::make_unique<lin::ReducedOperator>(std::move(actions),port_to_junction_,n);
+            std::size_t entries=0;for(const auto& row:approximate)entries+=row.size();
+            peak_pc_entries=std::max(peak_pc_entries,entries);
+        }
+        Vector rhs(n);
+        // For the shell retain physical units throughout the linear solver.
+        // The existing line search still consumes a pressure-scaled step.
+        if(shell)rhs=op->rhs();
+        else for(std::size_t i=0;i<n;++i)rhs[i]=-e.residual[i]/o.flow_scale_m3_s;
         Vector dx;
         auto linear_solve=[&](const Options& linear){
+            if(shell){
+                lin::ReducedPetscOptions opts;
+                opts.preconditioner=petsc_schur?lin::ReducedPC::interface_schur:lin::ReducedPC::jacobi;
+                opts.approximate=approximate;
+                opts.relative_tol=linear.gmres_relative_tol;
+                // Integrated-volume residuals are reconstructed by summing
+                // opposing physical port exchanges. Near convergence their
+                // roundoff need not scale with the much smaller Newton RHS.
+                // Reserve at most one percent of the physical absolute
+                // flow acceptance budget for the linear absolute tolerance.
+                // The unscaled nonlinear and forcing tests still decide acceptance.
+                opts.absolute_tol_m3=.01*h*o.abs_flow_tol;
+                // Inexact Newton is a *relative* forcing contract even near
+                // nonlinear convergence. An unrelated physical absolute
+                // stopping threshold must never let KSP terminate before
+                // it satisfies this iteration's requested relative norm.
+                if(o.inexact_newton)
+                    opts.absolute_tol_m3=std::min(opts.absolute_tol_m3,
+                        .1*opts.relative_tol*detail::norm2(rhs));
+                if(!finite(opts.absolute_tol_m3))throw TrialFailure("Nonfinite reduced absolute tolerance");
+                opts.restart=linear.gmres_restart;opts.max_iterations=linear.gmres_max_iterations;
+                opts.schur_retained_junctions=linear.schur_retained_junctions;
+                opts.schur_interior_block_size=linear.schur_interior_block_size;
+                opts.schur_max_retained=linear.schur_max_retained;
+                auto result=lin::solve_reduced_petsc(*op,opts);
+                linear_iterations+=result.iterations;matvecs+=result.matvecs;pc_calls+=result.pc_applications;
+                auto dx=std::move(result.correction.pressure_pa);
+                for(auto& x:dx){x/=o.pressure_scale_pa;if(!finite(x))throw TrialFailure("Nonfinite reduced Newton direction");}
+                return dx;
+            }
             if(o.linear_solver==LinearSolver::sparse_gmres)return detail::gmres(sparse,rhs,linear,linear_iterations);
 #ifdef EON_COUPLING_HAS_PETSC
             if(o.linear_solver==LinearSolver::petsc_gmres)return detail::petsc_gmres(sparse,rhs,linear,linear_iterations);
@@ -256,7 +338,12 @@ StepReport Coupler::step(double h, const Options& o) {
             const double eta=previous_rhs_norm>0.?std::clamp(o.forcing_gamma*std::pow(ratio,o.forcing_power),floor,o.forcing_max):o.forcing_max;
             auto actual=[&](const Vector& direction){
                 Vector r(n);
-                for(std::size_t i=0;i<n;++i){
+                if(shell){
+                    Vector physical=direction;
+                    for(auto& v:physical)v*=o.pressure_scale_pa;
+                    r=op->apply(physical);
+                    for(std::size_t i=0;i<n;++i)r[i]-=rhs[i];
+                }else for(std::size_t i=0;i<n;++i){
                     r[i]=-rhs[i];for(auto [j,a]:sparse[i])r[i]+=a*direction[j];
                 }
                 const double value=detail::norm2(r)/rn;
@@ -334,6 +421,9 @@ StepReport Coupler::step_adaptive(double h,double min_h,const Options& o,const A
             g.newton_iterations+=r.newton_iterations+f.newton_iterations;g.trial_evaluations+=r.trial_evaluations+f.trial_evaluations;
             g.model_trials+=r.model_trials+f.model_trials;g.linear_iterations+=r.linear_iterations+f.linear_iterations;
             g.inexact_linear_retries+=r.inexact_linear_retries+f.inexact_linear_retries;
+            g.reduced_matvecs+=r.reduced_matvecs+f.reduced_matvecs;
+            g.reduced_pc_applications+=r.reduced_pc_applications+f.reduced_pc_applications;
+            g.peak_reduced_pc_entries=std::max({g.peak_reduced_pc_entries,r.peak_reduced_pc_entries,f.peak_reduced_pc_entries});
             auto append=[](Vector& final,const Vector& full,const Vector& first){
                 Vector all=full;all.insert(all.end(),first.begin(),first.end());all.insert(all.end(),final.begin(),final.end());final.swap(all);
             };

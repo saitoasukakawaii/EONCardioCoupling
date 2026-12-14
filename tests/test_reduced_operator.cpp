@@ -11,7 +11,23 @@ template<class Error,class F>void reject(F&& f){
     try{f();}catch(const Error&){return;}
     throw std::runtime_error("Invalid action accepted");
 }
-int main()try{
+// A full junction residual must retain a small linear correction even
+// when individual base exchanges are many orders of magnitude larger.
+void cancellation_residual(){
+    DomainActions a,b;
+    a.volume={1e12};b.volume={-1e12};
+    const auto empty=[](const Vector&){return Vector{};};
+    for(auto* d:{&a,&b}){
+        d->A=empty;d->solve_A=empty;d->B=empty;
+        d->C=[](const Vector&){return Vector{0.};};
+        d->D=[](const Vector& p){return Vector{p.at(0)};};
+    }
+    ReducedOperator op({a,b},{{0},{0}},1);
+    const Vector p{1e-8};const auto r=op.residual(op.recover(p));
+    if(r.junction.size()!=1||r.junction[0]!=2e-8)
+        throw std::runtime_error("Full junction residual lost a sub-ulp port increment");
+}
+int main()try{cancellation_residual();
     // Nonsymmetric, pivoting required, nonzero F, repeated pressure mapping,
     // a stateless component, and off-diagonal port sensitivities.
     DomainBlock a{{1.,-2.},{.5,-.4,.2},

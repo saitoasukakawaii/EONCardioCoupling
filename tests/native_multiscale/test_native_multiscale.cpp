@@ -152,7 +152,8 @@ void native_teams(MPI_Comm world,const fs::path& file,const fs::path& root){
 }
 int main(int argc,char** argv){
     if(argc!=3&&argc!=4)return 2;
-    const bool inexact=argc==4&&std::string(argv[3])=="petsc-schur-inexact";
+    const bool reduced=argc==4&&std::string(argv[3])=="petsc-reduced-inexact";
+    const bool inexact=reduced||(argc==4&&std::string(argv[3])=="petsc-schur-inexact");
     const bool use_schur=inexact||(argc==4&&std::string(argv[3])=="petsc-schur");
     const bool teams=argc==4&&std::string(argv[3])=="native-teams";
     if(argc==4&&!use_schur&&!teams)return 2;
@@ -197,7 +198,7 @@ int main(int argc,char** argv){
         auto dense_options=o;
         if(inexact)dense_options.analytic_jacobian=false;
         if(use_schur){
-            o.linear_solver=LinearSolver::petsc_gmres;
+            o.linear_solver=reduced?LinearSolver::petsc_reduced:LinearSolver::petsc_gmres;
             o.petsc_preconditioner=PetscPreconditioner::interface_schur;
             o.schur_retained_junctions={1,2}; // both native FSI attachments
             o.schur_interior_block_size=1;
@@ -218,6 +219,8 @@ int main(int argc,char** argv){
             const double z0=zero_volume(c),v0=one_volume(c);
             const auto r=c.step(h,o);
             linear_iterations+=r.linear_iterations;
+            if(reduced)require(r.reduced_matvecs>0&&r.reduced_pc_applications>0&&r.peak_reduced_pc_entries>0,
+                "native three-domain Newton did not exercise ReducedOperator MatShell");
             if(inexact){
                 require(!r.forcing_targets.empty()&&r.forcing_targets.size()==r.achieved_linear_relative_residuals.size(),"native forcing receipt");
                 for(std::size_t j=0;j<r.forcing_targets.size();++j){
