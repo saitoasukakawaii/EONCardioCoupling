@@ -159,6 +159,131 @@ void verify_external_recovery(MPI_Comm comm,const std::shared_ptr<const eonsim::
     assert_unchanged();record("native_publication");
     report.close();require(bool(report),"external recovery evidence close");
 }
+// Test-only predictor override: use the existing solved root, so this
+// regression exercises global acceptance/rollback without another Newton solve.
+class RootSeed final:public FullFieldModel{
+    std::unique_ptr<Model> backend_;
+    Vector root_;
+    const FullFieldModel& full()const{return static_cast<const FullFieldModel&>(*backend_);}
+public:
+    RootSeed(std::unique_ptr<Model> backend,Vector root):backend_(std::move(backend)),root_(std::move(root)){}
+    std::size_t port_count()const noexcept override{return backend_->port_count();}
+    bool supports_parallel_trials()const noexcept override{return false;}
+    std::unique_ptr<Model> clone()const override{return std::make_unique<RootSeed>(backend_->clone(),root_);}
+    Vector advance(double,double,const Vector&)override{throw std::logic_error("unexpected condensed solve");}
+    FullFieldInitial field_initial(double t,double h)const override{
+        auto a=full().field_initial(t,h);
+        require(a.state.size()==root_.size(),"native bridge predictor shape");a.state=root_;return a;
+    }
+    linearization::DomainActions field_linearization(double t,double h,const Vector& x,const PressureWaveform& w)const override{
+        return full().field_linearization(t,h,x,w);
+    }
+    Vector accept_field(double t,double h,const Vector& x,const PressureWaveform& w)override{
+        return static_cast<FullFieldModel&>(*backend_).accept_field(t,h,x,w);
+    }
+    std::string checkpoint()const override{return backend_->checkpoint();}
+    void restore_checkpoint(const std::string& s)override{backend_->restore_checkpoint(s);}
+    void validate_checkpoint_time(double t)const override{backend_->validate_checkpoint_time(t);}
+};
+class FixedExchangePeer final:public FullFieldModel{
+    Vector v_;
+    bool fail_;
+    double time_=0.;
+public:
+    FixedExchangePeer(Vector v,bool fail):v_(std::move(v)),fail_(fail){}
+    std::size_t port_count()const noexcept override{return v_.size();}
+    std::unique_ptr<Model> clone()const override{return std::make_unique<FixedExchangePeer>(*this);}
+    Vector advance(double,double,const Vector&)override{throw std::logic_error("unexpected condensed solve");}
+    FullFieldInitial field_initial(double t,double)const override{validate_checkpoint_time(t);return {};}
+    linearization::DomainActions field_linearization(double t,double,const Vector& x,const PressureWaveform& w)const override{
+        validate_checkpoint_time(t);
+        require(x.empty()&&w.kind==Waveform::held&&w.end_pa.size()==v_.size(),"peer contract");
+        return linearization::make_dense_full_field_actions(
+            {{},v_,{},{},Matrix(v_.size()),Matrix(v_.size(),Vector(v_.size()))});
+    }
+    Vector accept_field(double t,double h,const Vector&,const PressureWaveform&)override{
+        validate_checkpoint_time(t);
+        if(fail_)throw TrialFailure("Injected later-domain acceptance failure");
+        time_=t+h;return v_;
+    }
+    std::string checkpoint()const override{
+        std::ostringstream s;s<<std::setprecision(17)<<time_;return s.str();
+    }
+    void validate_checkpoint_time(double t)const override{if(t!=time_)throw std::invalid_argument("peer clock");}
+};
+
+void verify_full_field_rollback(const EonSimFsiAdapter& predecessor,const Vector& endpoint,
+    const Vector& pressure,const Vector& trial_volume,double h,const fs::path& root){
+    require(predecessor.time_s()==0.&&pressure.size()==2&&trial_volume.size()==2,"full-field rollback fixture");
+    const NativeFsiFieldScales scales{{1.,1.},{1.,.01},{1.,.01},{1.,1.}};
+    const auto saved=predecessor.checkpoint();
+    EonSimFsiFullFieldAdapter bridge(predecessor,scales);
+    const auto initial=bridge.field_initial(0.,h);
+    require(initial.state.size()==endpoint.size()&&!bridge.supports_parallel_trials()&&
+            bridge.checkpoint()==saved,"native full-field predictor contract");
+    const PressureWaveform held{pressure,pressure,Waveform::held};
+    auto linear=held;linear.kind=Waveform::linear;
+    bool refused=false;
+    try{(void)bridge.field_linearization(0.,h,endpoint,linear);}
+    catch(const std::invalid_argument&){refused=true;}
+    require(refused,"native bridge must reject a ramp");
+    refused=false;
+    try{(void)bridge.advance(0.,h,pressure);}
+    catch(const std::logic_error&){refused=true;}
+    require(refused,"native bridge must reject condensed advance");
+    refused=false;
+    try{(void)bridge.accepted_error_state();}
+    catch(const std::invalid_argument&){refused=true;}
+    require(refused,"unqualified native adaptive state must fail closed");
+    auto opposite=trial_volume;for(auto& v:opposite)v=-v;
+    const auto make=[&](bool fail){
+        std::vector<std::unique_ptr<Model>> m;
+        m.push_back(std::make_unique<RootSeed>(bridge.clone(),endpoint));
+        m.push_back(std::make_unique<FixedExchangePeer>(opposite,fail));
+        return FullFieldCoupler(std::move(m),{{"port1",{{0,0},{1,0}},pressure[0]},
+                                              {"port7",{{0,1},{1,1}},pressure[1]}});
+    };
+    const auto count=[&]{
+        std::size_t n=0;
+        for(const auto& e:fs::directory_iterator(root/"trials"))
+            if(fs::is_regular_file(e.path()/"checkpoint"/"current"))++n;
+        return n;
+    };
+    const auto checkpoint=[](const FullFieldCoupler& c){
+        std::ostringstream s;c.save_checkpoint(s);return s.str();
+    };
+    FullFieldOptions o;o.pressure_scale_pa=1.;o.flow_scale_m3_s=.01;
+    o.internal_tol=1e-9;o.abs_flow_tol=1e-10;o.rel_flow_tol=1e-8;
+    auto failed=make(true);
+    const auto before=checkpoint(failed);
+    const auto generations=count();
+    refused=false;
+    try{(void)failed.step(h,o);}
+    catch(const TrialFailure& e){refused=std::string(e.what())=="Injected later-domain acceptance failure";}
+    require(refused&&count()==generations+1,"FSI clone acceptance before peer failure was not exercised");
+    require(failed.time_s()==0.&&failed.pressure_pa()==pressure&&checkpoint(failed)==before&&
+            predecessor.checkpoint()==saved&&bridge.checkpoint()==saved,
+            "later domain failure changed accepted global state");
+    failed.model(0).validate_checkpoint_time(0.);
+    failed.model(1).validate_checkpoint_time(0.);
+    // A new valid transaction from the identical accepted state succeeds.
+    auto good=make(false);
+    const auto r=good.step(h,o);
+    require(r.newton_iterations==0&&good.time_s()==h&&r.pressure_pa==pressure&&
+            r.field_state[0]==endpoint&&count()==generations+2,
+            "root-seeded global acceptance did not publish");
+    for(std::size_t i=0;i<pressure.size();++i)
+        require(std::abs(r.inward_volume_m3[0][i]-trial_volume[i])<=1e-16+1e-10*std::abs(trial_volume[i])&&
+                std::abs(r.junction_volume_residual_m3[i])<=h*o.abs_flow_tol+
+                   o.rel_flow_tol*2.*std::abs(trial_volume[i]),"accepted full-field exchange mismatch");
+    require(checkpoint(failed)==before&&predecessor.checkpoint()==saved,
+            "successful independent transaction changed rejected/original history");
+    std::ofstream out(root/"external_full_field_rollback.csv");
+    out<<"case,accepted_state_unchanged,isolated_generations,accepted\n"
+       <<"later_domain_reject,1,1,0\n"
+       <<"subsequent_valid_transaction,1,1,1\n";
+    out.close();require(bool(out),"full-field rollback receipt write");
+}
 int main(int argc,char** argv){
     if(argc<3)return 2;
     const std::string mode=argc>=4?argv[3]:"be";
@@ -454,6 +579,7 @@ int main(int argc,char** argv){
                 }
                 require(reference->checkpoint()==saved&&native.checkpoint()==candidate_saved,
                         "native convergence probe changed accepted generation");
+                if(step==0)verify_full_field_rollback(*reference,endpoint,p,checked.inward_volume_m3,h,root);
                 const auto old=external->checkpoint();
                 const auto old_path=external->checkpoint_directory();
                 const auto published_count=[&]{

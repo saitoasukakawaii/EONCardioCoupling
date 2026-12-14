@@ -184,6 +184,30 @@ successful fault/recovery assertions. No extra native nonlinear solve
 is needed. Cross-domain atomic acceptance, filesystem crash durability
 and BE receipt-to-field authentication are separate remaining gates.
 
+### MONO-17f2/17g1: opt-in full-field bridge and later-domain rollback
+
+The separate `EonSimFsiFullFieldAdapter` implements the existing
+`FullFieldModel` contract with explicit native scales, accepted-field
+predictor, exact frozen A/B/C/D actions, clone-owned external acceptance,
+and native checkpoint delegation. The original condensed adapter
+remains unchanged. Only single-rank fixed-port held-pressure BE is
+supported; condensed advance, ramps, local inverse/Schur preconditioning,
+and adaptive endpoint error state are deliberately unavailable.
+
+The native tangent regression reuses the already solved first-window
+endpoint as a test-only predictor. A second, prescribed exchange domain
+balances the actual FSI exchange but intentionally rejects acceptance
+after the FSI clone has written a complete isolated generation.
+The global coupler must keep its original time, pressures and serialized
+accepted states byte-for-byte unchanged. A separate valid transaction
+from the same predecessor must commit the supplied root with zero Newton
+corrections. Isolated unreferenced candidate generations are retained,
+not mistaken for global accepted state. This is a real native local
+commit inside the generic global transaction, not a full nonlinear
+0D-1D-3D root qualification. No extra condensed native nonlinear solve is
+required; two acceptance replays and read-only native assembly are added.
+The existing native test exports a two-row rollback receipt.
+
 The existing single-rank BE tangent test now checks off-root centered
 directional A/C, independent pressure perturbations B/D, and no
 checkpoint publication. This does NOT constitute the 0D-1D-3D full-field
@@ -194,7 +218,7 @@ Remaining gates:
   energy and mass ledgers, including rejection and restart edge cases;
 - expose a reusable stage/session lifetime and rank-local exact actions with team collectives and
   a coordinated nonlinear line search/rejection protocol;
-- integrate that backend with 0D/1D FullFieldModel and compare accepted
+- qualify simultaneous nonlinear Newton with native 0D/1D/FSI FullFieldModel and compare accepted
   physical fields, port volumes, inventories, clocks and restart with
   independent native condensed references;
 - qualify BE first, then BDF2/generalized-alpha, moving ALE ports and

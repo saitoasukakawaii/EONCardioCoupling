@@ -39,6 +39,8 @@ public:
     EonSimFsiAdapter(MPI_Comm comm,std::shared_ptr<const eonsim::MeshPartition> mesh,
                      eonsim::Config config,std::vector<int> port_tags,std::filesystem::path workspace);
     std::size_t port_count() const noexcept override;
+    // Capability of the bounded native reference, not a distributed backend.
+    bool supports_external_fields() const noexcept;
     const std::vector<int>& port_tags() const noexcept;
     bool supports_parallel_trials() const noexcept override {return false;}
     std::unique_ptr<Model> clone() const override;
@@ -92,5 +94,29 @@ private:
     Matrix trial_jacobian_;
     double trial_tangent_residual_=0.;
     std::size_t trial_action_calls_=0,trial_pc_calls_=0,trial_iterations_=0;
+};
+
+// Explicit opt-in FullFieldModel bridge. Preserve the legacy condensed
+// adapter unchanged. Single-rank fixed-port held-pressure BE reference;
+// exact frozen dense actions, no local inverse/Schur PC or adaptive error
+// state yet. The caller supplies physical variable/residual scales.
+class EonSimFsiFullFieldAdapter final : public FullFieldModel {
+public:
+    EonSimFsiFullFieldAdapter(const EonSimFsiAdapter&,NativeFsiFieldScales);
+    std::size_t port_count()const noexcept override;
+    bool supports_parallel_trials()const noexcept override{return false;}
+    std::unique_ptr<Model> clone()const override;
+    Vector advance(double,double,const Vector&)override;
+    FullFieldInitial field_initial(double t,double h)const override;
+    linearization::DomainActions field_linearization(double t,double h,const Vector&,
+                                                      const PressureWaveform&)const override;
+    Vector accept_field(double t,double h,const Vector&,const PressureWaveform&)override;
+    std::string checkpoint()const override;
+    void restore_checkpoint(const std::string&)override;
+    void validate_checkpoint_time(double t)const override;
+    const EonSimFsiAdapter& native()const noexcept;
+private:
+    std::unique_ptr<Model> native_;
+    NativeFsiFieldScales scales_;
 };
 }
