@@ -85,7 +85,7 @@ inline void write_cycle(const std::filesystem::path& path,const Matrix& rows,con
 
 inline void run_multiscale_periodic(Coupler& c,const std::vector<Junction>& junctions,
     const YAML::Node& ds,const YAML::Node& s,const std::filesystem::path& out,
-    const std::vector<eon::cardio::Config>& zero_configs,const std::vector<std::size_t>& config_index){
+    const std::vector<eon::cardio::Config>& zero_configs,const std::vector<std::size_t>& config_index,const Options& o){
     using namespace multiscale_detail;
     const auto cfg=s["periodic"];
     Tolerances a{cfg["pressure_abs_pa"].as<double>(),cfg["flow_abs_m3_s"].as<double>(),
@@ -167,7 +167,6 @@ inline void run_multiscale_periodic(Coupler& c,const std::vector<Junction>& junc
     history<<std::setprecision(17)<<"cycle,stable_cycles,worst_scaled_error,worst_phase,worst_channel,accepted_steps,rejected_steps,inventory_change_m3,external_inward_m3,global_budget_m3\n";
     const auto start=inventory(c,ds.size());
     Matrix previous,last;
-    Options o;o.abs_flow_tol=1e-13;o.rel_flow_tol=1e-9;o.flow_scale_m3_s=1e-5;
     const auto report=run_periodic(c,p,[&](const Coupler& x){
         const auto now=observe(x,ds.size(),a);
         if(now.names!=physical.names||now.kinds!=physical.kinds)throw std::logic_error("Periodic physical channel identity changed");
@@ -184,6 +183,7 @@ inline void run_multiscale_periodic(Coupler& c,const std::vector<Junction>& junc
         else history<<",,";
         history<<','<<r.accepted_steps<<','<<r.rejected_steps<<','<<dv<<','<<other<<','<<dv-other<<'\n';
         if(!history)throw std::runtime_error("Cannot write periodic convergence history");
+        std::cout<<std::setprecision(17)<<"eon_diag periodic "<<r.cycles<<' '<<p.max_cycles<<' '<<r.accepted_steps<<' '<<r.rejected_steps<<' '<<c.time_s()<<std::endl;
         std::cout<<"progress "<<r.cycles<<'/'<<p.max_cycles<<std::endl;
     });
     history.close();if(!history)throw std::runtime_error("Cannot write periodic convergence history");
