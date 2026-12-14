@@ -103,6 +103,38 @@ against native condensed solves for two BE windows including a restart,
 reject an unconverged predictor and stale/empty commands, and verify
 independent generation ownership and restart.
 
+### MONO-17e1: independent raw BE exchange ledger
+
+The existing single-rank native tangent test additionally writes eight
+raw accepted port receipts (two paths, two windows, two tags) from the
+already executed native and external candidate paths. The standard-library
+Python verifier independently recomputes signed BE transport, pressure
+work, shared fluid inventory, restart clock/inventory continuity, and
+per-port native/external parity. It rejects missing, duplicate and
+nonfinite evidence and writes a SHA-256-bound JSON report. A synthetic
+unit suite checks corrupted receipts, continuity and parity without
+running another native solve. The inventory budget is the existing
+synthetic fixed-port fixture budget (5e-7 m3 + 3% of net inward volume);
+it is not a universal mass tolerance or clinical acceptance standard.
+This is a port-work and secant-volume accounting audit; full energy,
+kinematics and independent geometric reconstruction remain separate gates.
+
+### MONO-17e2: independent Tet4 geometry and BE interface kinematics
+
+The same executed fixture exports raw joined partition nodes, Tet4 cells,
+boundary triangles and both accepted checkpoint field vectors. The Python
+oracle reconstructs fluid and solid endpoint coordinates, signed tetrahedral
+determinants, fluid inventory, fixed pressure-face outward area vectors and
+P1 surface flux directly from these data. It audits the conformal shared
+interface and BE wall displacement increments at both steps (zero initial
+displacement in this specific fixture). Native checkpoint readers provide
+raw data only; the Python audit invokes no solver, native geometry routine
+or production quadrature. It binds the raw inputs with SHA-256 hashes.
+This qualifies a fixed-port, conformal single-rank BE fixture only; neither
+generalized-alpha/BDF2, arbitrary moving interfaces nor complete physical
+energy balance is inferred. The extra evidence does not require another
+native solve.
+
 The existing single-rank BE tangent test now checks off-root centered
 directional A/C, independent pressure perturbations B/D, and no
 checkpoint publication. This does NOT constitute the 0D-1D-3D full-field
