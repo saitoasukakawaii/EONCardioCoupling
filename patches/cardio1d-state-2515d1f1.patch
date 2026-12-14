@@ -25,19 +25,20 @@ diff --git a/include/eoncardio1d/CoupledNetwork.hpp b/include/eoncardio1d/Couple
      PortWindowExchange exchange(std::size_t k) const {
          const auto& p=ports.at(k);
          return {startTime,endTime,p.outwardVolume,p.meanPressure,p.outwardPressureWork};
-@@ -26,6 +37,11 @@
+@@ -26,6 +37,12 @@
  };
  
  struct VesselSnapshot { std::string label; Vector area, flow, previousArea; };
 +// Fixed-step arbitrary-field map with its directional derivative.
-+// State layout [cell areas, axial flows]; outward integrated volumes in native port order.
++// State layout [all vessel cell areas, all axial flows] in native vessel order;
++// outward integrated volumes in native port order.
 +struct FixedFieldStep {
 +    Vector state, outwardVolume, stateDirection, outwardVolumeDirection;
 +};
  
  // A single transactional 1D network, with all terminal nodes marked external.
  // One command per port per step, in SI units. No implicit 0D coupling iteration
-@@ -43,10 +59,29 @@
+@@ -43,10 +60,29 @@
      bool hasTrial() const noexcept;
      // Copies physical cell fields and viscoelastic history; never exposes a trial.
      std::vector<VesselSnapshot> committedFields() const;
@@ -45,8 +46,8 @@ diff --git a/include/eoncardio1d/CoupledNetwork.hpp b/include/eoncardio1d/Couple
 +    std::unique_ptr<CoupledNetwork> cloneCommitted() const;
 +    std::string checkpointCommitted() const;
 +    void restoreCommitted(const std::string& payload);
-+    // First full-field backend: one two-pressure-port arterial vessel,
-+    // including the existing elastic-interface viscoelastic option.
++    // Fixed-grid full-field arterial/venous network, with native junction
++    // roots and the existing elastic-interface viscoelastic option.
 +    bool supportsFixedFields() const noexcept;
 +    FixedFieldStep fixedFieldStep(double dt,const Vector& previous,const Vector& pressure,
 +        const Vector& previousDirection,const Vector& pressureDirection,double cflFraction) const;
@@ -67,13 +68,13 @@ diff --git a/include/eoncardio1d/CoupledNetwork.hpp b/include/eoncardio1d/Couple
      // Full-window mean static pressure derivatives w.r.t. outward flow.
      // All ports must be flow-controlled. Leaves no pending trial.
      Matrix flowResponse(double dt, const Vector& flows, const Vector& scales,
-@@ -57,7 +92,8 @@
+@@ -57,7 +93,8 @@
      void commitPrepared() noexcept;
  private:
      StepResult trialImpl(double dt, std::span<const PortCommand> commands,
 -                         bool subcycle, double cflFraction, std::size_t maxSubsteps);
 +                         bool subcycle, double cflFraction, std::size_t maxSubsteps, bool linearize=false,
-+                         const Vector* startPressure=nullptr);
++                         const Vector* startPressure=nullptr,bool recordJunctions=false);
      struct Impl;
      std::unique_ptr<Impl> impl;
  };
@@ -234,7 +235,7 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
  void CoupledNetwork::rollback() noexcept {
      auto& i=*impl;
      if (!i.trial) return;
-@@ -213,6 +308,102 @@
+@@ -213,6 +308,233 @@
      i.clock=i.trial->next; i.acceptedVolume=i.trial->volume; i.acceptedDt=i.trial->maxDt;
      i.trial.reset();
  }
@@ -243,17 +244,150 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
 +    return false;
 +#else
 +    const auto& i=*impl;
-+    return i.plan->view().size()==1&&i.ports.size()==2&&i.ports[0].end==End::inlet&&
-+        i.ports[1].end==End::outlet&&!i.plan->view().front()->isVein()&&
-+        i.plan->view().front()->M>=2;
++    if(i.plan->view().empty()||i.ports.empty()||i.ports.size()>64)return false;
++    std::size_t cells=0;
++    for(const auto* v:i.plan->view()){
++        if(v->M<2||static_cast<std::size_t>(v->M)>100000-cells)return false;
++        cells+=static_cast<std::size_t>(v->M);
++    }
++    return cells>0;
 +#endif
++}
++// Install only physical cells and derived CFL data. The caller retains
++// its own trial/history bookkeeping, reconstruction and native face roots.
++static void installFixedCells(Artery& v,const Vector& x,std::size_t offset,std::size_t cells){
++    double speed=0.;
++    for(int k=0;k<v.M;++k){
++        const double a=x[offset+k],q=x[cells+offset+k];
++        if(!(a>0.)||!std::isfinite(a)||!std::isfinite(q))
++            throw std::runtime_error("Invalid arbitrary fixed-field cell");
++        v.Aold[k]=a;v.Qold[k]=q;v.U[k]=q/a;
++        v.c[k]=v.getWaveSpeed(a,v.A0[k],v.beta[k],v.rho);
++        const double wave=std::abs(v.U[k])+v.c[k];
++        if(!std::isfinite(wave)||!(wave>0.))throw std::runtime_error("Invalid fixed-field characteristic speed");
++        speed=std::max(speed,wave);
++    }
++    v.maxCharacteristicSpeed=speed;v.badCell=-1;
 +}
 +FixedFieldStep CoupledNetwork::fixedFieldStep(double dt,const Vector& previous,const Vector& pressure,
 +    const Vector& previousDirection,const Vector& pressureDirection,double fraction)const{
 +    if(hasTrial()||!supportsFixedFields()||!std::isfinite(dt)||dt<=0.||
 +       !std::isfinite(fraction)||fraction<=0.||fraction>1.)
 +        throw std::invalid_argument("Unsupported fixed-field native 1D step");
-+    const auto& i=*impl;const auto& v=*i.plan->view().front();
++    const auto& i=*impl;
++    const auto& vessels=i.plan->view();
++    // Preserve the existing fast arbitrary-field path for the qualified
++    // single arterial tube. General networks use actual native junction
++    // roots at the candidate predecessor, then differentiate the local
++    // flux map with the audited implicit junction response.
++    if(vessels.size()!=1||vessels.front()->isVein()||i.ports.size()!=2||
++       i.ports[0].end!=End::inlet||i.ports[1].end!=End::outlet){
++        namespace ad=arterial_tangent;
++        const auto nv=vessels.size(),np=i.ports.size();
++        std::vector<std::size_t> offsets{0};
++        for(const auto* v:vessels)offsets.push_back(offsets.back()+v->M);
++        const auto cells=offsets.back();
++        finiteVector(previous,2*cells);finiteVector(previousDirection,2*cells);
++        finiteVector(pressure,np);finiteVector(pressureDirection,np);
++        auto candidate=cloneCommitted();
++        auto& native=*candidate->impl;
++        try{
++            for(std::size_t k=0;k<nv;++k)
++                installFixedCells(*native.plan->view()[k],previous,offsets[k],cells);
++            native.acceptedVolume=native.currentVolume();native.acceptedDt=native.limit();
++            if(dt>fraction*native.acceptedDt)throw ad::Unavailable{};
++            std::vector<ad::Step> shadow;shadow.reserve(nv);
++            for(std::size_t k=0;k<nv;++k){
++                const auto& v=*vessels[k];
++                std::vector<ad::Dual> a(v.M),q(v.M);
++                for(int j=0;j<v.M;++j){
++                    const auto id=offsets[k]+j;
++                    a[j]={previous[id],previousDirection[id]};
++                    q[j]={previous[cells+id],previousDirection[cells+id]};
++                }
++                shadow.push_back(ad::predict_fields(v,a,q,{dt,0.},true));
++            }
++            std::vector<PortCommand> commands;
++            for(std::size_t k=0;k<np;++k)
++                commands.push_back({i.ports[k].node,Control::pressure,pressure[k]});
++            // One explicit native FV step on a private candidate, no
++            // subcycling or condensed window solve. Request root receipts
++            // without computing the unused full port tangent columns.
++            const auto result=candidate->trialImpl(dt,commands,false,1.,1,false,nullptr,true);
++            if(!result.lastJunctionTangentsComplete||result.ports.size()!=np)
++                throw ad::Unavailable{};
++            std::vector<std::array<ad::Boundary,2>> boundary(nv);
++            auto set=[&](std::size_t k,int e,ad::Boundary z){
++                if(boundary.at(k).at(e).filled||!z.filled)throw ad::Unavailable{};
++                boundary[k][e]=z;
++            };
++            for(std::size_t k=0;k<np;++k){
++                const auto v=static_cast<std::size_t>(i.vesselIds[k]);
++                const int e=i.ports[k].end==End::outlet?1:0;
++                auto z=ad::pressure_boundary(*vessels[v],shadow[v],e,{pressure[k],pressureDirection[k]});
++                const auto& p=result.ports[k].fluxState;
++                if(!ad::close(z.area.v,p.area,1e-15)||!ad::close(z.outflow.v,p.outflow,1e-13))
++                    throw ad::Unavailable{};
++                // Freeze the native primal root exactly, retain its
++                // consistent directional characteristic derivative.
++                z.area.v=p.area;z.outflow.v=p.outflow;set(v,e,z);
++            }
++            for(const auto& receipt:result.lastJunctionTangents){
++                const auto n=receipt.faces.size();
++                Vector dw(n);std::vector<std::size_t> ids(n);std::vector<int> ends(n);
++                for(std::size_t k=0;k<n;++k){
++                    const auto& f=receipt.faces[k];
++                    const auto it=std::find_if(vessels.begin(),vessels.end(),
++                        [&](const auto* v){return v->name==f.vessel;});
++                    if(it==vessels.end())throw ad::Unavailable{};
++                    ids[k]=static_cast<std::size_t>(it-vessels.begin());
++                    const auto& v=**it;const auto& s=shadow[ids[k]];
++                    const int e=ends[k]=f.end==End::outlet?1:0,face=e?v.M:0,cell=e?v.M-1:0;
++                    const double sign=e?1.:-1.;
++                    const auto ai=e?s.ar[cell]:s.al[cell],qi=e?s.qr[cell]:s.ql[cell];
++                    if(!ad::close(ai.v,f.interiorArea,1e-15)||
++                       !ad::close(sign*qi.v,f.interiorOutflow,1e-13))throw ad::Unavailable{};
++                    dw[k]=(sign*qi/ai+ad::invariant(v,ai,face)).d;
++                }
++                for(std::size_t k=0;k<n;++k){
++                    double da=0.,dq=0.;
++                    for(std::size_t l=0;l<n;++l){
++                        da+=receipt.area[k][l]*dw[l];dq+=receipt.outflow[k][l]*dw[l];
++                    }
++                    const auto& z=receipt.faces[k].state;
++                    set(ids[k],ends[k],{ad::checked({z.area,da}),ad::checked({z.outflow,dq}),true});
++                }
++            }
++            FixedFieldStep out;
++            out.state.resize(2*cells);out.stateDirection.resize(2*cells);
++            for(std::size_t k=0;k<nv;++k){
++                const auto& v=*vessels[k];auto& s=shadow[k];
++                ad::finish(v,s,{dt,0.},boundary[k]);
++                const auto& actual=*native.plan->view()[k];
++                for(int j=0;j<v.M;++j){
++                    const auto id=offsets[k]+j;
++                    if(!(s.area[j].v>0.)||!ad::close(s.area[j].v,actual.Aold[j],1e-15)||
++                       !ad::close(s.flow[j].v,actual.Qold[j],1e-13))throw ad::Unavailable{};
++                    out.state[id]=actual.Aold[j];out.state[cells+id]=actual.Qold[j];
++                    out.stateDirection[id]=s.area[j].d;out.stateDirection[cells+id]=s.flow[j].d;
++                }
++            }
++            for(std::size_t k=0;k<np;++k){
++                const auto v=static_cast<std::size_t>(i.vesselIds[k]);
++                const int e=i.ports[k].end==End::outlet?1:0;
++                const auto q=shadow[v].out[e];
++                if(!ad::close(q.v,result.ports[k].fluxState.outflow,1e-13))throw ad::Unavailable{};
++                out.outwardVolume.push_back(result.ports[k].outwardVolume);
++                out.outwardVolumeDirection.push_back(dt*q.d);
++            }
++            finiteVector(out.state,2*cells);finiteVector(out.stateDirection,2*cells);
++            finiteVector(out.outwardVolume,np);finiteVector(out.outwardVolumeDirection,np);
++            return out;
++        }catch(const ad::Unavailable&){
++            throw std::runtime_error("Fixed network FV map left supported native junction/linearization branch");
++        }
++    }
++    const auto& v=*vessels.front();
 +    const auto n=static_cast<std::size_t>(v.M);
 +    finiteVector(previous,2*n);finiteVector(previousDirection,2*n);
 +    finiteVector(pressure,2);finiteVector(pressureDirection,2);
@@ -300,33 +434,31 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
 +    if(hasTrial()||!supportsFixedFields()||!std::isfinite(fraction)||fraction<=0.||fraction>1.||
 +       !std::isfinite(dt)||dt<=0.||dt>fraction*maxDt())
 +        throw std::invalid_argument("Invalid fixed-field acceptance interval");
-+    auto& i=*impl;auto& v=*i.plan->view().front();const auto n=static_cast<std::size_t>(v.M);
-+    finiteVector(state,2*n);finiteVector(pressure,2);
-+    const std::array commands{PortCommand{i.ports[0].node,Control::pressure,pressure[0]},
-+                              PortCommand{i.ports[1].node,Control::pressure,pressure[1]}};
++    auto& i=*impl;const auto& vessels=i.plan->view();
++    std::vector<std::size_t> offsets{0};
++    for(const auto* v:vessels)offsets.push_back(offsets.back()+v->M);
++    const auto cells=offsets.back();
++    finiteVector(state,2*cells);finiteVector(pressure,i.ports.size());
++    std::vector<PortCommand> commands;
++    for(std::size_t k=0;k<i.ports.size();++k)
++        commands.push_back({i.ports[k].node,Control::pressure,pressure[k]});
 +    try{
-+        // Independent authoritative explicit update audits the solved
-+        // fields and constructs native reconstruction/face/history data.
-+        // There is no local nonlinear time-window solve or subcycling.
 +        auto r=trialStep(dt,commands);
-+        for(std::size_t k=0;k<n;++k){
-+            if(!(state[k]>0.)||!arterial_tangent::close(v.Aold[k],state[k],1e-15)||
-+               !arterial_tangent::close(v.Qold[k],state[n+k],1e-13))
-+                throw std::runtime_error("Solved fixed-field state differs from native FV update");
++        for(std::size_t k=0;k<vessels.size();++k){
++            const auto& v=*vessels[k];
++            for(int j=0;j<v.M;++j){
++                const auto id=offsets[k]+j;
++                if(!(state[id]>0.)||!arterial_tangent::close(v.Aold[j],state[id],1e-15)||
++                   !arterial_tangent::close(v.Qold[j],state[cells+id],1e-13))
++                    throw std::runtime_error("Solved fixed-field state differs from native FV update");
++            }
 +        }
-+        // Install the actual global solution; preserve previousArea and
-+        // reconstructed face/delta data from the accepted predecessor.
-+        double speed=0.;
-+        for(std::size_t k=0;k<n;++k){
-+            v.Aold[k]=state[k];v.Qold[k]=state[n+k];
-+            v.U[k]=v.Qold[k]/v.Aold[k];
-+            v.c[k]=v.getWaveSpeed(v.Aold[k],v.A0[k],v.beta[k],v.rho);
-+            const double wave=std::abs(v.U[k])+v.c[k];
-+            if(!std::isfinite(wave)||!(wave>0.))throw std::runtime_error("Invalid solved FV characteristic speed");
-+            speed=std::max(speed,wave);
++        // Commit the globally solved cells, preserving native reconstruction
++        // and previousArea derived by the independent explicit audit.
++        for(std::size_t k=0;k<vessels.size();++k){
++            auto& v=*vessels[k];installFixedCells(v,state,offsets[k],cells);
++            if(v.trackC0D){v.updateC0D();v.C0D=std::min(i.trial->saved[k].c0d,v.C0D);}
 +        }
-+        v.maxCharacteristicSpeed=speed;v.badCell=-1;
-+        if(v.trackC0D){v.updateC0D();v.C0D=std::min(i.trial->saved.front().c0d,v.C0D);}
 +        i.plan->validateState(i.trial->next);
 +        r.volumeAfter=i.currentVolume();r.volumeResidual=r.volumeAfter-r.volumeBefore+r.outwardVolume;
 +        if(!std::isfinite(r.volumeResidual)||std::abs(r.volumeResidual)>1e-16+1e-10*std::max(r.volumeAfter,r.volumeBefore))
@@ -337,7 +469,7 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
  StepResult CoupledNetwork::trialStep(double dt, std::span<const PortCommand> commands) {
      return trialImpl(dt,commands,false,1.,1);
  }
-@@ -220,8 +411,16 @@
+@@ -220,8 +542,16 @@
                                         double cflFraction, std::size_t maxSubsteps) {
      return trialImpl(dt,commands,true,cflFraction,maxSubsteps);
  }
@@ -351,11 +483,11 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
 +}
  StepResult CoupledNetwork::trialImpl(double dt, std::span<const PortCommand> commands,
 -    bool subcycle,double cflFraction,std::size_t maxSubsteps) {
-+    bool subcycle,double cflFraction,std::size_t maxSubsteps,bool linearize,const Vector* startPressure) {
++    bool subcycle,double cflFraction,std::size_t maxSubsteps,bool linearize,const Vector* startPressure,bool recordJunctions) {
      rollback(); // all trials start from the same accepted state
      auto& i=*impl;
      const double target=time()+dt;
-@@ -237,6 +436,16 @@
+@@ -237,6 +567,16 @@
              throw std::invalid_argument("unknown, duplicate or nonfinite port command");
          ordered[pos-i.ports.begin()]=&command;
      }
@@ -372,7 +504,7 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
      Impl::Trial saved;
      saved.next=i.clock;
      saved.saved.reserve(i.plan->view().size());
-@@ -246,15 +455,75 @@
+@@ -246,15 +586,75 @@
          StepResult result{time(),target,volume(),0,0,0,{}};
          result.ports.resize(i.ports.size());
          double limit=i.acceptedDt;
@@ -451,12 +583,12 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
              next.dt=h; next.tstart=end; ++next.step;
              auto boundaries=[&] {
                  for (auto* v : i.plan->view()) {
-@@ -266,10 +535,12 @@
+@@ -266,10 +666,12 @@
                      }
                  }
                  solveNodesInTeam(i.plan->data(),i.nodes,next,{},true);
 -                auditInternalNodes(*i.plan,i.nodes,h,i.clock.CFL);
-+                auditInternalNodes(*i.plan,i.nodes,h,i.clock.CFL,linearize?&result:nullptr);
++                auditInternalNodes(*i.plan,i.nodes,h,i.clock.CFL,(linearize||recordJunctions)?&result:nullptr);
                  for (std::size_t k=0;k<i.ports.size();++k) {
                      const auto& port=i.ports[k];
 -                    const auto sample=resolve(*i.plan->view()[i.vesselIds[k]],port.end,*ordered[k]);
@@ -466,7 +598,7 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
                      const auto& v=*i.plan->view()[i.vesselIds[k]];
                      const double faceLimit=i.clock.CFL*v.dx/(std::abs(sample.outflow/sample.area)+sample.waveSpeed);
                      if (!std::isfinite(faceLimit) || h>faceLimit)
-@@ -278,14 +549,113 @@
+@@ -278,14 +680,113 @@
                      r.outwardVolume+=h*sample.outflow; r.meanPressure+=h*sample.pressure;
                      r.outwardPressureWork+=h*sample.pressure*sample.outflow;
                  }
