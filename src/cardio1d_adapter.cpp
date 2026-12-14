@@ -42,6 +42,116 @@ template<class Result> Matrix native_volume_jacobian(const Result& r) {
     if constexpr(requires {r.outwardVolumeJacobian;})return r.outwardVolumeJacobian;
     return {};
 }
+// Preserve compatibility with unpatched newer upstream native libraries.
+template<class Net> constexpr bool has_fixed_fields=requires(const Net& n,Net& mutable_n,double h,const Vector& x){
+    n.supportsFixedFields();
+    n.fixedFieldStep(h,x,x,x,x,.8).stateDirection;
+    mutable_n.acceptFixedFieldStep(h,x,x,.8);
+};
+template<class Net> bool supports_fixed(const Net& n){
+    if constexpr(has_fixed_fields<Net>)return n.supportsFixedFields();
+    else return false;
+}
+struct FixedFieldReceipt{
+    Vector state,outwardVolume,stateDirection,outwardVolumeDirection;
+};
+template<class Net> FixedFieldReceipt fixed_step(const Net& n,double h,const Vector& x,const Vector& p,
+    const Vector& dx,const Vector& dp,double cfl){
+    if constexpr(has_fixed_fields<Net>){
+        auto r=n.fixedFieldStep(h,x,p,dx,dp,cfl);
+        return {std::move(r.state),std::move(r.outwardVolume),std::move(r.stateDirection),std::move(r.outwardVolumeDirection)};
+    }else throw std::invalid_argument("Native 1D fixed-field API unavailable");
+}
+template<class Net> auto fixed_accept(Net& n,double h,const Vector& x,const Vector& p,double cfl)
+    ->decltype(n.trialWindow(h,std::vector<eon::cardio1d::PortCommand>{},cfl,1)){
+    if constexpr(has_fixed_fields<Net>)return n.acceptFixedFieldStep(h,x,p,cfl);
+    else throw std::invalid_argument("Native 1D fixed-field acceptance API unavailable");
+}
+struct FixedGrid{
+    double start,end,cfl;std::size_t count,width;
+    double endpoint(std::size_t k)const{return k==count?end:start+(end-start)*(double(k)/double(count));}
+    double dt(std::size_t k)const{
+        const double a=endpoint(k),b=endpoint(k+1),h=b-a;
+        if(!std::isfinite(h)||h<=0.||a+h!=b)throw TrialFailure("Unrepresentable fixed FV substep");
+        return h;
+    }
+    double weight(std::size_t k)const{return ((endpoint(k)-start)+.5*dt(k))/(end-start);}
+};
+FixedGrid fixed_grid(const eon::cardio1d::CoupledNetwork& n,double t,double h,double cfl,std::size_t max_steps){
+    const double end=t+h;
+    if(!supports_fixed(n)||n.hasTrial()||t!=n.time()||!std::isfinite(h)||h<=0.||
+       !std::isfinite(end)||end<=t)throw std::invalid_argument("Unsupported fixed FV full-field model or clock");
+    const auto f=n.committedFields().at(0);
+    if(f.area.empty()||f.area.size()>100000)throw std::invalid_argument("Fixed FV full-field local state bound");
+    const auto width=2*f.area.size();
+    const double target=.65*cfl*n.maxDt(),count=std::max(1.,std::ceil((end-t)/target));
+    if(!std::isfinite(target)||target<=0.||!std::isfinite(count)||count>256.||
+       count>double(max_steps)||count>double(200000/width))
+        throw std::invalid_argument("Fixed FV full-field substep bound");
+    return {t,end,cfl,static_cast<std::size_t>(count),width};
+}
+Vector flatten(const eon::cardio1d::CoupledNetwork& n){
+    auto f=n.committedFields().at(0);f.area.insert(f.area.end(),f.flow.begin(),f.flow.end());return f.area;
+}
+struct FieldWindow{
+    std::shared_ptr<const eon::cardio1d::CoupledNetwork> net;
+    FixedGrid grid;Vector initial,state;
+    PressureWaveform wave;
+    FieldWindow(const eon::cardio1d::CoupledNetwork& n,FixedGrid g,Vector x,const PressureWaveform& w):
+        net(n.cloneCommitted()),grid(g),initial(flatten(n)),state(std::move(x)),wave(w){
+        if(state.size()!=grid.width*grid.count||w.start_pa.size()!=2||w.end_pa.size()!=2||
+           (w.kind!=Waveform::held&&w.kind!=Waveform::linear)||(w.kind==Waveform::held&&w.start_pa!=w.end_pa))
+            throw std::invalid_argument("Invalid fixed FV field/waveform shape");
+        linearization::finite_vector(state,"Nonfinite fixed FV candidate");
+        linearization::finite_vector(w.start_pa,"Nonfinite fixed FV initial pressure");
+        linearization::finite_vector(w.end_pa,"Nonfinite fixed FV endpoint pressure");
+        for(std::size_t k=0;k<grid.count;++k)for(std::size_t i=0;i<grid.width/2;++i)
+            if(!(state[k*grid.width+i]>0.))throw TrialFailure("Nonpositive fixed FV candidate area");
+    }
+    Vector slice(const Vector& x,std::size_t k)const{
+        return Vector(x.begin()+k*grid.width,x.begin()+(k+1)*grid.width);
+    }
+    double weight(std::size_t k)const{return wave.kind==Waveform::held?1.:grid.weight(k);}
+    Vector pressure(std::size_t k)const{
+        if(wave.kind==Waveform::held)return wave.end_pa;
+        Vector p(2);for(std::size_t i=0;i<2;++i)p[i]=std::lerp(wave.start_pa[i],wave.end_pa[i],weight(k));
+        return p;
+    }
+    FixedFieldReceipt step(std::size_t k,const Vector& previousDirection,const Vector& dp)const{
+        Vector p=dp;for(auto& v:p)v*=weight(k);
+        try{return fixed_step(*net,grid.dt(k),k?slice(state,k-1):initial,pressure(k),
+            previousDirection,p,grid.cfl);}
+        catch(const std::runtime_error& e){throw TrialFailure(std::string("Native fixed FV field map: ")+e.what());}
+    }
+    struct Evaluation{Vector residual,volume;};
+    Evaluation evaluate(const Vector& dx,const Vector& dp,bool derivative)const{
+        if(dx.size()!=state.size()||dp.size()!=2)throw std::invalid_argument("Fixed FV action shape");
+        linearization::finite_vector(dx,"Nonfinite fixed FV field direction");
+        linearization::finite_vector(dp,"Nonfinite fixed FV pressure direction");
+        Evaluation result;result.residual.resize(state.size());result.volume.assign(2,0.);
+        for(std::size_t k=0;k<grid.count;++k){
+            const auto z=step(k,k?slice(dx,k-1):Vector(grid.width),dp);
+            const auto& map=derivative?z.stateDirection:z.state;
+            const auto& out=derivative?z.outwardVolumeDirection:z.outwardVolume;
+            if(map.size()!=grid.width||out.size()!=2)throw std::logic_error("Native fixed FV receipt shape");
+            for(std::size_t i=0;i<grid.width;++i)result.residual[k*grid.width+i]=(derivative?dx:state)[k*grid.width+i]-map[i];
+            for(std::size_t i=0;i<2;++i)result.volume[i]-=out[i];
+        }
+        linearization::finite_vector(result.residual,"Nonfinite fixed FV residual");
+        linearization::finite_vector(result.volume,"Nonfinite fixed FV exchange");return result;
+    }
+    Vector inverse(const Vector& rhs)const{
+        if(rhs.size()!=state.size())throw std::invalid_argument("Fixed FV PC shape");
+        Vector x; x.reserve(rhs.size());Vector previous(grid.width);
+        for(std::size_t k=0;k<grid.count;++k){
+            const auto z=step(k,previous,Vector(2));
+            if(z.stateDirection.size()!=grid.width)throw std::logic_error("Native fixed FV PC receipt shape");
+            for(std::size_t i=0;i<grid.width;++i)previous[i]=rhs[k*grid.width+i]+z.stateDirection[i];
+            x.insert(x.end(),previous.begin(),previous.end());
+        }
+        linearization::finite_vector(x,"Nonfinite chronological FV inverse");return x;
+    }
+};
 }
 Cardio1DAdapter::Cardio1DAdapter(std::unique_ptr<eon::cardio1d::CoupledNetwork> net,
     double cfl,std::size_t max_substeps,bool window_tangent):net_(std::move(net)),cfl_(cfl),max_substeps_(max_substeps),window_tangent_(window_tangent) {
@@ -218,6 +328,52 @@ Vector Cardio1DAdapter::advance(double t,double h,const Vector& p) {
     } catch(const TrialFailure&) {net_->rollback();throw;}
       catch(const std::runtime_error& e) {net_->rollback();throw TrialFailure(std::string("1D integration failed: ")+e.what());}
       catch(...) {net_->rollback();throw;}
+}
+FullFieldInitial Cardio1DAdapter::field_initial(double t,double h)const{
+    const auto g=fixed_grid(*net_,t,h,cfl_,max_substeps_);const auto f=flatten(*net_);
+    FullFieldInitial r;
+    for(std::size_t k=0;k<g.count;++k){
+        r.state.insert(r.state.end(),f.begin(),f.end());
+        for(std::size_t i=0;i<g.width;++i){
+            // Scale area and axial flow with reference cell area (one m/s
+            // velocity unit), avoiding a zero scale at a resting flow.
+            const double a=std::max(1e-12,f[i%(g.width/2)]);
+            r.variable_scale.push_back(a);r.residual_scale.push_back(a);
+        }
+    }
+    return r;
+}
+linearization::DomainActions Cardio1DAdapter::field_linearization(double t,double h,const Vector& x,const PressureWaveform& w)const{
+    const auto b=std::make_shared<const FieldWindow>(*net_,fixed_grid(*net_,t,h,cfl_,max_substeps_),x,w);
+    auto e=b->evaluate(Vector(x.size()),Vector(2),false);
+    linearization::DomainActions d;d.residual=std::move(e.residual);d.volume=std::move(e.volume);
+    d.A=[b](const Vector& dx){return b->evaluate(dx,Vector(2),true).residual;};
+    d.B=[b](const Vector& dp){return b->evaluate(Vector(b->state.size()),dp,true).residual;};
+    d.C=[b](const Vector& dx){return b->evaluate(dx,Vector(2),true).volume;};
+    d.D=[b](const Vector& dp){return b->evaluate(Vector(b->state.size()),dp,true).volume;};
+    d.solve_A=[b](const Vector& r){return b->inverse(r);};
+    return d;
+}
+Vector Cardio1DAdapter::accept_field(double t,double h,const Vector& x,const PressureWaveform& w){
+    const FieldWindow b(*net_,fixed_grid(*net_,t,h,cfl_,max_substeps_),x,w);
+    const auto e=b.evaluate(Vector(x.size()),Vector(2),false);
+    const auto scales=field_initial(t,h).residual_scale;
+    for(std::size_t i=0;i<x.size();++i)
+        if(std::abs(e.residual[i])>1e-9*scales[i])throw TrialFailure("Unconverged native fixed FV field");
+    auto candidate=net_->cloneCommitted();Vector v(2),work(2);
+    try{
+        for(std::size_t k=0;k<b.grid.count;++k){
+            const auto r=fixed_accept(*candidate,b.grid.dt(k),b.slice(x,k),b.pressure(k),cfl_);
+            if(r.endTime!=b.grid.endpoint(k+1)||r.ports.size()!=2)
+                throw std::logic_error("Fixed FV acceptance clock/port mismatch");
+            for(std::size_t i=0;i<2;++i){v[i]-=r.ports[i].outwardVolume;work[i]-=r.ports[i].outwardPressureWork;}
+        }
+    }catch(const std::runtime_error& ex){throw TrialFailure(std::string("Native fixed FV acceptance: ")+ex.what());}
+    linearization::finite_vector(v,"Nonfinite accepted fixed FV exchange");
+    linearization::finite_vector(work,"Nonfinite accepted fixed FV work");
+    for(std::size_t i=0;i<2;++i)if(std::abs(v[i]-e.volume[i])>1e-16+1e-10*std::abs(e.volume[i]))
+        throw TrialFailure("Native fixed FV exchange differs from candidate equation");
+    net_.swap(candidate);last_work_.swap(work);trial_jacobian_.clear();last_substeps_=b.grid.count;return v;
 }
 Cardio1DWindowSensitivity Cardio1DAdapter::window_sensitivity_reference(double t,double h,
     const PressureWaveform& w,const Vector& steps)const{

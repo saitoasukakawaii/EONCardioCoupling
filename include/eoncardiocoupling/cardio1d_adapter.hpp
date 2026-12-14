@@ -1,5 +1,5 @@
 #pragma once
-#include <eoncardiocoupling/coupling.hpp>
+#include <eoncardiocoupling/full_field.hpp>
 #include <eoncardio1d/CoupledNetwork.hpp>
 
 namespace eon::cardio::coupling {
@@ -21,7 +21,7 @@ struct Cardio1DWindowSensitivity {
     std::vector<Column> columns;
     std::size_t primal_substeps=0;
 };
-class Cardio1DAdapter final : public Model {
+class Cardio1DAdapter final : public FullFieldModel {
 public:
     explicit Cardio1DAdapter(std::unique_ptr<eon::cardio1d::CoupledNetwork>,
         double cfl_fraction=0.8, std::size_t max_substeps=10000, bool window_tangent=false);
@@ -39,6 +39,10 @@ public:
     Cardio1DWindowSensitivity window_sensitivity_reference(double t,double h,
         const PressureWaveform&,const Vector& pressure_steps_pa) const;
     std::size_t last_native_substeps() const noexcept {return last_substeps_;}
+    // Fixed initial-CFL grid, one arterial vessel; state [A,Q] per substep.
+    FullFieldInitial field_initial(double t,double h)const override;
+    linearization::DomainActions field_linearization(double t,double h,const Vector& x,const PressureWaveform&)const override;
+    Vector accept_field(double t,double h,const Vector& x,const PressureWaveform&)override;
     std::string checkpoint() const override;
     void restore_checkpoint(const std::string&) override;
     void validate_checkpoint_time(double t) const override;
