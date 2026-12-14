@@ -159,9 +159,9 @@ void coupled(bool visco){
     require(a_report.pressure_pa==b_report.pressure_pa&&a_report.field_state==b_report.field_state&&
             a_report.inward_volume_m3==b_report.inward_volume_m3,"Native full-field restart continuation");
     auto adaptive=full.clone(),manual=full.clone();
-    FullFieldAdaptiveOptions a;a.pressure_abs_pa=1e6;a.volume_abs_m3=1.;
-    a.field_abs_scaled=10.;a.field_rel=0.;
-    const auto ar=adaptive.step_adaptive(h,h,o,a);
+    FullFieldAdaptiveOptions adaptive_options;adaptive_options.pressure_abs_pa=1e6;adaptive_options.volume_abs_m3=1.;
+    adaptive_options.field_abs_scaled=10.;adaptive_options.field_rel=0.;
+    const auto ar=adaptive.step_adaptive(h,h,o,adaptive_options);
     const auto first=manual.step(ar.midpoint_s-manual.time_s(),o);
     const auto second=manual.step(ar.end_s-manual.time_s(),o);
     require(ar.adaptive&&ar.rejected_steps==0&&ar.first_half_field_state==first.field_state&&
