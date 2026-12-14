@@ -10,10 +10,437 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <iterator>
+#include <map>
+#include <locale>
 #include <sstream>
 using namespace eon::cardio::coupling;
 namespace fs=std::filesystem;
 void require(bool x,const char* msg){if(!x)throw std::runtime_error(msg);}
+
+// Read-only checks on an already accepted generation. All intentional
+// filesystem faults are confined to a private test workspace.
+void verify_external_recovery(MPI_Comm comm,const std::shared_ptr<const eonsim::MeshPartition>& mesh,
+    const eonsim::Config& cfg,const fs::path& root,const EonSimFsiAdapter& source,
+    const Vector& endpoint,double next_h,const Vector& pressure){
+    require(mesh->ranks==1&&source.accepted_step()==1,"external recovery fixture scope");
+    const auto faults=root/"external-recovery";
+    require(fs::create_directory(faults),"external recovery workspace must be new");
+    std::ofstream report(root/"external_recovery.csv");
+    report<<"case,rejected,accepted_unchanged,recovered\n";
+    const auto record=[&](const char* name){
+        report<<name<<",1,1,1\n";report.flush();
+        require(bool(report),"external recovery evidence write");
+    };
+    const auto source_path=source.checkpoint_directory();
+    const auto descriptor=source.checkpoint();
+    const auto read_bytes=[](const fs::path& path){
+        std::ifstream in(path,std::ios::binary);
+        require(bool(in),"read immutable checkpoint bytes");
+        std::string bytes((std::istreambuf_iterator<char>(in)),std::istreambuf_iterator<char>());
+        require(!in.bad()&&!bytes.empty(),"read immutable checkpoint bytes");
+        return bytes;
+    };
+    const auto original_manifest=read_bytes(source_path/"manifest");
+    const auto original_rank=read_bytes(source_path/"state_rank0.h5");
+    const auto signature=eonsim::fsi_external_checkpoint_signature(*mesh,cfg,std::vector<int>{1,7});
+    const std::map<std::string,std::size_t> sizes{{"reduced",endpoint.size()},
+        {"physical",10*mesh->nodes.size()},{"solid_displacement",3*mesh->nodes.size()},{"rigid",2}};
+    const auto accepted=eonsim::read_checkpoint(source_path,*mesh,signature,sizes);
+    require(accepted.fields.at("reduced")==endpoint,"external recovery source state");
+    const auto original_relative=source_path.lexically_relative(root/"trials");
+    const auto token=[](const fs::path& path){
+        std::ostringstream out;out<<std::quoted(path.generic_string());return out.str();
+    };
+    const auto relocate=[&](const fs::path& relative){
+        const auto from=token(original_relative);
+        auto payload=descriptor;
+        const auto pos=payload.find(from);
+        require(pos!=std::string::npos&&payload.find(from,pos+from.size())==std::string::npos,
+                "external recovery descriptor path");
+        payload.replace(pos,from.size(),token(relative));return payload;
+    };
+    const auto copy_generation=[&](unsigned number){
+        const auto relative=fs::path("trial-"+std::to_string(number))/"checkpoint"/source_path.filename();
+        const auto dest=faults/relative;
+        require(fs::create_directories(dest),"private copied generation");
+        fs::copy_file(source_path/"manifest",dest/"manifest");
+        fs::copy_file(source_path/"state_rank0.h5",dest/"state_rank0.h5");
+        return relative;
+    };
+    const auto good=copy_generation(1000);
+    EonSimFsiAdapter recovered(comm,mesh,cfg,std::vector<int>{1,7},faults);
+    const auto good_payload=relocate(good);
+    recovered.restore_checkpoint(good_payload);
+    const auto assert_unchanged=[&]{
+        require(recovered.checkpoint()==good_payload&&
+                recovered.checkpoint_directory()==fs::canonical(faults/good)&&
+                recovered.time_s()==source.time_s()&&recovered.accepted_step()==source.accepted_step()&&
+                recovered.trial_volume_jacobian().empty(),"failed recovery changed accepted descriptor");
+        require(source.checkpoint()==descriptor&&source.checkpoint_directory()==source_path&&
+                read_bytes(source_path/"manifest")==original_manifest&&
+                read_bytes(source_path/"state_rank0.h5")==original_rank&&
+                read_bytes(faults/good/"manifest")==original_manifest&&
+                read_bytes(faults/good/"state_rank0.h5")==original_rank,
+                "fault damaged immutable accepted checkpoint bytes");
+    };
+    const auto reject_restore=[&](const std::string& payload,const char* expected,const char* name){
+        bool refused=false;
+        try{recovered.restore_checkpoint(payload);}
+        catch(const std::exception& e){refused=std::string(e.what()).find(expected)!=std::string::npos;}
+        require(refused,"expected specific external restore failure");
+        assert_unchanged();
+        recovered.restore_checkpoint(good_payload);
+        assert_unchanged();record(name);
+    };
+    reject_restore(good_payload+" trailing","Trailing FSI checkpoint data","descriptor_trailing");
+    reject_restore(relocate("../outside/checkpoint/generation_1"),
+                   "Invalid native generation descriptor","descriptor_traversal");
+    const auto missing=copy_generation(1001);
+    require(fs::remove(faults/missing/"state_rank0.h5"),"remove copied rank shard");
+    reject_restore(relocate(missing),"Missing checkpoint rank file","missing_rank");
+    const auto malformed=copy_generation(1002);
+    {
+        std::ofstream out(faults/malformed/"manifest",std::ios::trunc);
+        out<<"broken manifest\n";out.close();require(bool(out),"write copied bad manifest");
+    }
+    reject_restore(relocate(malformed),"Incomplete checkpoint","malformed_manifest");
+    const auto corrupt=copy_generation(1003);
+    {
+        std::ofstream out(faults/corrupt/"state_rank0.h5",std::ios::binary|std::ios::trunc);
+        out<<"not an HDF5 file\n";out.close();require(bool(out),"write copied bad HDF5");
+    }
+    reject_restore(relocate(corrupt),"Checkpoint HDF5 operation failed","corrupt_rank");
+    const auto wrong_clock=copy_generation(1004);
+    {
+        std::ofstream out(faults/wrong_clock/"manifest",std::ios::trunc);
+        out<<std::setprecision(17)<<"EONSim_checkpoint_v3 1 "<<accepted.step<<' '
+           <<accepted.time+.001<<' '<<accepted.next_dt<<'\n';
+        out.close();require(bool(out),"write copied mismatched clock");
+    }
+    reject_restore(relocate(wrong_clock),"Checkpoint clock/manifest mismatch","clock_mismatch");
+
+    // The fresh private context will allocate trial-1 first. A plain file
+    // there forces allocation to fail before native assembly or commit.
+    {
+        const auto blocked=faults/"trial-1";
+        std::ofstream out(blocked);out<<"allocation fault\n";out.close();
+        require(bool(out)&&fs::is_regular_file(blocked),"private allocation obstacle");
+        bool refused=false;
+        try{(void)recovered.accept_fields(source.time_s(),next_h,pressure,endpoint);}
+        catch(const std::runtime_error& e){refused=std::string(e.what()).find("trial-1")!=std::string::npos;}
+        require(refused,"candidate workspace allocation failure not exercised");
+        assert_unchanged();
+        require(fs::remove(blocked),"remove private allocation obstacle");
+        recovered.restore_checkpoint(good_payload);
+        require(recovered.evaluate_fields(source.time_s(),next_h,pressure).state==endpoint,
+                "accepted field unavailable after allocation fault");
+        assert_unchanged();record("workspace_allocation");
+    }
+    // Exercise the actual native HDF5 publication layer without rerunning
+    // a solve. Rename of current.tmp onto a directory fails after rank
+    // data and manifest are written. Retry only the publication operation.
+    const auto publish_root=faults/"publication";
+    require(fs::create_directories(publish_root/"current"),"private publication obstacle");
+    bool failed=false;
+    try{eonsim::write_checkpoint(comm,publish_root,*mesh,signature,accepted);}
+    catch(const std::runtime_error& e){
+        failed=std::string(e.what()).find("Checkpoint publication failed")!=std::string::npos;
+    }
+    require(failed&&fs::is_directory(publish_root/"current")&&
+            fs::is_regular_file(publish_root/"current.tmp"),"native publication failure not exercised");
+    assert_unchanged();
+    require(fs::remove(publish_root/"current"),"remove publication obstacle");
+    eonsim::write_checkpoint(comm,publish_root,*mesh,signature,accepted);
+    require(fs::is_regular_file(publish_root/"current"),"native checkpoint retry did not publish");
+    const auto replay=eonsim::read_checkpoint(publish_root,*mesh,signature,sizes);
+    require(replay.step==accepted.step&&replay.time==accepted.time&&
+            replay.next_dt==accepted.next_dt&&replay.fields==accepted.fields,
+            "native publication retry changed accepted fields");
+    assert_unchanged();record("native_publication");
+    report.close();require(bool(report),"external recovery evidence close");
+}
+// Test-only predictor override: use the existing solved root, so this
+// regression exercises global acceptance/rollback without another Newton solve.
+class RootSeed final:public FullFieldModel{
+    std::unique_ptr<Model> backend_;
+    Vector root_;
+    const FullFieldModel& full()const{return static_cast<const FullFieldModel&>(*backend_);}
+public:
+    RootSeed(std::unique_ptr<Model> backend,Vector root):backend_(std::move(backend)),root_(std::move(root)){}
+    std::size_t port_count()const noexcept override{return backend_->port_count();}
+    bool supports_parallel_trials()const noexcept override{return false;}
+    std::unique_ptr<Model> clone()const override{return std::make_unique<RootSeed>(backend_->clone(),root_);}
+    Vector advance(double,double,const Vector&)override{throw std::logic_error("unexpected condensed solve");}
+    FullFieldInitial field_initial(double t,double h)const override{
+        auto a=full().field_initial(t,h);
+        require(a.state.size()==root_.size(),"native bridge predictor shape");a.state=root_;return a;
+    }
+    linearization::DomainActions field_linearization(double t,double h,const Vector& x,const PressureWaveform& w)const override{
+        return full().field_linearization(t,h,x,w);
+    }
+    Vector accept_field(double t,double h,const Vector& x,const PressureWaveform& w)override{
+        return static_cast<FullFieldModel&>(*backend_).accept_field(t,h,x,w);
+    }
+    std::string checkpoint()const override{return backend_->checkpoint();}
+    void restore_checkpoint(const std::string& s)override{backend_->restore_checkpoint(s);}
+    void validate_checkpoint_time(double t)const override{backend_->validate_checkpoint_time(t);}
+};
+class FixedExchangePeer final:public FullFieldModel{
+    Vector v_;
+    bool fail_;
+    double time_=0.;
+public:
+    FixedExchangePeer(Vector v,bool fail):v_(std::move(v)),fail_(fail){}
+    std::size_t port_count()const noexcept override{return v_.size();}
+    std::unique_ptr<Model> clone()const override{return std::make_unique<FixedExchangePeer>(*this);}
+    Vector advance(double,double,const Vector&)override{throw std::logic_error("unexpected condensed solve");}
+    FullFieldInitial field_initial(double t,double)const override{validate_checkpoint_time(t);return {};}
+    linearization::DomainActions field_linearization(double t,double,const Vector& x,const PressureWaveform& w)const override{
+        validate_checkpoint_time(t);
+        require(x.empty()&&w.kind==Waveform::held&&w.end_pa.size()==v_.size(),"peer contract");
+        return linearization::make_dense_full_field_actions(
+            {{},v_,{},{},Matrix(v_.size()),Matrix(v_.size(),Vector(v_.size()))});
+    }
+    Vector accept_field(double t,double h,const Vector&,const PressureWaveform&)override{
+        validate_checkpoint_time(t);
+        if(fail_)throw TrialFailure("Injected later-domain acceptance failure");
+        time_=t+h;return v_;
+    }
+    std::string checkpoint()const override{
+        std::ostringstream s;s<<std::setprecision(17)<<time_;return s.str();
+    }
+    void validate_checkpoint_time(double t)const override{if(t!=time_)throw std::invalid_argument("peer clock");}
+};
+
+void verify_full_field_rollback(const EonSimFsiAdapter& predecessor,const Vector& endpoint,
+    const Vector& pressure,const Vector& trial_volume,double h,const fs::path& root){
+    require(predecessor.time_s()==0.&&pressure.size()==2&&trial_volume.size()==2,"full-field rollback fixture");
+    const NativeFsiFieldScales scales{{1.,1.},{1.,.01},{1.,.01},{1.,1.}};
+    const auto saved=predecessor.checkpoint();
+    EonSimFsiFullFieldAdapter bridge(predecessor,scales);
+    const auto initial=bridge.field_initial(0.,h);
+    require(initial.state.size()==endpoint.size()&&!bridge.supports_parallel_trials()&&
+            bridge.checkpoint()==saved,"native full-field predictor contract");
+    const PressureWaveform held{pressure,pressure,Waveform::held};
+    auto linear=held;linear.kind=Waveform::linear;
+    bool refused=false;
+    try{(void)bridge.field_linearization(0.,h,endpoint,linear);}
+    catch(const std::invalid_argument&){refused=true;}
+    require(refused,"native bridge must reject a ramp");
+    refused=false;
+    try{(void)bridge.advance(0.,h,pressure);}
+    catch(const std::logic_error&){refused=true;}
+    require(refused,"native bridge must reject condensed advance");
+    refused=false;
+    try{(void)bridge.accepted_error_state();}
+    catch(const std::invalid_argument&){refused=true;}
+    require(refused,"unqualified native adaptive state must fail closed");
+    auto opposite=trial_volume;for(auto& v:opposite)v=-v;
+    const auto make=[&](bool fail){
+        std::vector<std::unique_ptr<Model>> m;
+        m.push_back(std::make_unique<RootSeed>(bridge.clone(),endpoint));
+        m.push_back(std::make_unique<FixedExchangePeer>(opposite,fail));
+        return FullFieldCoupler(std::move(m),{{"port1",{{0,0},{1,0}},pressure[0]},
+                                              {"port7",{{0,1},{1,1}},pressure[1]}});
+    };
+    const auto count=[&]{
+        std::size_t n=0;
+        for(const auto& e:fs::directory_iterator(root/"trials"))
+            if(fs::is_regular_file(e.path()/"checkpoint"/"current"))++n;
+        return n;
+    };
+    const auto checkpoint=[](const FullFieldCoupler& c){
+        std::ostringstream s;c.save_checkpoint(s);return s.str();
+    };
+    FullFieldOptions o;o.pressure_scale_pa=1.;o.flow_scale_m3_s=.01;
+    o.internal_tol=1e-9;o.abs_flow_tol=1e-10;o.rel_flow_tol=1e-8;
+    auto failed=make(true);
+    const auto before=checkpoint(failed);
+    const auto generations=count();
+    refused=false;
+    try{(void)failed.step(h,o);}
+    catch(const TrialFailure& e){refused=std::string(e.what())=="Injected later-domain acceptance failure";}
+    require(refused&&count()==generations+1,"FSI clone acceptance before peer failure was not exercised");
+    require(failed.time_s()==0.&&failed.pressure_pa()==pressure&&checkpoint(failed)==before&&
+            predecessor.checkpoint()==saved&&bridge.checkpoint()==saved,
+            "later domain failure changed accepted global state");
+    failed.model(0).validate_checkpoint_time(0.);
+    failed.model(1).validate_checkpoint_time(0.);
+    // A new valid transaction from the identical accepted state succeeds.
+    auto good=make(false);
+    const auto r=good.step(h,o);
+    require(r.newton_iterations==0&&good.time_s()==h&&r.pressure_pa==pressure&&
+            r.field_state[0]==endpoint&&count()==generations+2,
+            "root-seeded global acceptance did not publish");
+    for(std::size_t i=0;i<pressure.size();++i)
+        require(std::abs(r.inward_volume_m3[0][i]-trial_volume[i])<=1e-16+1e-10*std::abs(trial_volume[i])&&
+                std::abs(r.junction_volume_residual_m3[i])<=h*o.abs_flow_tol+
+                   o.rel_flow_tol*2.*std::abs(trial_volume[i]),"accepted full-field exchange mismatch");
+    require(checkpoint(failed)==before&&predecessor.checkpoint()==saved,
+            "successful independent transaction changed rejected/original history");
+    std::ofstream out(root/"external_full_field_rollback.csv");
+    out<<"case,accepted_state_unchanged,isolated_generations,accepted\n"
+       <<"later_domain_reject,1,1,0\n"
+       <<"subsequent_valid_transaction,1,1,1\n";
+    out.close();require(bool(out),"full-field rollback receipt write");
+}
+// Independent algebraic held-pressure resistor, matching the existing
+// condensed Resistor fixture but exposing exact full-field actions.
+// No internal solve or reference endpoint is used as a predictor.
+class HeldResistorField final:public FullFieldModel{
+    double resistance_,reservoir_,time_=0.,inventory_=0.;
+    void validate(double t,double h,const Vector& x,const PressureWaveform& w)const{
+        validate_checkpoint_time(t);
+        if(!std::isfinite(h)||h<=0.||!std::isfinite(t+h)||t+h<=t||
+           !x.empty()||w.kind!=Waveform::held||w.start_pa!=w.end_pa||
+           w.end_pa.size()!=1||!std::isfinite(w.end_pa[0]))
+            throw std::invalid_argument("Held resistor full-field command");
+    }
+public:
+    HeldResistorField(double r,double p):resistance_(r),reservoir_(p){
+        if(!std::isfinite(r)||r<=0.||!std::isfinite(p))
+            throw std::invalid_argument("Held resistor configuration");
+    }
+    std::size_t port_count()const noexcept override{return 1;}
+    std::unique_ptr<Model> clone()const override{return std::make_unique<HeldResistorField>(*this);}
+    Vector advance(double,double,const Vector&)override{throw std::logic_error("unexpected condensed resistor solve");}
+    FullFieldInitial field_initial(double t,double)const override{validate_checkpoint_time(t);return {};}
+    linearization::DomainActions field_linearization(double t,double h,const Vector& x,const PressureWaveform& w)const override{
+        validate(t,h,x,w);
+        const double v=h*((w.end_pa[0]-reservoir_)/resistance_);
+        return linearization::make_dense_full_field_actions({{},{v},{},{},{{}},{{h/resistance_}}});
+    }
+    Vector accept_field(double t,double h,const Vector& x,const PressureWaveform& w)override{
+        auto a=field_linearization(t,h,x,w);
+        const double next=inventory_+a.volume[0];
+        if(!std::isfinite(next))throw TrialFailure("nonfinite held resistor inventory");
+        inventory_=next;time_=t+h;return a.volume;
+    }
+    std::string checkpoint()const override{
+        std::ostringstream s;s.imbue(std::locale::classic());
+        s<<std::setprecision(std::numeric_limits<double>::max_digits10)
+         <<"HELD-R 1 "<<resistance_<<' '<<reservoir_<<' '<<time_<<' '<<inventory_;
+        return s.str();
+    }
+    void restore_checkpoint(const std::string& payload)override{
+        std::istringstream s(payload);s.imbue(std::locale::classic());
+        std::string magic;int version=0;double r=0.,p=0.,t=0.,v=0.;
+        if(!(s>>magic>>version>>r>>p>>t>>v)||magic!="HELD-R"||version!=1||
+           r!=resistance_||p!=reservoir_||!std::isfinite(t)||t<0.||!std::isfinite(v))
+            throw std::invalid_argument("Invalid held resistor checkpoint");
+        s>>std::ws;if(!s.eof())throw std::invalid_argument("Trailing held resistor checkpoint data");
+        time_=t;inventory_=v;
+    }
+    void validate_checkpoint_time(double t)const override{
+        if(t!=time_)throw std::invalid_argument("Held resistor clock");
+    }
+    double inventory()const noexcept{return inventory_;}
+};
+
+void verify_full_field_newton(const EonSimFsiAdapter& cold,const Coupler& condensed,
+    const StepReport& reference,const fs::path& root){
+    constexpr double h=.004;
+    const Vector p0{.2,.1};
+    require(cold.time_s()==0.&&reference.start_s==0.&&reference.end_s==h&&
+            condensed.time_s()==h,"full-field nonlinear fixture clock");
+    const NativeFsiFieldScales scales{{1.,1.},{1.,.01},{1.,.01},{1.,1.}};
+    const auto before=cold.checkpoint();
+    const auto& condensed_native=dynamic_cast<const EonSimFsiAdapter&>(condensed.model(0));
+    const auto reference_descriptor=condensed_native.checkpoint();
+    const auto make=[&]{
+        std::vector<std::unique_ptr<Model>> m;
+        m.push_back(std::make_unique<EonSimFsiFullFieldAdapter>(cold,scales));
+        m.push_back(std::make_unique<HeldResistorField>(100.,p0[0]));
+        m.push_back(std::make_unique<HeldResistorField>(100.,p0[1]));
+        return FullFieldCoupler(std::move(m),{{"p1",{{0,0},{1,0}},p0[0]},
+                                             {"p7",{{0,1},{2,0}},p0[1]}});
+    };
+    const auto count=[&]{
+        std::size_t n=0;
+        for(const auto& e:fs::directory_iterator(root/"trials"))
+            if(fs::is_regular_file(e.path()/"checkpoint"/"current"))++n;
+        return n;
+    };
+    auto full=make();
+    const auto& initial_backend=dynamic_cast<const EonSimFsiFullFieldAdapter&>(full.model(0));
+    const auto initial=initial_backend.field_initial(0.,h);
+    const auto generations=count();
+    FullFieldOptions o;
+    o.pressure_scale_pa=1.;o.flow_scale_m3_s=.01;
+    // More restrictive than the native fixture absolute field gate; the
+    // native acceptance independently reassembles each residual group.
+    o.internal_tol=5e-13;o.abs_flow_tol=1e-10;o.rel_flow_tol=1e-8;
+    o.linear.dense_limit=2050; // bounded native 2048 plus two pressure unknowns
+    o.linear.absolute_tol=1e-14;
+    const auto report=full.step(h,o);
+    require(report.newton_iterations>0&&report.linear_iterations>0&&report.matvecs>0&&
+            report.evaluations>=report.newton_iterations+1&&report.pc_applications==0&&
+            report.linear_true_residuals.size()==report.newton_iterations&&
+            report.max_scaled_internal_residual<=o.internal_tol,
+            "nonlinear full-field solve was not exercised");
+    require(full.time_s()==h&&report.field_state.size()==3&&
+            report.field_state[0].size()==initial.state.size()&&
+            report.field_state[1].empty()&&report.field_state[2].empty()&&
+            report.field_state[0]!=initial.state,
+            "full-field state must advance from native predictor");
+    require(count()==generations+1,"full-field probes must not publish native generations");
+    const auto& committed=dynamic_cast<const EonSimFsiFullFieldAdapter&>(full.model(0)).native();
+    require(committed.accepted_step()==1&&committed.time_s()==h&&
+            committed.trial_volume_jacobian().empty()&&committed.trial_tangent_action_calls()==0&&
+            committed.trial_tangent_pc_calls()==0&&committed.trial_tangent_iterations()==0,
+            "full-field acceptance unexpectedly returned condensed tangent evidence");
+    // Reuse the already executed condensed ring as an independent solution
+    // reference. These post-acceptance probes are read-only; neither solves.
+    const auto ref_state=condensed_native.evaluate_fields(h,h,reference.pressure_pa).state;
+    const auto actual=committed.evaluate_fields(h,h,report.pressure_pa).state;
+    require(actual==report.field_state[0]&&actual.size()==ref_state.size(),"accepted reduced field parity");
+    double field_error=0.,field_move=0.;
+    for(std::size_t i=0;i<actual.size();++i){
+        const double scale=initial.variable_scale.at(i);
+        field_error=std::max(field_error,std::abs(actual[i]-ref_state[i])/scale);
+        field_move=std::max(field_move,std::abs(actual[i]-initial.state[i])/scale);
+        require(std::abs(actual[i]-ref_state[i])<=scale*2e-6+1e-5*std::abs(ref_state[i]),
+                "full/condensed physical field mismatch");
+    }
+    require(field_move>1e-10,"nontrivial native field update missing");
+    std::ofstream out(root/"external_full_field_newton.csv");
+    out<<std::setprecision(17)
+       <<"tag,dt_s,initial_pressure_pa,full_pressure_pa,reference_pressure_pa,"
+         "full_fsi_in_m3,reference_fsi_in_m3,full_peer_in_m3,reference_peer_in_m3,"
+         "full_junction_residual_m3,full_newton_iterations,full_evaluations,"
+         "full_matvecs,max_scaled_internal_residual,max_scaled_field_error,max_scaled_field_update\n";
+    require(report.pressure_pa.size()==2&&reference.pressure_pa.size()==2&&
+            report.inward_volume_m3.size()==3&&reference.inward_volume_m3.size()==3,
+            "nonlinear full-field receipt shape");
+    for(std::size_t i=0;i<2;++i){
+        const auto& peer=dynamic_cast<const HeldResistorField&>(full.model(i+1));
+        const double vf=report.inward_volume_m3[0].at(i),vr=reference.inward_volume_m3[0].at(i);
+        const double vp=report.inward_volume_m3[i+1].at(0),vpr=reference.inward_volume_m3[i+1].at(0);
+        require(std::abs(report.pressure_pa[i]-reference.pressure_pa[i])<1e-6&&
+                std::abs(vf-vr)<1e-11&&std::abs(vp-vpr)<1e-11,
+                "full/condensed junction pressure or exchange mismatch");
+        require(vp==h*((report.pressure_pa[i]-p0[i])/100.)&&peer.inventory()==vp&&
+                std::abs(vf+vp)<=h*o.abs_flow_tol+o.rel_flow_tol*(std::abs(vf)+std::abs(vp))&&
+                report.junction_volume_residual_m3[i]==vf+vp,
+                "independent held resistor or committed junction ledger mismatch");
+        out<<(i==0?1:7)<<','<<h<<','<<p0[i]<<','<<report.pressure_pa[i]<<','<<reference.pressure_pa[i]
+           <<','<<vf<<','<<vr<<','<<vp<<','<<vpr<<','<<report.junction_volume_residual_m3[i]
+           <<','<<report.newton_iterations<<','<<report.evaluations<<','<<report.matvecs
+           <<','<<report.max_scaled_internal_residual<<','<<field_error<<','<<field_move<<'\n';
+    }
+    out.close();require(bool(out),"full-field nonlinear evidence write");
+    std::ostringstream saved;full.save_checkpoint(saved);
+    auto replay=make();std::istringstream input(saved.str());replay.load_checkpoint(input);
+    std::ostringstream roundtrip;replay.save_checkpoint(roundtrip);
+    require(roundtrip.str()==saved.str()&&replay.time_s()==h&&replay.pressure_pa()==report.pressure_pa&&
+            dynamic_cast<const EonSimFsiFullFieldAdapter&>(replay.model(0)).native().
+                evaluate_fields(h,h,report.pressure_pa).state==actual,
+            "nonlinear full-field accepted checkpoint did not restore");
+    require(count()==generations+1&&cold.checkpoint()==before&&
+            condensed_native.checkpoint()==reference_descriptor,
+            "full-field solve or restart changed reference accepted history");
+}
 int main(int argc,char** argv){
     if(argc<3)return 2;
     const std::string mode=argc>=4?argv[3]:"be";
@@ -152,6 +579,20 @@ int main(int argc,char** argv){
             require(mesh->rank==0&&mesh->ranks==1&&mesh->owned_nodes==mesh->nodes.size()&&
                     !mesh->reference_projection&&cfg.fsi.domains.fluid_region==10&&
                     cfg.fsi.domains.solid_region==20,"external geometry fixture scope");
+            // Export the actual material/time-stabilization settings. The
+            // independent energy oracle below is deliberately restricted to
+            // the pinned linear-solid fixture, with no additional wall loads.
+            const auto& f=cfg.fsi;
+            require(f.solid_law==eonsim::SolidLaw::linear&&!f.regular_tet_stabilization&&
+                    !f.stabilization_time_scale&&f.backflow_stabilization==0.&&
+                    !f.inlet&&!f.inlet_flow&&!f.pressure_time&&f.domains.wall_supports.empty()&&
+                    f.domains.rcr_outlets.empty(),"external energy fixture scope");
+            std::ofstream material(root/"external_material.csv");
+            material<<std::setprecision(17)
+                <<"fluid_density,fluid_viscosity,solid_density,young,poisson,grad_div_viscosity,fixed_tau\n"
+                <<f.density<<','<<f.viscosity<<','<<f.solid_density<<','<<f.young<<','
+                <<f.poisson<<','<<f.grad_div_viscosity<<','<<f.stabilization_tau.value_or(-1.)<<'\n';
+            material.close();require(bool(material),"raw energy material write");
             std::ofstream nodes(root/"external_nodes.csv"),cells(root/"external_cells.csv"),
                           faces(root/"external_faces.csv");
             nodes<<std::setprecision(17)<<"node,x,y,z\n";
@@ -295,6 +736,7 @@ int main(int argc,char** argv){
                 }
                 require(reference->checkpoint()==saved&&native.checkpoint()==candidate_saved,
                         "native convergence probe changed accepted generation");
+                if(step==0)verify_full_field_rollback(*reference,endpoint,p,checked.inward_volume_m3,h,root);
                 const auto old=external->checkpoint();
                 const auto old_path=external->checkpoint_directory();
                 const auto published_count=[&]{
@@ -387,6 +829,8 @@ int main(int argc,char** argv){
                     export_fields("native",native);export_fields("external",*external);
                     require(bool(external_fields),"raw accepted field write");
                 }
+                if(step==0)verify_external_recovery(comm,mesh,exact_cfg,root,*external,endpoint,.003,
+                                                     Vector{.22,.09});
                 external=std::move(restarted);
             }
             require(J.size()==2&&J[0].size()==2&&J[1].size()==2,"exact native response shape");
@@ -436,6 +880,10 @@ int main(int argc,char** argv){
         for(std::size_t i=0;i<2;++i){
             require(std::abs(e.pressure_pa[i]-f.pressure_pa[i])<1e-6,"exact/FD outer pressure parity");
             require(std::abs(e.inward_volume_m3[0][i]-f.inward_volume_m3[0][i])<1e-11,"exact/FD outer volume parity");
+        }
+        if(mode=="be"&&size==1){
+            auto cold=make(false);
+            verify_full_field_newton(*cold,exact,e,root);
         }
         auto incompatible=exact_cfg;incompatible.time_integration.scheme=eonsim::TimeScheme::generalized_alpha;incompatible.fsi.svfsi_time_integration=true;
         bool refused=false;
