@@ -70,10 +70,12 @@ public:
     // for the optional outer reference PC. The default has no solve_A.
     NativeFsiFieldActions evaluate_field_actions(double t,double h,const Vector& pressure_pa,
         const Vector& state={},bool reference_inverse=false) const;
-    // Read-only exact sparse A with dense port blocks; no solve_A yet.
-    // Uses the same bounded native assembly/clock/field semantics.
+    // Read-only exact sparse A with dense port blocks. Opt-in PETSc AIJ/MUMPS
+    // inverse is a bounded serial reference PC; exact A is never replaced.
+    // The caller must retain PETSc initialization until all action receipts
+    // are destroyed and execute their callbacks on the owner thread.
     NativeFsiFieldActions evaluate_sparse_field_actions(double t,double h,const Vector& pressure_pa,
-        const Vector& state={}) const;
+        const Vector& state={},bool petsc_inverse=false) const;
     Matrix trial_volume_jacobian() const override {return trial_jacobian_;}
     double trial_tangent_residual() const noexcept {return trial_tangent_residual_;}
     std::size_t trial_tangent_action_calls() const noexcept {return trial_action_calls_;}
@@ -102,14 +104,16 @@ private:
     std::size_t trial_action_calls_=0,trial_pc_calls_=0,trial_iterations_=0;
 };
 
-// Explicit opt-in FullFieldModel bridge. Preserve the legacy condensed
-// adapter unchanged. Single-rank fixed-port held-pressure BE reference;
-// exact frozen dense actions; optional lazy dense local inverse for a
-// bounded Schur reference PC, no adaptive error state yet. The caller
-// supplies physical variable/residual scales.
+// Operator storage and optional local inverse are solver choices, not
+// accepted-state physics. The original bool constructor remains compatible.
+enum class NativeFsiFieldOperator { dense_exact, dense_reference_lu, sparse_exact, sparse_petsc_lu };
+// Explicit opt-in FullFieldModel bridge. Single-rank fixed-port held-pressure
+// BE reference; exact dense or CSR actions, optional bounded local inverse.
+// No adaptive endpoint error state or distributed nonlinear capability.
 class EonSimFsiFullFieldAdapter final : public FullFieldModel {
 public:
     EonSimFsiFullFieldAdapter(const EonSimFsiAdapter&,NativeFsiFieldScales,bool reference_inverse=false);
+    EonSimFsiFullFieldAdapter(const EonSimFsiAdapter&,NativeFsiFieldScales,NativeFsiFieldOperator);
     std::size_t port_count()const noexcept override;
     bool supports_parallel_trials()const noexcept override{return false;}
     std::unique_ptr<Model> clone()const override;
@@ -125,6 +129,6 @@ public:
 private:
     std::unique_ptr<Model> native_;
     NativeFsiFieldScales scales_;
-    bool reference_inverse_=false;
+    NativeFsiFieldOperator operator_policy_=NativeFsiFieldOperator::dense_exact;
 };
 }

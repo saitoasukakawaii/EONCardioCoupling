@@ -1,5 +1,6 @@
 #include <eoncardiocoupling/eonsim_fsi_adapter.hpp>
 #include <eoncardiocoupling/csr_field.hpp>
+#include "fsi_sparse_inverse.hpp"
 #include <eonsim/time_step.hpp>
 #include <eonsim/time_integration.hpp>
 #include <eoncardiocoupling/time_exchange.hpp>
@@ -375,16 +376,22 @@ NativeFsiFieldActions EonSimFsiAdapter::evaluate_field_actions(double t,double h
         linearization::make_dense_full_field_actions(std::move(block));
     return out;
 }
-NativeFsiFieldActions EonSimFsiAdapter::evaluate_sparse_field_actions(double t,double h,const Vector& p,const Vector& state)const{
+NativeFsiFieldActions EonSimFsiAdapter::evaluate_sparse_field_actions(double t,double h,const Vector& p,const Vector& state,bool petsc_inverse)const{
     auto e=evaluate_fields(t,h,p,state,false,true);
     NativeFsiFieldActions out;
     out.state=std::move(e.state);out.field_kinds=std::move(e.field_kinds);
     out.accepted_step=e.accepted_step;out.start_s=e.start_s;out.dt_s=e.dt_s;
     auto& a=*e.sparse_A;
-    out.actions=linearization::make_csr_full_field_actions(
-        std::move(e.residual),std::move(e.inward_volume_m3),
-        {std::move(a.row_offsets),std::move(a.column_indices),std::move(a.values)},
+    auto csr=std::make_shared<const linearization::CsrFieldMatrix>(
+        linearization::CsrFieldMatrix{std::move(a.row_offsets),std::move(a.column_indices),std::move(a.values)});
+    out.actions=linearization::make_shared_csr_full_field_actions(
+        std::move(e.residual),std::move(e.inward_volume_m3),csr,
         std::move(e.B),std::move(e.C),std::move(e.D));
+    if(petsc_inverse){
+        out.actions.solve_A=detail::make_fsi_sparse_inverse(csr,out.state.size());
+        out.actions.solve_absolute_tol=detail::FsiSparseInverse::absolute_tol;
+        out.actions.solve_relative_tol=detail::FsiSparseInverse::relative_tol;
+    }
     return out;
 }
 FullFieldInitial NativeFsiFieldActions::scaled_initial(const NativeFsiFieldScales& s) const{
@@ -534,7 +541,14 @@ void validate_full_field_wave(const PressureWaveform& w,std::size_t ports,const 
 }
 }
 EonSimFsiFullFieldAdapter::EonSimFsiFullFieldAdapter(const EonSimFsiAdapter& model,NativeFsiFieldScales scales,bool reference_inverse):
-    native_(model.clone()),scales_(scales),reference_inverse_(reference_inverse){
+    EonSimFsiFullFieldAdapter(model,scales,reference_inverse?
+        NativeFsiFieldOperator::dense_reference_lu:NativeFsiFieldOperator::dense_exact){}
+EonSimFsiFullFieldAdapter::EonSimFsiFullFieldAdapter(const EonSimFsiAdapter& model,NativeFsiFieldScales scales,NativeFsiFieldOperator policy):
+    native_(model.clone()),scales_(scales),operator_policy_(policy){
+    using Kind=NativeFsiFieldOperator;
+    if(policy!=Kind::dense_exact&&policy!=Kind::dense_reference_lu&&
+       policy!=Kind::sparse_exact&&policy!=Kind::sparse_petsc_lu)
+        throw std::invalid_argument("Unknown native FSI operator policy");
     if(!model.supports_external_fields())
         throw std::invalid_argument("Native FSI full-field bridge requires single-rank fixed-port BE");
     for(const auto pair:{scales.fluid_velocity,scales.fluid_pressure,scales.mesh_displacement,scales.solid_velocity})
@@ -547,7 +561,7 @@ const EonSimFsiAdapter& EonSimFsiFullFieldAdapter::native()const noexcept{
 }
 std::size_t EonSimFsiFullFieldAdapter::port_count()const noexcept{return native().port_count();}
 std::unique_ptr<Model> EonSimFsiFullFieldAdapter::clone()const{
-    return std::make_unique<EonSimFsiFullFieldAdapter>(native(),scales_,reference_inverse_);
+    return std::make_unique<EonSimFsiFullFieldAdapter>(native(),scales_,operator_policy_);
 }
 Vector EonSimFsiFullFieldAdapter::advance(double,double,const Vector&){
     throw std::logic_error("Native FSI full-field bridge has no condensed advance");
@@ -563,7 +577,9 @@ FullFieldInitial EonSimFsiFullFieldAdapter::field_initial(double t,double h)cons
         for(std::size_t i=0;i<p.size();++i)p[i]=history[i].pressure_pa;
     }
     try{
-        auto e=native().evaluate_fields(t,h,p);
+        const bool sparse=operator_policy_==NativeFsiFieldOperator::sparse_exact||
+                          operator_policy_==NativeFsiFieldOperator::sparse_petsc_lu;
+        auto e=native().evaluate_fields(t,h,p,{},false,sparse);
         NativeFsiFieldActions descriptor;
         descriptor.state=std::move(e.state);descriptor.field_kinds=std::move(e.field_kinds);
         return descriptor.scaled_initial(scales_);
@@ -572,8 +588,16 @@ FullFieldInitial EonSimFsiFullFieldAdapter::field_initial(double t,double h)cons
 linearization::DomainActions EonSimFsiFullFieldAdapter::field_linearization(
     double t,double h,const Vector& x,const PressureWaveform& w)const{
     validate_full_field_wave(w,port_count(),x);
-    try{return native().evaluate_field_actions(t,h,w.end_pa,x,reference_inverse_).actions;}
-    catch(const eonsim::StepRejected& e){throw TrialFailure(std::string("Native FSI field trial rejected: ")+e.what());}
+    try{
+        using Kind=NativeFsiFieldOperator;
+        switch(operator_policy_){
+            case Kind::dense_exact: return native().evaluate_field_actions(t,h,w.end_pa,x,false).actions;
+            case Kind::dense_reference_lu: return native().evaluate_field_actions(t,h,w.end_pa,x,true).actions;
+            case Kind::sparse_exact: return native().evaluate_sparse_field_actions(t,h,w.end_pa,x,false).actions;
+            case Kind::sparse_petsc_lu: return native().evaluate_sparse_field_actions(t,h,w.end_pa,x,true).actions;
+        }
+        throw std::logic_error("Invalid native FSI operator policy");
+    }catch(const eonsim::StepRejected& e){throw TrialFailure(std::string("Native FSI field trial rejected: ")+e.what());}
 }
 Vector EonSimFsiFullFieldAdapter::accept_field(double t,double h,const Vector& x,const PressureWaveform& w){
     validate_full_field_wave(w,port_count(),x);

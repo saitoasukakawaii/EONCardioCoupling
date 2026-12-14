@@ -21,7 +21,7 @@ void require(bool x,const char* msg){if(!x)throw std::runtime_error(msg);}
 // Compare directly assembled sparse and dense representations at one
 // identical frozen candidate, including every structural zero.
 void verify_sparse_fields(const EonSimFsiAdapter& model,double t,double h,const Vector& p,
-    const eonsim::FsiExternalFieldEvaluation& dense){
+    const eonsim::FsiExternalFieldEvaluation& dense,const fs::path& root){
     const auto before=model.checkpoint();
     const auto sparse=model.evaluate_fields(t,h,p,dense.state,false,true);
     require(sparse.A.empty()&&sparse.sparse_A&&sparse.state==dense.state&&
@@ -50,7 +50,50 @@ void verify_sparse_fields(const EonSimFsiAdapter& model,double t,double h,const 
         double expected=0.;for(std::size_t j=0;j<n;++j)expected+=dense.A[i][j]*direction[j];
         require(av[i]==expected,"native CSR exact A product mismatch");
     }
-    require(model.checkpoint()==before,"native sparse probe changed accepted checkpoint");
+    // Use the same original native dense matrix as an independent factor
+    // reference. The sparse inverse itself receives only directly assembled CSR.
+    namespace li=linearization;
+    auto inverse=model.evaluate_sparse_field_actions(t,h,p,dense.state,true);
+    require(bool(inverse.actions.solve_A)&&inverse.actions.A(direction)==av,
+            "sparse inverse changed exact internal action");
+    const li::DenseFactor reference(dense.A);
+    std::ofstream evidence(root/"external_sparse_inverse.csv",t==0.?std::ios::trunc:std::ios::app);
+    if(t==0.)evidence<<"accepted_step,rhs,unknowns,nnz,rhs_norm,true_residual,limit,dense_error,dense_norm\n";
+    evidence<<std::setprecision(17);
+    require(bool(evidence),"sparse inverse evidence open");
+    std::vector<Vector> rhs{av};
+    for(std::size_t j=0;j<p.size();++j){
+        Vector unit(p.size());unit[j]=1.;
+        rhs.push_back(inverse.actions.B(unit));
+    }
+    rhs.emplace_back(n,0.);
+    const auto copied=inverse.actions;
+    for(std::size_t k=0;k<rhs.size();++k){
+        const auto answer=li::checked_internal_solve(inverse.actions,rhs[k]);
+        const auto expected=reference.solve(rhs[k]);
+        auto defect=actions.actions.A(answer);
+        Vector difference(n);
+        for(std::size_t i=0;i<n;++i){
+            defect[i]-=rhs[k][i];difference[i]=answer[i]-expected[i];
+        }
+        const double rn=li::action_norm(rhs[k]),err=li::action_norm(defect);
+        const double dn=li::action_norm(expected),delta=li::action_norm(difference);
+        const double limit=inverse.actions.solve_absolute_tol+inverse.actions.solve_relative_tol*rn;
+        require(err<=limit&&delta<=1e-8+1e-7*dn,"native sparse LU vs dense reference");
+        if(k==0){
+            const auto again=li::checked_internal_solve(copied,rhs[k]);
+            Vector change(n);for(std::size_t i=0;i<n;++i)change[i]=again[i]-answer[i];
+            require(li::action_norm(change)<=1e-12+1e-10*li::action_norm(answer),
+                    "shared sparse factor must replay the same RHS");
+        }
+        evidence<<model.accepted_step()<<','<<k<<','<<n<<','<<a.values.size()<<','<<rn<<','
+                <<err<<','<<limit<<','<<delta<<','<<dn<<'\n';
+    }
+    bool refused=false;
+    try{(void)copied.solve_A(Vector(n+1));}catch(const std::invalid_argument&){refused=true;}
+    require(refused,"sparse inverse must reject wrong RHS size");
+    evidence.close();require(bool(evidence),"sparse inverse evidence write");
+    require(model.checkpoint()==before,"native sparse probe or inverse changed accepted checkpoint");
 }
 
 // Read-only checks on an already accepted generation. All intentional
@@ -580,7 +623,7 @@ int main(int argc,char** argv){
             auto x=e.state;Vector d(n);
             for(std::size_t j=0;j<n;++j){d[j]=std::sin(.37*(j+1));x[j]+=1e-6*d[j];}
             e=reference->evaluate_fields(0.,h,p,x);
-            verify_sparse_fields(*reference,0.,h,p,e);
+            verify_sparse_fields(*reference,0.,h,p,e,root);
             auto lo=x,hi=x;constexpr double eps=1e-7;
             for(std::size_t j=0;j<n;++j){lo[j]-=eps*d[j];hi[j]+=eps*d[j];}
             const auto l=reference->evaluate_fields(0.,h,p,lo),u=reference->evaluate_fields(0.,h,p,hi);
@@ -675,7 +718,7 @@ int main(int argc,char** argv){
                 const auto saved=reference->checkpoint();
                 const auto accepted_path=reference->checkpoint_directory();
                 const auto e=reference->evaluate_fields(time,h,p);
-                verify_sparse_fields(*reference,time,h,p,e);
+                verify_sparse_fields(*reference,time,h,p,e,root);
                 require(e.accepted_step==step&&e.start_s==time&&e.dt_s==h,
                         "field probe did not bind to accepted restart clock");
                 const auto again=reference->evaluate_fields(time,h,p,e.state);

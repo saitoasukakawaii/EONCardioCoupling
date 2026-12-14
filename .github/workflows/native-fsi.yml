@@ -10,6 +10,7 @@ on:
       - 'src/eonsim_fsi_adapter.cpp'
       - 'include/eoncardiocoupling/eonsim_fsi_adapter.hpp'
       - 'include/eoncardiocoupling/csr_field.hpp'
+      - 'src/fsi_sparse_inverse.hpp'
       - 'tests/test_eonsim_fsi_adapter.cpp'
       - 'tests/fsi_0d_fixture.hpp'
       - 'tests/test_fsi_face_pressures.cpp'
@@ -146,6 +147,7 @@ jobs:
             build-fsi/tangent1/external_recovery.csv
             build-fsi/tangent1/external_full_field_rollback.csv
             build-fsi/tangent1/external_full_field_newton.csv
+            build-fsi/tangent1/external_sparse_inverse.csv
             build-fsi/external_energy_audit.json
             build-fsi/tangent_audit.json
             build-fsi/tangent_*_audit.json

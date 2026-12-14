@@ -327,6 +327,33 @@ No additional native nonlinear solve is required. The original native
 yet a PETSc sparse inverse, field-split PC, or distributed sparse matrix.
 CI qualification is required before enabling it in the nonlinear bridge.
 
+### MONO-17h3b: native CSR/PETSc AIJ local sparse inverse
+
+The new opt-in sparse LU policy creates a sequential PETSc AIJ matrix
+directly from the same immutable canonical CSR used by exact A actions.
+Preallocation uses the per-row nonzero count. A lazy, shared KSPPREONLY
+and PCLU/MUMPS factor is initialized on the first inverse request only;
+all later RHS reuse it, and failed setup does not publish a factor.
+The helper checks input shape, finite values, KSP convergence and an
+independently computed CSR true residual with 1e-12 absolute plus
+1e-9 relative tolerance. MUMPS is required explicitly (no dense or
+alternative solver fallback). PETSc ownership remains on the caller
+thread and all receipts must be destroyed before PetscFinalize.
+
+The native off-root initial and restarted reference probes compare
+direction and pressure-column RHS against the existing dense A factor,
+check zero RHS and repeated/copied action receipts, and retain raw
+sparse inverse evidence. The FullFieldModel bridge exposes explicit
+dense-exact, dense-reference-LU, sparse-exact and sparse-PETSc-LU
+policies. It preserves the policy through clone and uses CSR even in
+the sparse predictor. The controlled three-domain FGMRES path now
+uses CSR/AIJ local inverse instead of the dense A inverse; the first
+global dense reference correction still assembles the full global
+matrix from exact actions. No extra nonlinear trajectory is added.
+The same 2048-row reference bound remains. This is a single-rank
+sparse direct reference PC, not yet native four-field approximate
+FieldSplit/GAMG or a distributed solver. CI qualification is required.
+
 The existing single-rank BE tangent test now checks off-root centered
 directional A/C, independent pressure perturbations B/D, and no
 checkpoint publication. This does NOT constitute the 0D-1D-3D full-field

@@ -57,7 +57,7 @@ void verify_native_full_field_fgmres(const FullFieldCoupler& full,double h,
     const auto p=full.pressure_pa();
     const double t=full.time_s();
     const auto& bridge=dynamic_cast<const EonSimFsiFullFieldAdapter&>(full.model(2));
-    EonSimFsiFullFieldAdapter preconditioned(bridge.native(),fsi_scales,true);
+    EonSimFsiFullFieldAdapter preconditioned(bridge.native(),fsi_scales,NativeFsiFieldOperator::sparse_petsc_lu);
     const auto clone=preconditioned.clone();
     const auto& fsi=dynamic_cast<const FullFieldModel&>(*clone);
     const std::array<std::vector<std::size_t>,3> map{{{0,2},{0,1},{1,2}}};
@@ -124,7 +124,7 @@ void native_full_field_ring(MPI_Comm comm,const eonsim::Config& cfg,
         auto c=cfg;c.fsi.external_exact_port_tangent=false;c.fsi.external_tangent_block_pc=false;
         auto fsi=std::make_unique<EonSimFsiAdapter>(comm,mesh,c,std::vector<int>{1,7},
             root/(full?"full-field-trials":"condensed-trials"));
-        if(full)m.push_back(std::make_unique<EonSimFsiFullFieldAdapter>(*fsi,scales,true));
+        if(full)m.push_back(std::make_unique<EonSimFsiFullFieldAdapter>(*fsi,scales,NativeFsiFieldOperator::sparse_petsc_lu));
         else m.push_back(std::move(fsi));
         return m;
     };

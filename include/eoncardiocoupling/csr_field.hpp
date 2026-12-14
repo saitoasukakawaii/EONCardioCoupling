@@ -24,15 +24,14 @@ inline void validate_csr_field(std::size_t n,const std::vector<std::size_t>& off
 }
 // Exact frozen sparse internal action, with dense small port blocks.
 // Never creates a dense internal block or requests a local inverse.
-inline DomainActions make_csr_full_field_actions(Vector residual,Vector volume,
-    CsrFieldMatrix A,Matrix B,Matrix C,Matrix D){
+inline DomainActions make_shared_csr_full_field_actions(Vector residual,Vector volume,
+    std::shared_ptr<const CsrFieldMatrix> a,Matrix B,Matrix C,Matrix D){
     const auto n=residual.size(),m=volume.size();
-    if(!m)throw std::invalid_argument("CSR domain requires ports");
-    validate_csr_field(n,A.row_offsets,A.column_indices,A.values);
+    if(!m||!a)throw std::invalid_argument("CSR domain requires matrix and ports");
+    validate_csr_field(n,a->row_offsets,a->column_indices,a->values);
     finite_vector(residual,"Nonfinite CSR domain residual");
     finite_vector(volume,"Nonfinite CSR domain volume");
     shape(B,n,m,"CSR F_p shape");shape(C,m,n,"CSR V_x shape");shape(D,m,m,"CSR V_p shape");
-    const auto a=std::make_shared<const CsrFieldMatrix>(std::move(A));
     LinearAction internal=[a,n](const Vector& x){
         if(x.size()!=n)throw std::invalid_argument("CSR field direction shape");
         finite_vector(x,"Nonfinite CSR field direction");
@@ -55,5 +54,11 @@ inline DomainActions make_csr_full_field_actions(Vector residual,Vector volume,
     };
     return {std::move(residual),std::move(volume),std::move(internal),{},
             product(std::move(B),m),product(std::move(C),n),product(std::move(D),m)};
+}
+inline DomainActions make_csr_full_field_actions(Vector residual,Vector volume,
+    CsrFieldMatrix A,Matrix B,Matrix C,Matrix D){
+    return make_shared_csr_full_field_actions(std::move(residual),std::move(volume),
+        std::make_shared<const CsrFieldMatrix>(std::move(A)),
+        std::move(B),std::move(C),std::move(D));
 }
 } // namespace eon::cardio::coupling::linearization
