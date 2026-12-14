@@ -61,7 +61,13 @@ def snapshot(row,prefix):
     return x
 
 
-def audit(data):
+def audit(data, cycles=1):
+    # Preserve the original one-beat receipt and limits. The multibeat caller
+    # adds a separate periodic gate; passing these balances is not periodicity.
+    if type(cycles) is not int or not (cycles == 1 or 3 <= cycles <= 12):
+        raise ValueError("invalid measured cycle count")
+    boundaries = [.8*(i+1) for i in range(1, cycles+1)]
+    finish = boundaries[-1]
     maxima=dict.fromkeys(LIMITS,0.)
     previous={}
     initial={}
@@ -85,13 +91,14 @@ def audit(data):
         t0,t1=row["t0"],row["t1"]
         dt=t1-t0
         df,dr=row["maxdt_full"],row["maxdt_reduced"]
-        if not (df>0. and dr>0.) or k>=20000:
+        if not (df>0. and dr>0.) or k>=20000*cycles:
             raise ValueError("invalid beat CFL or step bound")
         if k==0:
             if t0!=START or t1!=START or any(row[x]!=0. for x in ("newton","internal","restart")):
                 raise ValueError("invalid common initial phase")
         else:
-            if t0!=times[-1] or not t0<t1<=FINISH or (t0<MIDDLE<t1):
+            if (t0!=times[-1] or not t0<t1<=finish or (t0<MIDDLE<t1)
+                    or any(t0 < b < t1 for b in boundaries)):
                 raise ValueError("incomplete/noncontinuous full beat time grid")
             if not (0.<dt<=.0008+1e-15 and dt<=.4*min(df,dr)+1e-15):
                 raise ValueError("unmatched BE/FV step")
@@ -176,7 +183,7 @@ def audit(data):
             compare(key,full[field],ref[field])
         times.append(t1)
 
-    if not times or times[-1]!=FINISH or steps<1000 or restart_count!=1 or iterations==0:
+    if not times or times[-1]!=finish or steps<1000*cycles or restart_count!=1 or iterations==0:
         raise ValueError("no complete full-field beat, exact midpoint restart or Newton execution")
     metrics={}
     for prefix in PREFIXES:
@@ -207,8 +214,9 @@ def audit(data):
             measure(key,metrics["full"][name][field]-metrics["reduced"][name][field])
     failed=[key for key,v in maxima.items() if v>LIMITS[key]]
     return {"schema":1,"status":"fail" if failed else "pass","failed":failed,
-            "scope":"synthetic coarse-grid continuous second cardiac beat; held pressure, matched one-step BE/FV, not periodic convergence",
-            "start_s":START,"end_s":FINISH,"windows":steps,"newton_iterations":iterations,
+            "scope":("synthetic coarse-grid continuous second cardiac beat; held pressure, matched one-step BE/FV, not periodic convergence" if cycles==1 else
+                     "synthetic coarse-grid continuous multi-beat physical balances and full/reduced parity; not periodic convergence"),
+            "start_s":START,"end_s":finish,"windows":steps,"newton_iterations":iterations,
             "restart_replayed":restart_count,"limits":LIMITS,"maxima":maxima,
             "metrics":metrics,"sha256":hashlib.sha256(data).hexdigest()}
 
