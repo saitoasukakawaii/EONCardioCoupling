@@ -258,6 +258,29 @@ linear-wall fixed-port held-pressure BE reference. Native CI must
 qualify all tolerances and the actual nonlinear path; no distributed
 nonlinear or physiological validation is claimed.
 
+### MONO-17h2a: frozen three-domain FGMRES reference preconditioner
+
+A separate explicit reference-inverse option on the bounded native FSI
+full-field bridge supplies `solve_A` from the same immutable dense
+linearization. Factorization is lazy and shared across copies of the
+action receipt; exact A/B/C/D products and default no-inverse behavior
+are unchanged. Singular A fails only when its optional inverse is
+requested. The generic dense condensed helper remains eager. A hard
+2048-row bound prevents use of this helper as a general large sparse PC.
+
+The controlled native ring additionally constructs one actual frozen
+initial three-domain operator and compares PETSc right-preconditioned
+FGMRES against the dense correction on the identical operator, using
+the existing Schur PC and local 0D/1D inverse actions. Both must pass
+the independently recomputed scaled true linear residual; the test
+requires real PC applications, correction agreement and unchanged
+accepted checkpoint state. It writes a raw linear receipt without
+another native nonlinear advance. Synthetic core tests cover singular
+lazy-factor failure isolation, valid solves, copied actions and wrong
+RHS shape. This qualifies only the bounded serial frozen-reference
+path after CI passes. It is not a scalable FE block inverse, a
+distributed nonlinear solver, or a FGMRES nonlinear trajectory test.
+
 The existing single-rank BE tangent test now checks off-root centered
 directional A/C, independent pressure perturbations B/D, and no
 checkpoint publication. This does NOT constitute the 0D-1D-3D full-field

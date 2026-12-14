@@ -203,6 +203,21 @@ int main()try{
     bool singular_rejected=false;
     try{(void)li::make_dense_actions(singular);}catch(const TrialFailure&){singular_rejected=true;}
     require(singular_rejected,"Condensed dense reference must reject singular A");
+    const auto lazy=li::make_dense_full_field_reference_pc_actions(singular);
+    require(bool(lazy.solve_A)&&lazy.A({2.})==Vector{0.},"Lazy reference inverse must not factor during exact action");
+    singular_rejected=false;
+    try{(void)lazy.solve_A({1.});}catch(const TrialFailure&){singular_rejected=true;}
+    require(singular_rejected&&lazy.B({3.})==Vector{3.}&&lazy.C({4.})==Vector{4.},
+            "Failed optional factor must not invalidate exact full-field products");
+    const auto pc_actions=li::make_dense_full_field_reference_pc_actions(
+        {{0.,0.},{0.},{{4.,1.},{2.,3.}},{{1.},{2.}},{{3.,4.}},{{5.}}});
+    auto xpc=pc_actions.solve_A({9.,8.});
+    near(xpc[0],1.9,1e-12);near(xpc[1],1.4,1e-12);
+    const auto copied_pc=pc_actions;
+    require(copied_pc.solve_A({9.,8.})==xpc,"Frozen lazy inverse must be reproducible across action copies");
+    bool bad_rhs=false;
+    try{(void)pc_actions.solve_A({1.});}catch(const std::invalid_argument&){bad_rhs=true;}
+    require(bad_rhs,"Reference PC must reject incorrect RHS shape");
     li::FullFieldOperator op({a,b},{{0},{0}},1,{{{0.},{2.},{3.}},{{},{},{}}},5.,7.);
     auto z=li::solve_full_field(op);auto dx=op.correction(z.direction);
     near(dx.pressure_pa[0],2.,1e-12);near(dx.state[0][0],2.,1e-12);

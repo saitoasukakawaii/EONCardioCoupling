@@ -48,6 +48,58 @@ network:
   - {label: native_artery, sn: 1, tn: 2, L: 0.3, M: 12, R0: 0.25, E: 100, h0: 0.05, Pd: 0.15, inlet: external, outletType: external}
 )"));
 }
+// Exercise PETSc on exactly one frozen real three-domain Newton system.
+ // The optional dense A factor is only a reference PC, not the exact operator.
+ // No native acceptance, nonlinear solve or reference trajectory is repeated.
+void verify_native_full_field_fgmres(const FullFieldCoupler& full,double h,
+    const NativeFsiFieldScales& fsi_scales,const fs::path& root){
+    namespace li=linearization;
+    const auto p=full.pressure_pa();
+    const double t=full.time_s();
+    const auto& bridge=dynamic_cast<const EonSimFsiFullFieldAdapter&>(full.model(2));
+    EonSimFsiFullFieldAdapter preconditioned(bridge.native(),fsi_scales,true);
+    const auto clone=preconditioned.clone();
+    const auto& fsi=dynamic_cast<const FullFieldModel&>(*clone);
+    const std::array<std::vector<std::size_t>,3> map{{{0,2},{0,1},{1,2}}};
+    std::vector<FullFieldInitial> initials;
+    std::vector<li::DomainActions> blocks;
+    std::ostringstream before;full.save_checkpoint(before);
+    const auto saved=bridge.native().checkpoint();
+    for(std::size_t i=0;i<map.size();++i){
+        const auto& m=i==2?fsi:dynamic_cast<const FullFieldModel&>(full.model(i));
+        auto initial=m.field_initial(t,h);
+        Vector pp;for(auto j:map[i])pp.push_back(p.at(j));
+        auto actions=m.field_linearization(t,h,initial.state,{pp,pp,Waveform::held});
+        require(bool(actions.solve_A),"reference Schur PC needs all three local inverses");
+        initials.push_back(std::move(initial));blocks.push_back(std::move(actions));
+    }
+    li::FullFieldOperator op(std::move(blocks),{{0,2},{0,1},{1,2}},p.size(),initials,1.,h*.01);
+    require(op.size()>p.size()&&li::action_norm(op.residual())>1e-10,
+            "nontrivial frozen native full-field system");
+    li::FullFieldLinearOptions dense;dense.dense_limit=4096;
+    const auto a=li::solve_full_field(op,dense);
+    auto petsc=dense;petsc.method=li::FullFieldLinearSolver::petsc_fgmres;
+    petsc.block_pc=true;petsc.restart=30;petsc.max_iterations=100;
+    const auto b=li::solve_full_field(op,petsc);
+    require(b.iterations>0&&b.matvecs>0&&b.pc_applications>0&&b.direction.size()==a.direction.size(),
+            "native frozen FGMRES/Schur execution missing");
+    Vector difference(a.direction.size());
+    for(std::size_t i=0;i<difference.size();++i)difference[i]=a.direction[i]-b.direction[i];
+    const double error=li::action_norm(difference),reference_norm=li::action_norm(a.direction);
+    require(error<=1e-8+1e-7*reference_norm,"native FGMRES correction differs from dense reference");
+    const auto rhs_norm=li::action_norm(op.residual());
+    const auto limit=std::max(petsc.absolute_tol,petsc.relative_tol*rhs_norm);
+    require(b.true_residual<=limit&&a.true_residual<=limit,"native true linear residual gate");
+    std::ostringstream after;full.save_checkpoint(after);
+    require(after.str()==before.str()&&bridge.native().checkpoint()==saved&&clone->checkpoint()==saved,
+            "frozen reference PC changed accepted model state");
+    std::ofstream receipt(root/"full_field_fgmres.csv");
+    receipt<<std::setprecision(17)<<"unknowns,rhs_norm,dense_true_residual,fgmres_true_residual,linear_limit,"
+        <<"direction_error,dense_direction_norm,fgmres_iterations,matvecs,pc_applications\n"
+        <<op.size()<<','<<rhs_norm<<','<<a.true_residual<<','<<b.true_residual<<','<<limit<<','
+        <<error<<','<<reference_norm<<','<<b.iterations<<','<<b.matvecs<<','<<b.pc_applications<<'\n';
+    receipt.close();require(bool(receipt),"native frozen FGMRES receipt write");
+}
 // New controlled time grid, not a replay of the already qualified four-window
 // adaptive-subcycling ring. Both paths must take exactly one native FV step.
 void native_full_field_ring(MPI_Comm comm,const eonsim::Config& cfg,
@@ -138,6 +190,7 @@ void native_full_field_ring(MPI_Comm comm,const eonsim::Config& cfg,
                 "full-field FV grid unexpectedly subcycled");
         const auto before_count=count();
         const double zero_before=zero(full).storage_change_m3(),vessel_before=one(full).network().volume();
+        if(step==0)verify_native_full_field_fgmres(full,h,scales,root);
         const auto r=full.step(h,o);
         const auto q=reference.step(h,ro); // independent new fixed-grid reference, exactly once
         ++step;

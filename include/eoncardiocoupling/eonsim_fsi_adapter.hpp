@@ -66,8 +66,10 @@ public:
     // Frozen exact A/B/C/D products, with their candidate and clock.
     // Owns the dense reference data; deliberately provides no solve_A.
     // Same limitations as evaluate_fields; not a FullFieldModel.
+    // The explicit reference_inverse option supplies a lazy dense A inverse
+    // for the optional outer reference PC. The default has no solve_A.
     NativeFsiFieldActions evaluate_field_actions(double t,double h,const Vector& pressure_pa,
-        const Vector& state={}) const;
+        const Vector& state={},bool reference_inverse=false) const;
     Matrix trial_volume_jacobian() const override {return trial_jacobian_;}
     double trial_tangent_residual() const noexcept {return trial_tangent_residual_;}
     std::size_t trial_tangent_action_calls() const noexcept {return trial_action_calls_;}
@@ -98,11 +100,12 @@ private:
 
 // Explicit opt-in FullFieldModel bridge. Preserve the legacy condensed
 // adapter unchanged. Single-rank fixed-port held-pressure BE reference;
-// exact frozen dense actions, no local inverse/Schur PC or adaptive error
-// state yet. The caller supplies physical variable/residual scales.
+// exact frozen dense actions; optional lazy dense local inverse for a
+// bounded Schur reference PC, no adaptive error state yet. The caller
+// supplies physical variable/residual scales.
 class EonSimFsiFullFieldAdapter final : public FullFieldModel {
 public:
-    EonSimFsiFullFieldAdapter(const EonSimFsiAdapter&,NativeFsiFieldScales);
+    EonSimFsiFullFieldAdapter(const EonSimFsiAdapter&,NativeFsiFieldScales,bool reference_inverse=false);
     std::size_t port_count()const noexcept override;
     bool supports_parallel_trials()const noexcept override{return false;}
     std::unique_ptr<Model> clone()const override;
@@ -118,5 +121,6 @@ public:
 private:
     std::unique_ptr<Model> native_;
     NativeFsiFieldScales scales_;
+    bool reference_inverse_=false;
 };
 }

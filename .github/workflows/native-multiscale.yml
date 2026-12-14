@@ -133,6 +133,7 @@ jobs:
             build-multiscale/teams/teams_restart.csv
             build-multiscale/teams_restart_audit.json
             build-multiscale/full-field/full_field_ring.csv
+            build-multiscale/full-field/full_field_fgmres.csv
             build-multiscale/full_field_ring_audit.json
             build-multiscale/toolchain.txt
             build-multiscale/runtime-linkage.txt
