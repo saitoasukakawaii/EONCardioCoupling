@@ -67,11 +67,12 @@ jobs:
           git -C upstream-cardio1d apply "$PWD/patches/cardio1d-state-2515d1f1.patch"
       - run: sudo apt-get update && sudo apt-get install -y gfortran libeigen3-dev libfftw3-dev libyaml-cpp-dev libjsoncpp-dev pkg-config
       - run: cmake -S . -B build-native -DCMAKE_BUILD_TYPE=Release -DEON_CARDIO1D_SOURCE_DIR="$PWD/upstream-cardio1d" -DEON_CARDIO0D_SOURCE_DIR="$PWD/upstream-cardio0d" -DHREATS_NATIVE=OFF -DHREATS_STRICT_FP=ON -DUSE_OpenMP=OFF -DEONCARDIO1D_ALLOW_FETCH_DEPS=OFF
-      - run: cmake --build build-native --target test_cardio1d_adapter test_native_closed_loop test_native_periodic test_native_full_field_1d test_native_y_rcr --parallel 2
-      - run: ctest --test-dir build-native -R 'coupling_cardio1d_adapter|coupling_native_closed_loop|coupling_native_periodic|coupling_native_full_field_1d|coupling_native_y_rcr|coupling_native_y_multirate' --output-on-failure -V
+      - run: cmake --build build-native --target test_cardio1d_adapter test_native_closed_loop test_native_periodic test_native_full_field_1d test_native_y_rcr test_native_biventricular_full_field --parallel 2
+      - run: ctest --test-dir build-native -R 'coupling_cardio1d_adapter|coupling_native_closed_loop|coupling_native_periodic|coupling_native_full_field_1d|coupling_native_y_rcr|coupling_native_y_multirate|coupling_native_biventricular_full_field' --output-on-failure -V
       - run: python3 tools/verify_native_y_rcr.py --self-test
       - run: python3 tools/verify_native_y_rcr.py build-native/native_y_rcr.csv build-native/native_y_rcr_audit.json
       - run: python3 tools/verify_native_y_multirate.py build-native/native_y_multirate.csv build-native/native_y_multirate_audit.json
+      - run: python3 tools/verify_native_biventricular_full_field.py build-native/biventricular_ledger.csv build-native/biventricular_zero.csv build-native/biventricular_cells.csv build-native/biventricular_audit.json
       - run: python3 tools/verify_native_closed_loop.py build-native/native_closed_loop.csv build-native/native_closed_loop.json
       - run: python3 tools/verify_native_periodic.py build-native/periodic_previous.csv build-native/periodic_next.csv build-native/periodic_metadata.json build-native/periodic_audit.json
       - uses: actions/upload-artifact@v4
@@ -83,6 +84,10 @@ jobs:
             build-native/native_y_rcr_audit.json
             build-native/native_y_multirate.csv
             build-native/native_y_multirate_audit.json
+            build-native/biventricular_ledger.csv
+            build-native/biventricular_zero.csv
+            build-native/biventricular_cells.csv
+            build-native/biventricular_audit.json
             build-native/native_closed_loop.csv
             build-native/native_closed_loop.json
             build-native/periodic_previous.csv
