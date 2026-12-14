@@ -24,6 +24,9 @@ jobs:
       - name: MONO release gate logic tests
         if: matrix.os == 'ubuntu-latest'
         run: python3 tools/test_mono_release_gate.py
+      - name: Native periodic evidence rejection tests
+        if: matrix.os == 'ubuntu-latest'
+        run: python3 tools/verify_native_periodic.py --self-test
   cardio0d:
     # Keep dependency-bearing jobs on the same supported image as 1D/PETSc.
     runs-on: ubuntu-24.04
