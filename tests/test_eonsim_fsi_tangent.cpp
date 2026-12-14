@@ -18,6 +18,41 @@ using namespace eon::cardio::coupling;
 namespace fs=std::filesystem;
 void require(bool x,const char* msg){if(!x)throw std::runtime_error(msg);}
 
+// Compare directly assembled sparse and dense representations at one
+// identical frozen candidate, including every structural zero.
+void verify_sparse_fields(const EonSimFsiAdapter& model,double t,double h,const Vector& p,
+    const eonsim::FsiExternalFieldEvaluation& dense){
+    const auto before=model.checkpoint();
+    const auto sparse=model.evaluate_fields(t,h,p,dense.state,false,true);
+    require(sparse.A.empty()&&sparse.sparse_A&&sparse.state==dense.state&&
+            sparse.field_kinds==dense.field_kinds&&sparse.residual==dense.residual&&
+            sparse.inward_volume_m3==dense.inward_volume_m3&&sparse.B==dense.B&&
+            sparse.C==dense.C&&sparse.D==dense.D,"native sparse/dense receipt parity");
+    const auto& a=*sparse.sparse_A;const auto n=dense.state.size();
+    require(a.row_offsets.size()==n+1&&a.row_offsets.back()==a.values.size()&&
+            a.values.size()==a.column_indices.size()&&!a.values.empty()&&a.values.size()<n*n,
+            "native sparse tangent must be genuinely sparse");
+    for(std::size_t i=0;i<n;++i){
+        std::size_t k=a.row_offsets[i];
+        for(std::size_t j=0;j<n;++j){
+            const double value=k<a.row_offsets[i+1]&&a.column_indices[k]==j?a.values[k++]:0.;
+            require(value==dense.A[i][j],"native directly assembled CSR entry mismatch");
+        }
+        require(k==a.row_offsets[i+1],"native CSR row coverage");
+    }
+    auto actions=model.evaluate_sparse_field_actions(t,h,p,dense.state);
+    require(!actions.actions.solve_A&&actions.state==dense.state&&
+            actions.field_kinds==dense.field_kinds&&actions.actions.residual==dense.residual&&
+            actions.actions.volume==dense.inward_volume_m3,"native sparse action receipt");
+    Vector direction(n);for(std::size_t i=0;i<n;++i)direction[i]=std::sin(.37*(i+1));
+    const auto av=actions.actions.A(direction);
+    for(std::size_t i=0;i<n;++i){
+        double expected=0.;for(std::size_t j=0;j<n;++j)expected+=dense.A[i][j]*direction[j];
+        require(av[i]==expected,"native CSR exact A product mismatch");
+    }
+    require(model.checkpoint()==before,"native sparse probe changed accepted checkpoint");
+}
+
 // Read-only checks on an already accepted generation. All intentional
 // filesystem faults are confined to a private test workspace.
 void verify_external_recovery(MPI_Comm comm,const std::shared_ptr<const eonsim::MeshPartition>& mesh,
@@ -545,6 +580,7 @@ int main(int argc,char** argv){
             auto x=e.state;Vector d(n);
             for(std::size_t j=0;j<n;++j){d[j]=std::sin(.37*(j+1));x[j]+=1e-6*d[j];}
             e=reference->evaluate_fields(0.,h,p,x);
+            verify_sparse_fields(*reference,0.,h,p,e);
             auto lo=x,hi=x;constexpr double eps=1e-7;
             for(std::size_t j=0;j<n;++j){lo[j]-=eps*d[j];hi[j]+=eps*d[j];}
             const auto l=reference->evaluate_fields(0.,h,p,lo),u=reference->evaluate_fields(0.,h,p,hi);
@@ -639,6 +675,7 @@ int main(int argc,char** argv){
                 const auto saved=reference->checkpoint();
                 const auto accepted_path=reference->checkpoint_directory();
                 const auto e=reference->evaluate_fields(time,h,p);
+                verify_sparse_fields(*reference,time,h,p,e);
                 require(e.accepted_step==step&&e.start_s==time&&e.dt_s==h,
                         "field probe did not bind to accepted restart clock");
                 const auto again=reference->evaluate_fields(time,h,p,e.state);

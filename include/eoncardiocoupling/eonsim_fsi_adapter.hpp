@@ -60,7 +60,7 @@ public:
     // independent field coordinates. Empty state selects accepted history.
     // No inner solve, no new checkpoint generation, no committed mutation.
     eonsim::FsiExternalFieldEvaluation evaluate_fields(double t,double h,const Vector& pressure_pa,
-        const Vector& state={},bool assess_convergence=false) const;
+        const Vector& state={},bool assess_convergence=false,bool sparse_tangent=false) const;
     // When requested, convergence uses native SolverConfig and accepted-field
     // predictor at the same prescribed pressure. No physical-step acceptance.
     // Frozen exact A/B/C/D products, with their candidate and clock.
@@ -70,6 +70,10 @@ public:
     // for the optional outer reference PC. The default has no solve_A.
     NativeFsiFieldActions evaluate_field_actions(double t,double h,const Vector& pressure_pa,
         const Vector& state={},bool reference_inverse=false) const;
+    // Read-only exact sparse A with dense port blocks; no solve_A yet.
+    // Uses the same bounded native assembly/clock/field semantics.
+    NativeFsiFieldActions evaluate_sparse_field_actions(double t,double h,const Vector& pressure_pa,
+        const Vector& state={}) const;
     Matrix trial_volume_jacobian() const override {return trial_jacobian_;}
     double trial_tangent_residual() const noexcept {return trial_tangent_residual_;}
     std::size_t trial_tangent_action_calls() const noexcept {return trial_action_calls_;}

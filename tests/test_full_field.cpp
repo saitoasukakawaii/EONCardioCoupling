@@ -1,4 +1,5 @@
 #include <eoncardiocoupling/full_field.hpp>
+#include <eoncardiocoupling/csr_field.hpp>
 #include <iostream>
 #include <iomanip>
 #include <limits>
@@ -209,7 +210,31 @@ void test_adaptive(){
     bool refused=false;try{failure.step_adaptive(.08,.08,o,a);}catch(const TrialFailure&){refused=true;}
     require(refused&&checkpoint(failure)==before,"Rejected adaptive window changed accepted history");
 }
+void test_csr_field_actions(){
+    const li::CsrFieldMatrix a{{0,1,1,3},{1,0,2},{2.,3.,-4.}};
+    auto x=li::make_csr_full_field_actions({1.,2.,3.},{4.},a,{{5.},{6.},{7.}},{{8.,9.,10.}},{{11.}});
+    require(!x.solve_A&&x.A({1.,2.,3.})==Vector({4.,0.,-9.})&&
+            x.B({2.})==Vector({10.,12.,14.})&&x.C({1.,2.,3.})==Vector({56.})&&
+            x.D({2.})==Vector({22.}),"CSR exact action or zero row mismatch");
+    const auto rejects=[&](li::CsrFieldMatrix invalid){
+        bool refused=false;
+        try{(void)li::make_csr_full_field_actions({1.,2.,3.},{4.},std::move(invalid),
+            {{5.},{6.},{7.}},{{8.,9.,10.}},{{11.}});}
+        catch(const std::invalid_argument&){refused=true;}
+        require(refused,"invalid CSR structure must fail closed");
+    };
+    auto bad=a;bad.row_offsets[1]=4;rejects(bad);
+    bad=a;bad.column_indices[2]=0;rejects(bad);
+    bad=a;bad.column_indices[0]=3;rejects(bad);
+    bad=a;bad.values[0]=0.;rejects(bad);
+    bad=a;bad.values[0]=std::numeric_limits<double>::quiet_NaN();rejects(bad);
+    bad=a;bad.row_offsets.pop_back();rejects(bad);
+    bad=a;bad.column_indices.pop_back();rejects(bad);
+    bool refused=false;try{(void)x.A({1.});}catch(const std::invalid_argument&){refused=true;}
+    require(refused,"CSR action must reject wrong direction length");
+}
 int main()try{
+    test_csr_field_actions();
     test_committed_ledger();
     test_adaptive();
     test_restart_retry();

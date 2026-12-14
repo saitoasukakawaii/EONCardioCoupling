@@ -304,6 +304,29 @@ linear dense-vs-FGMRES correction test remains as the independent
 linear comparison. Native and core CI must qualify the new trajectory;
 this does not establish scalable sparse or MPI-distributed FSI.
 
+### MONO-17h3a: direct native sparse tangent receipt
+
+An opt-in read-only probe assembles the native independent A block
+directly into sorted sparse row accumulators and canonical zero-free CSR,
+using the same exact local element tangent and eliminated row/column
+weights as the dense reference. No dense n-by-n A allocation occurs on
+that path. B/C/D retain their bounded port-block representation.
+The adapter validates offsets, ordered unique column indices, shape and
+finite coefficients and exposes an immutable CSR A product. The default
+dense probe, convergence replay, and accepted-state paths are unchanged.
+The CSR helper deliberately provides no local inverse yet.
+
+The existing single-rank fixture compares every sparse coefficient
+(including structural zeros), residual, exchange and port block to the
+same dense candidate at a perturbed initial field and a restarted
+predictor; it also checks CSR directional action and unchanged accepted
+descriptor. Core synthetic tests reject malformed and nonfinite CSR and
+verify singular/empty rows remain legal for exact full-field action.
+No additional native nonlinear solve is required. The original native
+2048-row reference limit and fixed-port BE scope remain; this is not
+yet a PETSc sparse inverse, field-split PC, or distributed sparse matrix.
+CI qualification is required before enabling it in the nonlinear bridge.
+
 The existing single-rank BE tangent test now checks off-root centered
 directional A/C, independent pressure perturbations B/D, and no
 checkpoint publication. This does NOT constitute the 0D-1D-3D full-field

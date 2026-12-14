@@ -1,4 +1,5 @@
 #include <eoncardiocoupling/eonsim_fsi_adapter.hpp>
+#include <eoncardiocoupling/csr_field.hpp>
 #include <eonsim/time_step.hpp>
 #include <eonsim/time_integration.hpp>
 #include <eoncardiocoupling/time_exchange.hpp>
@@ -292,7 +293,7 @@ Vector EonSimFsiAdapter::advance_impl(double t,double h,const PressureWaveform& 
     trial_pc_calls_=r.external_tangent_pc_calls;trial_iterations_=r.external_tangent_iterations;
     return v;
 }
-eonsim::FsiExternalFieldEvaluation EonSimFsiAdapter::evaluate_fields(double t,double h,const Vector& p,const Vector& state,bool assess_convergence)const{
+eonsim::FsiExternalFieldEvaluation EonSimFsiAdapter::evaluate_fields(double t,double h,const Vector& p,const Vector& state,bool assess_convergence,bool sparse_tangent)const{
     const auto& c=*ctx_;
     const auto finite=[](const Vector& v){
         return std::all_of(v.begin(),v.end(),[](double x){return std::isfinite(x);});
@@ -314,7 +315,7 @@ eonsim::FsiExternalFieldEvaluation EonSimFsiAdapter::evaluate_fields(double t,do
     // the normal solve, time acceptance and checkpoint/output publication.
     cfg.checkpoint=c.root/"full-field-probe-never-write";
     cfg.output=c.root/"full-field-probe-never-write.vtu";
-    auto e=eonsim::evaluate_fsi_external_fields(c.comm,*c.mesh,cfg,state,assess_convergence);
+    auto e=eonsim::evaluate_fsi_external_fields(c.comm,*c.mesh,cfg,state,assess_convergence,sparse_tangent);
     const auto n=e.state.size(),m=p.size();
     const auto shape=[&](const Matrix& a,std::size_t rows,std::size_t cols){
         return a.size()==rows&&std::all_of(a.begin(),a.end(),[&](const Vector& row){
@@ -332,8 +333,13 @@ eonsim::FsiExternalFieldEvaluation EonSimFsiAdapter::evaluate_fields(double t,do
        e.accepted_step!=step_||e.start_s!=t||e.dt_s!=h||
        e.residual.size()!=n||e.inward_volume_m3.size()!=m||
        !finite(e.state)||!finite(e.residual)||!finite(e.inward_volume_m3)||
-       !shape(e.A,n,n)||!shape(e.B,n,m)||!shape(e.C,m,n)||!shape(e.D,m,m))
+       (sparse_tangent?!e.A.empty()||!e.sparse_A:!shape(e.A,n,n)||bool(e.sparse_A))||
+       !shape(e.B,n,m)||!shape(e.C,m,n)||!shape(e.D,m,m))
         throw std::runtime_error("Invalid native full-field probe receipt");
+    if(e.sparse_A){
+        const auto& a=*e.sparse_A;
+        linearization::validate_csr_field(n,a.row_offsets,a.column_indices,a.values);
+    }
     if(bool(e.convergence)!=assess_convergence)
         throw std::runtime_error("Missing or unexpected native convergence receipt");
     if(e.convergence){
@@ -367,6 +373,18 @@ NativeFsiFieldActions EonSimFsiAdapter::evaluate_field_actions(double t,double h
     out.actions=reference_inverse?
         linearization::make_dense_full_field_reference_pc_actions(std::move(block)):
         linearization::make_dense_full_field_actions(std::move(block));
+    return out;
+}
+NativeFsiFieldActions EonSimFsiAdapter::evaluate_sparse_field_actions(double t,double h,const Vector& p,const Vector& state)const{
+    auto e=evaluate_fields(t,h,p,state,false,true);
+    NativeFsiFieldActions out;
+    out.state=std::move(e.state);out.field_kinds=std::move(e.field_kinds);
+    out.accepted_step=e.accepted_step;out.start_s=e.start_s;out.dt_s=e.dt_s;
+    auto& a=*e.sparse_A;
+    out.actions=linearization::make_csr_full_field_actions(
+        std::move(e.residual),std::move(e.inward_volume_m3),
+        {std::move(a.row_offsets),std::move(a.column_indices),std::move(a.values)},
+        std::move(e.B),std::move(e.C),std::move(e.D));
     return out;
 }
 FullFieldInitial NativeFsiFieldActions::scaled_initial(const NativeFsiFieldScales& s) const{

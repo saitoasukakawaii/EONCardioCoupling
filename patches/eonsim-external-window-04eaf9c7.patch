@@ -55,7 +55,7 @@ diff --git a/include/eonsim/fsi.hpp b/include/eonsim/fsi.hpp
  #include <cmath>
  #include <stdexcept>
  namespace eonsim {
-@@ -31,11 +33,64 @@
+@@ -31,11 +33,72 @@
      double capacitor_rate(double outlet_pressure) const { return static_cast<double>(rate_offset+rate_impedance*flow(outlet_pressure)); }
  };
  
@@ -95,15 +95,23 @@ diff --git a/include/eonsim/fsi.hpp b/include/eonsim/fsi.hpp
 +    std::vector<FieldResidual> fields;
 +    bool passed=false;
 +};
++// Canonical zero-free CSR of the square native independent tangent.
++// Sorted unique columns per row; no dense A allocation in sparse mode.
++struct FsiExternalSparseTangent {
++    std::vector<std::size_t> row_offsets,column_indices;
++    std::vector<double> values;
++};
 +struct FsiExternalFieldEvaluation {
 +    std::vector<double> state,residual,inward_volume_m3;
 +    std::vector<FsiExternalFieldKind> field_kinds; // native independent storage order
 +    std::vector<std::vector<double>> A,B,C,D;
++    std::optional<FsiExternalSparseTangent> sparse_A;
 +    int accepted_step=0; double start_s=0.,dt_s=0.;
 +    std::optional<FsiExternalFieldConvergence> convergence;
 +};
 +FsiExternalFieldEvaluation evaluate_fsi_external_fields(MPI_Comm comm,const MeshPartition& mesh,
-+    const Config& config,const std::vector<double>& state={},bool assess_convergence=false);
++    const Config& config,const std::vector<double>& state={},bool assess_convergence=false,
++    bool sparse_tangent=false);
 +// Recheck a nonempty external candidate against native field tolerances,
 +// then run the normal physical observation/geometry/history/commit path.
 +// Single-rank fixed-port held-pressure BE; no internal nonlinear solve.
@@ -207,7 +215,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
 -FsiResult solve_fsi_impl(MPI_Comm comm,const MeshPartition& mesh,const Config& config)
 +FsiResult solve_fsi_impl(MPI_Comm comm,const MeshPartition& mesh,const Config& config,
 +    const std::vector<double>* field_state=nullptr,FsiExternalFieldEvaluation* field_eval=nullptr,
-+    bool assess_convergence=false,bool commit_fields=false)
++    bool assess_convergence=false,bool commit_fields=false,bool sparse_tangent=false)
  {
      const auto execution=read_fsi_execution(comm,mesh,config);
 +    if(commit_fields&&(!field_eval||!field_state||field_state->empty()||!assess_convergence||
@@ -487,7 +495,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
          const double integration_dt=alpha_step?fluid_map.effective_dt():derivative.effective_dt;
          const double stabilization_dt=f.stabilization_time_scale.value_or(f.regular_tet_stabilization?dt:integration_dt);
          const double solid_dt=alpha_step?solid_map.effective_dt():derivative.effective_dt;
-@@ -617,6 +848,135 @@
+@@ -617,6 +848,160 @@
 +
 +        // Freeze the actual native stage before any inner SNES solve.
 +        // Probe returns here; external acceptance reuses the same native
@@ -523,7 +531,10 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
 +            };
 +            if(!commit_fields){
 +                e.residual.assign(n,0.);e.inward_volume_m3.assign(m,0.);
-+                e.A.assign(n,std::vector<double>(n));e.B.assign(n,std::vector<double>(m));
++                std::vector<std::map<std::size_t,double>> sparse_rows;
++                if(sparse_tangent)sparse_rows.resize(n);
++                else e.A.assign(n,std::vector<double>(n));
++                e.B.assign(n,std::vector<double>(m));
 +                e.C.assign(m,std::vector<double>(n));e.D.assign(m,std::vector<double>(m));
 +                assembly.expand_into(e.state,workspace.assembly_state);
 +                const auto& values=workspace.assembly_state;
@@ -540,9 +551,31 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
 +                            e.residual.at(r)+=rw*er[i];
 +                            for(int j=0;j<nd;++j){
 +                                const auto col=reduced.slot(Layout::dof(cell.nodes[j/active.count],active.first+j%active.count),mesh_dt);
-+                                col.trial([&](PetscInt c,double cw){e.A.at(r).at(c)+=rw*ej[nd*i+j]*cw;});
++                                col.trial([&](PetscInt c,double cw){
++                                    const double contribution=rw*ej[nd*i+j]*cw;
++                                    if(sparse_tangent){
++                                        if(r<0||c<0||static_cast<std::size_t>(r)>=n||static_cast<std::size_t>(c)>=n)
++                                            throw std::runtime_error("Invalid native sparse tangent index");
++                                        if(contribution!=0.)sparse_rows.at(r)[static_cast<std::size_t>(c)]+=contribution;
++                                    }else e.A.at(r).at(c)+=contribution;
++                                });
 +                            }
 +                        });
++                    }
++                }
++                if(sparse_tangent){
++                    e.sparse_A.emplace();
++                    auto& csr=*e.sparse_A;
++                    csr.row_offsets.reserve(n+1);csr.row_offsets.push_back(0);
++                    for(const auto& row:sparse_rows){
++                        for(const auto& entry:row){
++                            if(!std::isfinite(entry.second))
++                                throw std::runtime_error("Nonfinite native sparse tangent entry");
++                            if(entry.second==0.)continue;
++                            csr.column_indices.push_back(entry.first);
++                            csr.values.push_back(entry.second);
++                        }
++                        csr.row_offsets.push_back(csr.values.size());
 +                    }
 +                }
 +                const auto observed=external_observation(values,physical,dt);
@@ -623,7 +656,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
          };
          NonlinearAssemblyPhases phases;
          phases.step=step;
-@@ -676,6 +1036,15 @@
+@@ -676,6 +1061,15 @@
          }
          const double solve_start=phase_clock();
          try {
@@ -640,7 +673,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
 +            }else solved=system.solve(config.solver,accepted,{}, {},assemble,phases);
              solve_end=phase_clock();
              if(execution.verify_projection_action) {
-@@ -833,6 +1202,291 @@
+@@ -833,6 +1227,291 @@
                  for(double value:support_history) if(!std::isfinite(value))
                      throw std::runtime_error("Nonfinite FSI wall support history");
              }
@@ -932,7 +965,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
              body_power=Elastic?global[3]:(trial.balance+trial.fluid_force)*solved.values[reduced.body_local];
          } catch(const StepRejected& error) {
              clock.reject(error.what());
-@@ -841,6 +1495,7 @@
+@@ -841,6 +1520,7 @@
          }
          // No retry scope spans a commit, checkpoint or output publication.
          trial.commit(accepted_state,clock,next_reduced,next_physical,rcr_trial.state);
@@ -940,7 +973,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
          result.fluid_force=trial.fluid_force;
          result.balance=trial.balance;
          result.position=trial.position;
-@@ -935,6 +1590,10 @@
+@@ -935,6 +1615,10 @@
          if(history.is_open()) history.close();
          if(pressure_history.is_open()) pressure_history.close();
      });
@@ -951,14 +984,14 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
      if(snapshot_step!=clock.step) output_stage(comm,"final snapshot",snapshot);
      return result;
  }
-@@ -942,4 +1601,78 @@
+@@ -942,4 +1626,78 @@
  {
      return config.fsi.elastic?solve_fsi_impl<true>(comm,mesh,config):solve_fsi_impl<false>(comm,mesh,config);
  }
 +FsiExternalFieldEvaluation evaluate_fsi_external_fields(MPI_Comm comm,const MeshPartition& mesh,
-+    const Config& config,const std::vector<double>& state,bool assess_convergence){
++    const Config& config,const std::vector<double>& state,bool assess_convergence,bool sparse_tangent){
 +    FsiExternalFieldEvaluation result;
-+    (void)solve_fsi_impl<true>(comm,mesh,config,&state,&result,assess_convergence);
++    (void)solve_fsi_impl<true>(comm,mesh,config,&state,&result,assess_convergence,false,sparse_tangent);
 +    if(result.state.empty())throw std::runtime_error("Native field probe did not evaluate a time stage");
 +    return result;
 +}

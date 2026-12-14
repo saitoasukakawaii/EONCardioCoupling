@@ -9,6 +9,7 @@ on:
       - 'patches/eonsim-external-window-04eaf9c7.patch'
       - 'src/eonsim_fsi_adapter.cpp'
       - 'include/eoncardiocoupling/eonsim_fsi_adapter.hpp'
+      - 'include/eoncardiocoupling/csr_field.hpp'
       - 'tests/test_eonsim_fsi_adapter.cpp'
       - 'tests/fsi_0d_fixture.hpp'
       - 'tests/test_fsi_face_pressures.cpp'
