@@ -158,7 +158,9 @@ StepReport Coupler::step(double h, const Options& o) {
     auto trial = [&](std::size_t i,const PressureWaveform& w)->Trial {
         auto copy=models_[i]->clone();
         if(!copy||copy->port_count()!=port_to_junction_[i].size())throw std::logic_error("Model clone contract violated");
-        auto v=copy->advance_waveform(time_,h,w);
+        Vector v;
+        try{v=copy->advance_waveform(time_,h,w);}
+        catch(const TrialFailure& err){throw TrialFailure("Native trial failed at model "+std::to_string(i)+": "+err.what());}
         if(v.size()!=w.end_pa.size())throw std::logic_error("Incorrect model flux vector size");
         for(double q:v)if(!finite(q/h))throw TrialFailure("Nonfinite model interface flux");
         return {std::move(copy),std::move(v)};
@@ -185,6 +187,11 @@ StepReport Coupler::step(double h, const Options& o) {
         }
         return e;
     };
+    auto worst_context=[&](const Evaluation& e){
+        std::size_t worst=0;double value=-1.;
+        for(std::size_t j=0;j<n;++j){const double tol=o.abs_flow_tol+o.rel_flow_tol*e.magnitude[j];const double ratio=std::abs(e.residual[j])/tol;if(ratio>value){worst=j;value=ratio;}}
+        return std::string("; worst residual junction ")+junctions_[worst].name;
+    };
     Vector p = pressure_;
     Evaluation e = evaluate(p);
     for (std::size_t iter = 0; ; ++iter) {
@@ -204,7 +211,7 @@ StepReport Coupler::step(double h, const Options& o) {
             models_.swap(e.models); pressure_.swap(p); time_ = end;
             return report;
         }
-        if (iter >= o.max_iterations) throw TrialFailure("Interface Newton iteration limit reached");
+        if (iter >= o.max_iterations) throw TrialFailure("Interface Newton iteration limit reached"+worst_context(e));
         detail::Sparse sparse(shell?0:n);
         lin::ReducedSparseMatrix approximate(shell?n:0);
         std::vector<lin::DomainActions> actions;
@@ -375,7 +382,7 @@ StepReport Coupler::step(double h, const Options& o) {
                 }
             } catch (const TrialFailure&) { /* reduce line-search length */ }
         }
-        if (!accepted) throw TrialFailure("Interface Newton line search failed");
+        if (!accepted) throw TrialFailure("Interface Newton line search failed"+worst_context(e));
     }
 }
 
