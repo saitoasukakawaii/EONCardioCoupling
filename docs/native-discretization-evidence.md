@@ -52,9 +52,15 @@ The independent report binds their SHA-256 hashes.
 
 The legacy pinned 2515d1f1 1D overlay does not expose the positionM and
 staticPressurePa fields already used by the GUI/multiscale application.
-The current upstream 1D API exposes them, but compatibility and runtime
-qualification of the full application against a concrete upstream revision
-are separate required gates. This PR neither reconstructs fake geometry
+The existing Native graph periodic qualification workflow pins Cardio1D
+at df4f7c765270efc3cefe40e0a614ce08832d5869, which exposes both fields,
+and Cardio0D at 01d285332ca03dda19558f3aeb7b230e3ce13f57. It now audits
+periodic_windows.csv from its existing converged and intentionally
+unconverged cases with --trace-only, reconciling actual macro/substep
+counts, retry totals and clocks. This is not a strict single-substep pass;
+the existing periodic fixture intentionally uses 0D subcycling. The
+workflow also preserves original execution logs and trace receipts.
+This change still requires actual passing CI results. This PR neither reconstructs fake geometry
 from the configuration nor substitutes elastic-only pressure for
 viscoelastic total pressure. Existing adapter/core tests qualify only
 the code paths they compile and execute.
