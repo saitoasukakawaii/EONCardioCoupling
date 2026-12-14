@@ -1,0 +1,157 @@
+diff --git a/include/eoncardio1d/CoupledNetwork.hpp b/include/eoncardio1d/CoupledNetwork.hpp
+--- a/include/eoncardio1d/CoupledNetwork.hpp
++++ b/include/eoncardio1d/CoupledNetwork.hpp
+@@ -15,7 +15,16 @@
+     std::size_t node; PortSample fluxState; // last substep face state
+     double outwardVolume=0, meanPressure=0, outwardPressureWork=0;
+ };
+-struct StepResult {
++// Opt-in single-step serial FV evidence; native SI variables.
++struct FvVesselLedger {
++    std::string label;
++    bool venous=false;
++    double dx=0.,rho=0.,referenceArea=0.,stiffness=0.,pressureOffset=0.,frictionCoefficient=0.;
++    Vector areaBefore,flowBefore,areaAfter,flowAfter;
++    Vector faceAreaFlux,faceMomentumFlux,rhsArea,rhsMomentum;
++    Vector predictorArea,predictorFlow;
++};
++struct StepResult {
+     double startTime, endTime, volumeBefore, volumeAfter;
+     double outwardVolume, volumeResidual; // V_after - V_before + outwardVolume
+     std::vector<PortResult> ports;
+@@ -29,7 +38,8 @@
+     Matrix outwardWorkJacobian;
+     // Local last-substep implicit junction receipts only; not the macro-window network Jacobian.
+     std::vector<JunctionTangent> lastJunctionTangents;
+-    bool lastJunctionTangentsComplete=false;
++    bool lastJunctionTangentsComplete=false;
++    std::vector<FvVesselLedger> fvLedger;
+     PortWindowExchange exchange(std::size_t k) const {
+         const auto& p=ports.at(k);
+         return {startTime,endTime,p.outwardVolume,p.meanPressure,p.outwardPressureWork};
+@@ -72,7 +82,10 @@
+     // Verify the supplied globally solved end state against an independent
+     // native explicit step and commit those supplied fields (not its computed fields).
+     StepResult acceptFixedFieldStep(double dt,const Vector& state,const Vector& pressure,double cflFraction);
+-    StepResult trialStep(double dt, std::span<const PortCommand> commands);
++    StepResult trialStep(double dt, std::span<const PortCommand> commands);
++    // Uniform elastic single vessel, pressure ports, exactly one serial step.
++    // Captures actual scratch fluxes/RHS before they are reused.
++    StepResult trialStepWithFvLedger(double dt,std::span<const PortCommand> commands);
+     // Piecewise constant commands over an entire macro-step, with CFL subcycling.
+     StepResult trialWindow(double dt, std::span<const PortCommand> commands,
+                            double cflFraction=0.8, std::size_t maxSubsteps=10000);
+@@ -94,7 +107,7 @@
+ private:
+     StepResult trialImpl(double dt, std::span<const PortCommand> commands,
+                          bool subcycle, double cflFraction, std::size_t maxSubsteps, bool linearize=false,
+-                         const Vector* startPressure=nullptr,bool recordJunctions=false);
++                         const Vector* startPressure=nullptr,bool recordJunctions=false,bool recordFv=false);
+     struct Impl;
+     std::unique_ptr<Impl> impl;
+ };
+diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
+--- a/CoupledNetwork.cpp
++++ b/CoupledNetwork.cpp
+@@ -550,8 +550,11 @@
+     const Vector& startPressure,double cflFraction,std::size_t maxSubsteps){
+     return trialImpl(dt,endpoint,true,cflFraction,maxSubsteps,true,&startPressure);
+ }
+-StepResult CoupledNetwork::trialImpl(double dt, std::span<const PortCommand> commands,
+-    bool subcycle,double cflFraction,std::size_t maxSubsteps,bool linearize,const Vector* startPressure,bool recordJunctions) {
++StepResult CoupledNetwork::trialStepWithFvLedger(double dt,std::span<const PortCommand> commands){
++    return trialImpl(dt,commands,false,1.,1,false,nullptr,false,true);
++}
++StepResult CoupledNetwork::trialImpl(double dt, std::span<const PortCommand> commands,
++    bool subcycle,double cflFraction,std::size_t maxSubsteps,bool linearize,const Vector* startPressure,bool recordJunctions,bool recordFv) {
+     rollback(); // all trials start from the same accepted state
+     auto& i=*impl;
+     const double target=time()+dt;
+@@ -567,7 +570,27 @@
+             throw std::invalid_argument("unknown, duplicate or nonfinite port command");
+         ordered[pos-i.ports.begin()]=&command;
+     }
+-    const bool ramp=startPressure!=nullptr;
++    if(recordFv){
++#ifdef USE_TRANSPORT
++        throw std::invalid_argument("FV ledger does not qualify transport");
++#endif
++        if(subcycle||linearize||startPressure||recordJunctions||i.plan->view().size()!=1||i.ports.size()!=2)
++            throw std::invalid_argument("FV ledger requires one uniform elastic vessel and two pressure ports");
++        const auto& v=*i.plan->view().front();
++        if(v.visco||v.pressurization||v.M<2||v.R_proximal!=0.||v.R_distal!=0.)
++            throw std::invalid_argument("FV ledger does not qualify viscoelastic, pressurization or terminal resistance");
++        const auto constant=[](const auto& x,double y){
++            return std::all_of(x.begin(),x.end(),[&](double z){return z==y;});
++        };
++        if(!constant(v.A0,v.A0[0])||!constant(v.A0Interface,v.A0[0])||
++           !constant(v.beta,v.beta[0])||!constant(v.betaInterface,v.beta[0])||
++           !constant(v.Pext,v.Pext[0])||!constant(v.dbetadx,0.)||!constant(v.dbetaDivideSqrtA0dx,0.)||
++           !std::isfinite(v.Cf)||v.Cf>0.)
++            throw std::invalid_argument("FV ledger requires uniform geometry, material and pressure offset");
++        for(const auto& c:commands)if(c.control!=Control::pressure)
++            throw std::invalid_argument("FV ledger requires pressure commands");
++    }
++    const bool ramp=startPressure!=nullptr;
+     if(ramp){
+         if(!subcycle||startPressure->size()!=i.ports.size())
+             throw std::invalid_argument("invalid native ramp pressure shape");
+@@ -729,8 +752,32 @@
+                     }
+                 }catch(const ad::Unavailable&){abandon();}
+             };
+-            if (i.parallel) i.plan->advanceOneStepChecked(h,boundaries);
+-            else i.plan->advanceOneStepSerial(h,boundaries);
++            if(recordFv){
++                const auto& v=*i.plan->view().front();
++                FvVesselLedger receipt;
++                receipt.label=v.name;receipt.venous=v.isVein();receipt.dx=v.dx;receipt.rho=v.rho;
++                receipt.referenceArea=v.A0[0];receipt.stiffness=v.beta[0];
++                receipt.pressureOffset=v.Pext[0]+(v.isVein()?0.:v.Pdiastole);
++                receipt.frictionCoefficient=v.Cf;
++                receipt.areaBefore.assign(v.Aold.begin(),v.Aold.end());
++                receipt.flowBefore.assign(v.Qold.begin(),v.Qold.end());
++                i.plan->advanceOneStepSerialObserved(h,boundaries,[&](const Artery& a,const Workspace::Euler& w){
++                    if(&a!=&v)throw std::logic_error("Unexpected FV ledger vessel");
++                    const auto n=static_cast<std::size_t>(a.M);
++                    receipt.areaAfter.assign(a.Aold.begin(),a.Aold.end());
++                    receipt.flowAfter.assign(a.Qold.begin(),a.Qold.end());
++                    receipt.faceAreaFlux.assign(w.fluxA.begin(),w.fluxA.begin()+n+1);
++                    receipt.faceMomentumFlux.assign(w.fluxQ.begin(),w.fluxQ.begin()+n+1);
++                    receipt.rhsArea.assign(w.RHSA.begin(),w.RHSA.begin()+n);
++                    receipt.rhsMomentum.assign(w.RHSQ.begin(),w.RHSQ.begin()+n);
++                    for(std::size_t j=0;j<n;++j){
++                        receipt.predictorArea.push_back(a.isVein()?.5*(a.cellAl_hat[j]+a.cellAr_hat[j]):w.Asource[j]);
++                        receipt.predictorFlow.push_back(a.isVein()?.5*(a.cellQl_hat[j]+a.cellQr_hat[j]):w.Qsource[j]);
++                    }
++                });
++                result.fvLedger.push_back(std::move(receipt));
++            }else if (i.parallel) i.plan->advanceOneStepChecked(h,boundaries);
++            else i.plan->advanceOneStepSerial(h,boundaries);
+             i.plan->validateState(next);
+             limit=i.limit(); ++result.substeps;
+             if(tangent)try{
+diff --git a/include/VesselPlan.h b/include/VesselPlan.h
+--- a/include/VesselPlan.h
++++ b/include/VesselPlan.h
+@@ -119,7 +119,19 @@
+         for (int g = 0; g < groups; ++g) advance(g, dt);
+     }
+ 
+-    // Optional parallel trial stages. Capture errors per bin and rethrow on
++    // Opt-in diagnostic path: same serial reconstruction and Euler kernel.
++    // Observer runs immediately after each vessel, before workspace reuse.
++    template<class Boundaries,class Observer>
++    void advanceOneStepSerialObserved(double dt,Boundaries solveBoundaries,Observer observe) {
++        for(int g=0;g<groups;++g)reconstruct(g,dt);
++        solveBoundaries();
++        for(int g=0;g<groups;++g)for(int i:bins[g]){
++            vessels[i]->solverEuler(dt,workspaces[g].euler);
++            observe(*vessels[i],workspaces[g].euler);
++        }
++    }
++
++    // Optional parallel trial stages. Capture errors per bin and rethrow on
+     // the caller thread, outside OpenMP. Boundary and junction solves remain serial.
+     template<class Boundaries>
+     void advanceOneStepChecked(double dt, Boundaries solveBoundaries) {
