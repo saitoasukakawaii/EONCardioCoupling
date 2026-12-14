@@ -1,0 +1,37 @@
+# MONO-16m/q: native FSI full-field reference and qualification boundary
+
+The EONSim overlay is pinned to 04eaf9c7. The existing exact port response
+is a condensed sensitivity at a converged native stage, not the full-field
+residual required by the outer simultaneous Newton method.
+
+This change adds a **read-only reference** to the same native FE stage:
+`EonSimFsiAdapter::evaluate_fields` returns its independent reduced field
+coordinates, native residual F(x,p), inward integrated port exchange V,
+and dense exact A=dF/dx, B=dF/dp, C=dV/dx, D=dV/dp. Cell assembly uses the
+native exact tangent and the same test/trial elimination, including FSI
+interface aliases and frozen predecessor. B has the residual sign, not
+the minus sign used in the native condensed sensitivity solve.
+
+The scope is deliberately bounded: one MPI rank, <=2048 independent
+DOFs, fixed ports, backward Euler, conformal elastic dual FSI with no RCR.
+No inner SNES solve occurs, and the probe returns before native
+acceptance/checkpoint publication. No moving-port, BDF2/alpha,
+matrix-free MPI FSI, or external candidate commit is qualified here.
+The probe is not a FullFieldModel and does not implement commit.
+
+The existing single-rank BE tangent test now checks off-root centered
+directional A/C, independent pressure perturbations B/D, and no
+checkpoint publication. This does NOT constitute the 0D-1D-3D full-field
+coupled acceptance (MONO-16q).
+
+Remaining gates:
+- expose a stage/session lifetime and transactional native acceptance of
+  the externally converged field, including native field tolerances,
+  kinematic/energy audits and checkpoint history;
+- add native scales, rank-local exact actions with team collectives and
+  a coordinated nonlinear line search/rejection protocol;
+- integrate that backend with 0D/1D FullFieldModel and compare accepted
+  physical fields, port volumes, inventories, clocks and restart with
+  independent native condensed references;
+- qualify BE first, then BDF2/generalized-alpha, moving ALE ports and
+  multi-rank teams, before measuring actual native full/reduced timings.

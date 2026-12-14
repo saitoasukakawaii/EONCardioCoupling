@@ -31,6 +31,11 @@ public:
     // All ranks must load the same complete Coupler checkpoint.
     // Optional exact fixed/fixed-normal time-map derivative; enable the runtime flag
     // cfg.fsi.external_exact_port_tangent for bounded reference problems.
+    // Read-only, dense single-rank fixed-port BE reference in the native
+    // independent field coordinates. Empty state selects accepted history.
+    // No inner solve, no new checkpoint generation, no committed mutation.
+    eonsim::FsiExternalFieldEvaluation evaluate_fields(double t,double h,const Vector& pressure_pa,
+        const Vector& state={}) const;
     Matrix trial_volume_jacobian() const override {return trial_jacobian_;}
     double trial_tangent_residual() const noexcept {return trial_tangent_residual_;}
     std::size_t trial_tangent_action_calls() const noexcept {return trial_action_calls_;}

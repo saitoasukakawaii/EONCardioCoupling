@@ -258,6 +258,26 @@ Vector EonSimFsiAdapter::advance_waveform(double t,double h,const PressureWavefo
     trial_pc_calls_=r.external_tangent_pc_calls;trial_iterations_=r.external_tangent_iterations;
     return v;
 }
+eonsim::FsiExternalFieldEvaluation EonSimFsiAdapter::evaluate_fields(double t,double h,const Vector& p,const Vector& state)const{
+    const auto& c=*ctx_;
+    if(c.ranks!=1||c.cfg.time_integration.scheme!=eonsim::TimeScheme::backward_euler||
+       !c.cfg.fsi.external_normal_axes.empty()||p.size()!=port_count()||t!=time_||
+       !std::isfinite(h)||h<=0.||!std::isfinite(t+h)||t+h<=t||
+       !std::all_of(p.begin(),p.end(),[](double x){return std::isfinite(x);}))
+        throw std::invalid_argument("Unsupported native full-field probe command");
+    auto cfg=c.cfg;
+    eonsim::FsiExternalWindow w{0,step_,t,h,0.,{}};
+    for(std::size_t k=0;k<p.size();++k)w.ports.push_back({c.tags[k],p[k],std::nullopt});
+    cfg.fsi.external_window=std::move(w);
+    cfg.fsi.external_exact_port_tangent=false;cfg.fsi.external_tangent_block_pc=false;
+    cfg.fsi.output_interval=0;cfg.fsi.pressure_face_history=false;cfg.fsi.checkpoint_interval=1;
+    cfg.restart=checkpoint_;cfg.stop_after=step_+1;
+    // These paths must remain absent. The native reference returns before
+    // the normal solve, time acceptance and checkpoint/output publication.
+    cfg.checkpoint=c.root/"full-field-probe-never-write";
+    cfg.output=c.root/"full-field-probe-never-write.vtu";
+    return eonsim::evaluate_fsi_external_fields(c.comm,*c.mesh,cfg,state);
+}
 std::string EonSimFsiAdapter::checkpoint() const{
     const auto& c=*ctx_;
     std::ostringstream out;out.imbue(std::locale::classic());

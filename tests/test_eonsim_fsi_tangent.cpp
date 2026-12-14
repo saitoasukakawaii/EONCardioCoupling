@@ -43,6 +43,43 @@ int main(int argc,char** argv){
         auto make=[&](bool tangent){return std::make_unique<EonSimFsiAdapter>(comm,mesh,
             tangent?exact_cfg:cfg,std::vector<int>{1,7},root/"trials");};
         auto a=make(true),reference=make(false);
+        if(mode=="be"&&size==1){
+            const auto before=reference->checkpoint();
+            const Vector p{.2,.1};const double h=.004;
+            auto e=reference->evaluate_fields(0.,h,p);
+            const auto n=e.state.size();
+            require(n>0&&e.A.size()==n&&e.B.size()==n&&e.C.size()==2&&e.D.size()==2,
+                    "native arbitrary field probe shape");
+            auto x=e.state;Vector d(n);
+            for(std::size_t j=0;j<n;++j){d[j]=std::sin(.37*(j+1));x[j]+=1e-6*d[j];}
+            e=reference->evaluate_fields(0.,h,p,x);
+            auto lo=x,hi=x;constexpr double eps=1e-7;
+            for(std::size_t j=0;j<n;++j){lo[j]-=eps*d[j];hi[j]+=eps*d[j];}
+            const auto l=reference->evaluate_fields(0.,h,p,lo),u=reference->evaluate_fields(0.,h,p,hi);
+            double err=0.,scale=0.;
+            for(std::size_t i=0;i<n;++i){
+                double action=0.;for(std::size_t j=0;j<n;++j)action+=e.A[i][j]*d[j];
+                const double fd=(u.residual[i]-l.residual[i])/(2*eps);
+                err=std::max(err,std::abs(action-fd));scale=std::max(scale,std::abs(fd));
+            }
+            require(err<=1e-7+2e-4*scale,"native field A action versus centered residual");
+            for(std::size_t i=0;i<2;++i){
+                double action=0.;for(std::size_t j=0;j<n;++j)action+=e.C[i][j]*d[j];
+                const double fd=(u.inward_volume_m3[i]-l.inward_volume_m3[i])/(2*eps);
+                require(std::abs(action-fd)<=1e-10+2e-5*std::abs(fd),"native C versus centered volume");
+            }
+            for(std::size_t j=0;j<2;++j){
+                auto p0=p,p1=p;p0[j]-=1e-3;p1[j]+=1e-3;
+                const auto a0=reference->evaluate_fields(0.,h,p0,x),a1=reference->evaluate_fields(0.,h,p1,x);
+                for(std::size_t i=0;i<n;++i){
+                    const double fd=(a1.residual[i]-a0.residual[i])/.002;
+                    require(std::abs(fd-e.B[i][j])<=1e-8+2e-5*std::abs(fd),"native B versus centered load");
+                }
+                require(a0.inward_volume_m3==a1.inward_volume_m3,"native D at fixed field");
+            }
+            require(reference->checkpoint()==before&&!fs::exists(root/"trials"/"full-field-probe-never-write")&&
+                !fs::exists(root/"trials"/"full-field-probe-never-write.vtu"),"probe must not publish state");
+        }
         std::ofstream out;
         if(rank==0){out.open(root/"tangent.csv");out<<std::setprecision(17)
             <<"step,row,col,analytic_m3_pa,fd_m3_pa,linear_relative_residual\n";}
