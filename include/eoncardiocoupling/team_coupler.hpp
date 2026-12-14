@@ -29,11 +29,15 @@ struct TeamNewtonOptions {
     std::size_t max_iterations=24,max_backtracks=16,restart=30,max_linear_iterations=300;
     bool analytic_jacobian=true;
     Waveform waveform=Waveform::held;
+    // Empty: distributed Jacobi. Otherwise FULL Schur with FGMRES;
+    // all ranks supply the same retained global junction IDs.
+    std::vector<std::size_t> schur_retained_junctions;
 };
 struct TeamStepReport {
     double start_s=0.,end_s=0.,max_junction_flow_residual=0.;
     Vector local_pressure_pa,local_inward_volume_m3;
     std::size_t newton_iterations=0,model_trials=0,linear_iterations=0,matvecs=0;
+    std::size_t schur_pc_applications=0;
 };
 // Collective transactional condensed interface Newton. Each rank holds
 // only its native team's model, local port pressures and port-to-global

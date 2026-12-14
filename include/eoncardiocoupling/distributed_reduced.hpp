@@ -10,6 +10,7 @@ namespace eon::cardio::coupling::linearization {
 // on this communicator). All ranks agree on scalar options; local diagonal
 // contributions are intentionally rank-local. No replicated global matrix,
 // pressure vector or domain list is required.
+struct DistributedPCEntry {std::size_t row=0,col=0;double value=0.;};
 struct DistributedReducedOptions {
     ReducedKrylov method=ReducedKrylov::gmres;
     double relative_tol=1e-10,absolute_tol_m3=1e-15;
@@ -18,6 +19,11 @@ struct DistributedReducedOptions {
     // Explicit approximate diagonal contributions, including any repeated
     // port mapping contributions. The solver sums by global junction id.
     std::vector<std::pair<std::size_t,double>> diagonal_contributions;
+    // Optional distributed FULL Schur preconditioner. FGMRES required.
+    // Identical retained IDs on all ranks; disjoint interior is the complement.
+    // Entries are local domain contributions to P, not to the exact MatShell.
+    std::vector<std::size_t> schur_retained_junctions;
+    std::vector<DistributedPCEntry> approximate_contributions;
 };
 struct DistributedReducedResult {
     std::size_t first_junction=0;
@@ -27,6 +33,7 @@ struct DistributedReducedResult {
     std::vector<Vector> local_port_pressure_pa;
     double global_true_residual_m3=0.,global_full_junction_residual_m3=0.;
     std::size_t iterations=0,matvecs=0,local_pressure_slots=0;
+    std::size_t schur_pc_applications=0,local_pc_nonzeros=0;
 };
 
 // Available only when built with EON_COUPLING_PETSC=ON.
