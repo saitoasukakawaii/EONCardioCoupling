@@ -135,12 +135,14 @@ struct BeFieldWindow{
     PressureWaveform wave;
     std::vector<Link> edges;
     std::size_t n,m,width,total;
+    // Selected generalized derivative, frozen at this Newton candidate.
+    std::vector<unsigned char> conducting;
     mutable std::once_flag factors_once;
     mutable std::vector<linearization::DenseFactor> factors;
     BeFieldWindow(const eon::cardio::Config& c,const eon::cardio::State& o,
         const std::vector<std::size_t>& p,const Crossings& cr,
         const std::vector<std::pair<std::size_t,double>>& ex,double q,
-        SubstepGrid g,const PressureWaveform& w):
+        SubstepGrid g,const PressureWaveform& w,const Vector& point):
         cfg(c),old(o),ports(p),port_index(c.nodes.size(),p.size()),crossings(cr),other(ex),
         supplied(q),steps(g),wave(w),edges(links(c)),n(c.nodes.size()),m(edges.size()),
         width(be_window_width(c,g)),total(width*g.count){
@@ -151,6 +153,12 @@ struct BeFieldWindow{
         linearization::finite_vector(w.start_pa,"Nonfinite BE start pressure");
         linearization::finite_vector(w.end_pa,"Nonfinite BE endpoint pressure");
         for(std::size_t j=0;j<ports.size();++j)port_index[ports[j]]=j;
+        check(point,total);
+        conducting.assign(steps.count*m,0);
+        for(std::size_t k=0;k<steps.count;++k)for(std::size_t j=0;j<m;++j){
+            const auto [a,b]=edges[j];
+            if(cfg.branches[j].valve)conducting[k*m+j]=point[k*width+a]>point[k*width+b];
+        }
     }
     double weight(std::size_t k)const{
         return wave.kind==Waveform::held?1.:static_cast<double>(k+1)/static_cast<double>(steps.count);
@@ -167,7 +175,8 @@ struct BeFieldWindow{
         for(std::size_t j=0;j<m;++j){const auto [a,b]=edges[j];out[a]+=q[j];out[b]-=q[j];}
         return out;
     }
-    // Same kernel for the affine primal and homogeneous derivative.
+    // Primal diode law r*q=max(dp,0). At dp=0 choose the same closed
+    // generalized derivative as the native BE eliminated branch law.
     Vector stage(const double* x,const double* pv,const double* pq,std::size_t k,bool linear)const{
         const double dt=steps.dt(k+1);
         const auto* v=x+n;const auto* q=x+2*n;
@@ -181,7 +190,11 @@ struct BeFieldWindow{
         }
         for(std::size_t j=0;j<m;++j){
             const auto [a,b]=edges[j];const auto& e=cfg.branches[j];
-            r[2*n+j]=e.r*q[j]+e.l/dt*(q[j]-pq[j])-(x[a]-x[b]);
+            const double dp=x[a]-x[b];
+            if(e.valve){
+                const double drive=linear?(conducting[k*m+j]?dp:0.):std::max(0.,dp);
+                r[2*n+j]=e.r*q[j]-drive;
+            }else r[2*n+j]=e.r*q[j]+e.l/dt*(q[j]-pq[j])-dp;
         }
         return r;
     }
@@ -265,6 +278,10 @@ struct BeFieldWindow{
                 const auto [a,b]=edges[j];const auto& z=cfg.branches[j];
                 const double inertia=z.l/dt;
                 native_q[j]=(cur[a]-cur[b]+inertia*next.q[j])/(z.r+inertia);
+                if(z.valve){
+                    native_q[j]=std::max(0.,native_q[j]);
+                    if(native_q[j]>0.&&q[j]<0.)throw TrialFailure("Expanded BE negative conducting diode flow");
+                }
                 if(!std::isfinite(native_q[j])||std::abs(q[j]-native_q[j])>1e-8+1e-10*std::abs(native_q[j]))
                     throw TrialFailure("Expanded BE branch momentum parity failed");
             }
@@ -281,6 +298,11 @@ struct BeFieldWindow{
                     throw TrialFailure("Expanded BE native storage or nodal residual parity failed");
             }
             next.p.assign(cur,cur+n);next.v.assign(v,v+n);next.q.assign(q,q+m);
+            // Native restart rejects even a roundoff-sized negative diode flow.
+            // Closed branches have an exact algebraic zero; never retain a
+            // negative or nonzero closed-valve Newton residual in history.
+            for(std::size_t j=0;j<m;++j)
+                if(cfg.branches[j].valve&&native_q[j]==0.)next.q[j]=0.;
         }
         return next;
     }
@@ -399,7 +421,7 @@ Vector Cardio0DAdapter::advance_waveform(double t,double h,const PressureWavefor
     state_=std::move(next_state);cfg_=std::move(cfg);external_=external;time_=end;
     return vol;
 }
-bool Cardio0DAdapter::supports_linear_be() const noexcept {
+bool Cardio0DAdapter::supports_full_field_be() const noexcept {
     using eon::cardio::Activation;
     if(cfg_.rk4||!cfg_.hearts.empty()||!cfg_.diaphragms.empty()||!cfg_.coronary.empty())return false;
     for(const auto& n:cfg_.nodes){
@@ -407,8 +429,13 @@ bool Cardio0DAdapter::supports_linear_be() const noexcept {
         if(n.slope!=0.||n.beta!=0.||n.ea!=0.||n.pactive!=0.)return false;
     }
     for(const auto& b:cfg_.branches)
-        if(b.valve||b.k!=0.||b.cq!=0.||b.kp!=0.||b.dynamic_valve||b.bed)return false;
+        if(b.k!=0.||b.cq!=0.||b.kp!=0.||b.dynamic_valve||b.bed||
+           (b.valve&&(b.l!=0.||!(b.r>0.))))return false;
     return true;
+}
+bool Cardio0DAdapter::supports_linear_be() const noexcept {
+    return supports_full_field_be()&&std::none_of(cfg_.branches.begin(),cfg_.branches.end(),
+        [](const auto& b){return b.valve;});
 }
 linearization::DomainBlock Cardio0DAdapter::linearize_be(double t,double h,const Vector& x,const Vector& p) const {
     using eon::cardio::Activation;
@@ -450,8 +477,8 @@ FullFieldErrorState Cardio0DAdapter::accepted_error_state()const{
     return out;
 }
 FullFieldInitial Cardio0DAdapter::field_initial(double t,double h)const{
-    if(!supports_linear_be()||t!=time_)
-        throw std::invalid_argument("Full-field native 0D requires passive linear BE");
+    if(!supports_full_field_be()||t!=time_)
+        throw std::invalid_argument("Full-field native 0D requires passive BE with supported static branches");
     const auto steps=grid(t,h,max_h_);const auto width=be_window_width(cfg_,steps);
     FullFieldInitial out;out.state.reserve(width*steps.count);
     for(std::size_t k=0;k<steps.count;++k){
@@ -468,12 +495,12 @@ linearization::DomainActions Cardio0DAdapter::field_linearization(double t,doubl
        (w.kind==Waveform::held&&w.start_pa!=w.end_pa))
         throw std::invalid_argument("Invalid native 0D full-field waveform");
     linearization::finite_vector(w.start_pa,"Nonfinite native 0D start pressure");
-    if(!supports_linear_be()||t!=time_)throw std::invalid_argument("Expanded BE physics or clock");
+    if(!supports_full_field_be()||t!=time_)throw std::invalid_argument("Expanded BE physics or clock");
     const auto steps=grid(t,h,max_h_);
     // Preserve the explicit one-substep nodal-only API for existing callers.
     if(steps.count==1&&x.size()==state_.p.size())
         return linearization::make_dense_actions(linearize_be(t,h,x,w.end_pa));
-    const auto b=std::make_shared<BeFieldWindow>(cfg_,state_,ports_,crossings_,other_crossings_,supplied_,steps,w);
+    const auto b=std::make_shared<BeFieldWindow>(cfg_,state_,ports_,crossings_,other_crossings_,supplied_,steps,w,x);
     linearization::DomainActions a;
     a.residual=b->evaluate(x,false);a.volume=b->exchange(x);
     a.A=[b](const Vector& z){return b->evaluate(z,true);};
@@ -484,10 +511,10 @@ linearization::DomainActions Cardio0DAdapter::field_linearization(double t,doubl
     return a;
 }
 Vector Cardio0DAdapter::accept_field(double t,double h,const Vector& x,const PressureWaveform& w){
-    if(!supports_linear_be()||t!=time_)throw std::invalid_argument("Expanded BE acceptance physics or clock");
+    if(!supports_full_field_be()||t!=time_)throw std::invalid_argument("Expanded BE acceptance physics or clock");
     const auto window=grid(t,h,max_h_);
     if(window.count!=1||x.size()!=state_.p.size()){
-        const BeFieldWindow b(cfg_,state_,ports_,crossings_,other_crossings_,supplied_,window,w);
+        const BeFieldWindow b(cfg_,state_,ports_,crossings_,other_crossings_,supplied_,window,w,x);
         auto next=b.accepted(x);const auto v=b.exchange(x);
         const double external=external_+b.external_increment(x);
         if(!std::isfinite(external))throw TrialFailure("Nonfinite expanded BE external supply");
