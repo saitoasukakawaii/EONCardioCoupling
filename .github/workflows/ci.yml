@@ -82,6 +82,8 @@ jobs:
             build-native/native_y_rcr.csv
             build-native/native_y_rcr_audit.json
             build-native/native_y_multirate.csv
+            build-native/native_y_multirate.csv.ports.csv
+            build-native/native_y_multirate.csv.cells.csv
             build-native/native_y_multirate_audit.json
             build-native/native_closed_loop.csv
             build-native/native_closed_loop.json
