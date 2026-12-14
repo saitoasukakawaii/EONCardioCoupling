@@ -48,6 +48,16 @@ int main(int argc,char** argv){
             const auto before=reference->checkpoint();
             const Vector p{.2,.1};const double h=.004;
             auto e=reference->evaluate_fields(0.,h,p);
+            require(!e.convergence,"default field probe must not run convergence gate");
+            const auto predictor=reference->evaluate_fields(0.,h,p,e.state,true);
+            require(predictor.convergence&&!predictor.convergence->passed,
+                    "loaded initial predictor must not pass native convergence");
+            for(const auto& field:predictor.convergence->fields){
+                require(field.rms==field.initial_rms&&
+                        field.limit==field.tolerance.absolute_tolerance+
+                            field.tolerance.relative_tolerance*field.initial_rms,
+                        "native field acceptance baseline");
+            }
             const auto n=e.state.size();
             require(n>0&&e.A.size()==n&&e.B.size()==n&&e.C.size()==2&&e.D.size()==2&&
                     e.field_kinds.size()==n,"native arbitrary field probe shape");
@@ -212,6 +222,37 @@ int main(int argc,char** argv){
             const auto volume=candidate->advance_waveform(time,h,w);
             const auto J=candidate->trial_volume_jacobian();
             const auto& native=dynamic_cast<const EonSimFsiAdapter&>(*candidate);
+            if(mode=="be"&&size==1){
+                // Read the already solved endpoint from the next window's
+                // accepted predictor, then audit it against the OLD history.
+                // This never reruns the native nonlinear solve.
+                const auto saved=reference->checkpoint();
+                const auto candidate_saved=native.checkpoint();
+                const auto endpoint=native.evaluate_fields(time+h,h,p).state;
+                const auto checked=reference->evaluate_fields(time,h,p,endpoint,true);
+                require(checked.convergence&&checked.convergence->passed,
+                        "native solved endpoint failed external field gate");
+                for(std::size_t k=0;k<volume.size();++k)
+                    require(std::abs(checked.inward_volume_m3[k]-volume[k])<=
+                        1e-12+1e-8*std::abs(volume[k]),"external gate endpoint exchange parity");
+                for(const auto& field:checked.convergence->fields){
+                    using Kind=eonsim::FsiExternalFieldKind;
+                    const auto kind=field.name=="velocity"?Kind::fluid_velocity:
+                        field.name=="pressure"?Kind::fluid_pressure:
+                        field.name=="mesh"?Kind::mesh_displacement:Kind::solid_velocity;
+                    double norm=0.;std::size_t count=0;
+                    for(std::size_t i=0;i<checked.residual.size();++i)
+                        if(checked.field_kinds[i]==kind){
+                            norm=std::hypot(norm,checked.residual[i]/field.tolerance.residual_scale);++count;
+                        }
+                    const double rms=count?norm/std::sqrt(double(count)):0.;
+                    require(count==static_cast<std::size_t>(field.equation_rows)&&
+                            std::abs(rms-field.rms)<=1e-13+1e-6*std::max(rms,field.rms),
+                            "independent native field RMS audit");
+                }
+                require(reference->checkpoint()==saved&&native.checkpoint()==candidate_saved,
+                        "native convergence probe changed accepted generation");
+            }
             require(J.size()==2&&J[0].size()==2&&J[1].size()==2,"exact native response shape");
             require(J[0][0]>0&&J[1][1]>0&&std::abs(J[0][1])>1e-10&&std::abs(J[1][0])>1e-10,
                     "exact native cross-port response");

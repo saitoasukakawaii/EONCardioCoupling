@@ -53,7 +53,9 @@ public:
     // independent field coordinates. Empty state selects accepted history.
     // No inner solve, no new checkpoint generation, no committed mutation.
     eonsim::FsiExternalFieldEvaluation evaluate_fields(double t,double h,const Vector& pressure_pa,
-        const Vector& state={}) const;
+        const Vector& state={},bool assess_convergence=false) const;
+    // When requested, convergence uses native SolverConfig and accepted-field
+    // predictor at the same prescribed pressure. No physical-step acceptance.
     // Frozen exact A/B/C/D products, with their candidate and clock.
     // Owns the dense reference data; deliberately provides no solve_A.
     // Same limitations as evaluate_fields; not a FullFieldModel.
