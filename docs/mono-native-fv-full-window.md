@@ -34,3 +34,5 @@ without the new optional overlay. The new mode does not yet cover
 native venous/multi-vessel junction states or variable/adaptive clock
 unknowns; they remain supported only by existing condensed paths.
 CI pending.
+
+Native CI adds off-solution centered A/B/C/D audits, chronological inverse, refused unconverged acceptance, and actual passive 0D/arterial 1D simultaneous windows (elastic and viscoelastic). Compare every intermediate A/Q and cumulative exchange with original native trialStep on the identical fixed grid, 0D accepted p/v/q against original native stepping, and verify the committed 1D fields are the actual globally solved fields. Checkpoint and conservation checks included.
