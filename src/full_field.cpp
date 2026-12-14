@@ -306,18 +306,36 @@ FullFieldReport FullFieldCoupler::step(double h,const FullFieldOptions& o){
     for(std::size_t iter=0;;++iter){
         if(e.accepted){
             std::vector<std::unique_ptr<Model>> accepted;
+            std::vector<Vector> committed_volume;
+            Vector committed_balance(p.size(),0.),committed_magnitude(p.size(),0.);
             for(std::size_t k=0;k<models_.size();++k){
                 auto copy=models_[k]->clone();auto* full=dynamic_cast<FullFieldModel*>(copy.get());
                 if(!full||full->port_count()!=map_[k].size())throw std::logic_error("Full-field clone contract");
                 const auto v=full->accept_field(time_,h,state[k],wave(k,p));
                 if(v.size()!=e.v[k].size())throw std::logic_error("Full-field accepted exchange shape");
-                for(std::size_t j=0;j<v.size();++j)
+                for(std::size_t j=0;j<v.size();++j){
                     if(!std::isfinite(v[j])||std::abs(v[j]-e.v[k][j])>1e-16+1e-10*std::abs(e.v[k][j]))
                         throw TrialFailure("Full-field accepted exchange differs from residual");
-                full->validate_checkpoint_time(end);accepted.push_back(std::move(copy));
+                    const auto junction=map_[k][j];
+                    committed_balance[junction]+=v[j];
+                    committed_magnitude[junction]+=std::abs(v[j]);
+                }
+                full->validate_checkpoint_time(end);
+                committed_volume.push_back(v);accepted.push_back(std::move(copy));
             }
-            report.pressure_pa=p;report.field_state=state;report.inward_volume_m3=e.v;
-            report.junction_volume_residual_m3=e.balance;report.max_scaled_internal_residual=e.internal;
+            // Per-port agreement with the trial residual alone does not imply
+            // conservation at the requested junction tolerance. Audit the
+            // actual accepted-clone ledger before modifying the owned state.
+            for(std::size_t j=0;j<p.size();++j){
+                const double tol=atol+o.rel_flow_tol*committed_magnitude[j];
+                if(!std::isfinite(committed_magnitude[j])||!std::isfinite(tol)||
+                   !std::isfinite(committed_balance[j])||std::abs(committed_balance[j])>tol)
+                    throw TrialFailure("Full-field committed junction balance above tolerance");
+            }
+            report.pressure_pa=p;report.field_state=state;
+            report.inward_volume_m3=std::move(committed_volume);
+            report.junction_volume_residual_m3=std::move(committed_balance);
+            report.max_scaled_internal_residual=e.internal;
             report.newton_iterations=iter;
             models_.swap(accepted);pressure_.swap(p);time_=end;return report;
         }
