@@ -45,7 +45,7 @@ diff --git a/include/eonsim/config.hpp b/include/eonsim/config.hpp
 diff --git a/include/eonsim/fsi.hpp b/include/eonsim/fsi.hpp
 --- a/include/eonsim/fsi.hpp
 +++ b/include/eonsim/fsi.hpp
-@@ -31,11 +31,50 @@
+@@ -31,11 +31,52 @@
      double capacitor_rate(double outlet_pressure) const { return static_cast<double>(rate_offset+rate_impedance*flow(outlet_pressure)); }
  };
  
@@ -78,8 +78,10 @@ diff --git a/include/eonsim/fsi.hpp b/include/eonsim/fsi.hpp
 +// Read-only native full-field reference at an arbitrary trial state.
 +// Single-rank, fixed ports, backward Euler; native reduced coordinates.
 +// A=dF/dx, B=dF/dp, C=dV_in/dx, D=dV_in/dp at fixed x.
++enum class FsiExternalFieldKind { fluid_velocity,fluid_pressure,mesh_displacement,solid_velocity };
 +struct FsiExternalFieldEvaluation {
 +    std::vector<double> state,residual,inward_volume_m3;
++    std::vector<FsiExternalFieldKind> field_kinds; // native independent storage order
 +    std::vector<std::vector<double>> A,B,C,D;
 +    int accepted_step=0; double start_s=0.,dt_s=0.;
 +};
@@ -455,7 +457,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
          const double integration_dt=alpha_step?fluid_map.effective_dt():derivative.effective_dt;
          const double stabilization_dt=f.stabilization_time_scale.value_or(f.regular_tet_stabilization?dt:integration_dt);
          const double solid_dt=alpha_step?solid_map.effective_dt():derivative.effective_dt;
-@@ -617,6 +840,68 @@
+@@ -617,6 +840,86 @@
 +
 +        // Evaluate the actual native stage before any inner SNES solve. The
 +        // accepted checkpoint and physical histories are read-only; no output
@@ -467,6 +469,24 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
 +            if(e.state.size()!=n||!std::all_of(e.state.begin(),e.state.end(),[](double x){return std::isfinite(x);}))
 +                throw std::invalid_argument("Invalid native field probe candidate");
 +            e.accepted_step=clock.step;e.start_s=clock.time;e.dt_s=dt;
++            // Use canonical independent keys, not physical slots (which may alias).
++            if(layout.owned_semantics.size()!=n)
++                throw std::runtime_error("Native field semantics shape mismatch");
++            e.field_kinds.clear();e.field_kinds.reserve(n);
++            for(const auto& key:layout.owned_semantics){
++                using K=FsiExternalFieldKind;
++                if(key.kind!=DofEntity::vertex||key.mode!=0||key.space!=1)
++                    throw std::runtime_error("Unsupported native field entity");
++                if(key.domain==DofDomain::fluid&&key.quantity==DofQuantity::velocity&&key.component<3)
++                    e.field_kinds.push_back(K::fluid_velocity);
++                else if(key.domain==DofDomain::fluid&&key.quantity==DofQuantity::pressure&&key.component==0)
++                    e.field_kinds.push_back(K::fluid_pressure);
++                else if(key.domain==DofDomain::mesh&&key.quantity==DofQuantity::displacement&&key.component<3)
++                    e.field_kinds.push_back(K::mesh_displacement);
++                else if(key.domain==DofDomain::solid&&key.quantity==DofQuantity::velocity&&key.component<3)
++                    e.field_kinds.push_back(K::solid_velocity);
++                else throw std::runtime_error("Unsupported native independent field kind");
++            }
 +            e.residual.assign(n,0.);e.inward_volume_m3.assign(m,0.);
 +            e.A.assign(n,std::vector<double>(n));e.B.assign(n,std::vector<double>(m));
 +            e.C.assign(m,std::vector<double>(n));e.D.assign(m,std::vector<double>(m));
@@ -524,7 +544,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
          };
          NonlinearAssemblyPhases phases;
          phases.step=step;
-@@ -833,6 +1118,291 @@
+@@ -833,6 +1136,291 @@
                  for(double value:support_history) if(!std::isfinite(value))
                      throw std::runtime_error("Nonfinite FSI wall support history");
              }
@@ -816,7 +836,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
              body_power=Elastic?global[3]:(trial.balance+trial.fluid_force)*solved.values[reduced.body_local];
          } catch(const StepRejected& error) {
              clock.reject(error.what());
-@@ -841,6 +1411,7 @@
+@@ -841,6 +1429,7 @@
          }
          // No retry scope spans a commit, checkpoint or output publication.
          trial.commit(accepted_state,clock,next_reduced,next_physical,rcr_trial.state);
@@ -824,7 +844,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
          result.fluid_force=trial.fluid_force;
          result.balance=trial.balance;
          result.position=trial.position;
-@@ -935,6 +1506,9 @@
+@@ -935,6 +1524,9 @@
          if(history.is_open()) history.close();
          if(pressure_history.is_open()) pressure_history.close();
      });
@@ -834,7 +854,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
      if(snapshot_step!=clock.step) output_stage(comm,"final snapshot",snapshot);
      return result;
  }
-@@ -942,4 +1516,73 @@
+@@ -942,4 +1534,73 @@
  {
      return config.fsi.elastic?solve_fsi_impl<true>(comm,mesh,config):solve_fsi_impl<false>(comm,mesh,config);
  }
