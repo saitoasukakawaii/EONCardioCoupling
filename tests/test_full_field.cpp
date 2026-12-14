@@ -51,6 +51,7 @@ public:
         s>>std::ws;if(!s.eof())throw std::invalid_argument("Storage checkpoint trailing");
         x_=x;time_=t;
     }
+    FullFieldErrorState accepted_error_state()const override{return {{x_},{1.}};}
     double x()const{return x_;}
 };
 FullFieldCoupler make(bool fail=false,double max_h=1.,bool swapped=false){
@@ -160,8 +161,39 @@ void test_restart_retry(){
     try{no_checkpoint.save_checkpoint(sink);}catch(const std::logic_error&){unavailable=true;}
     require(unavailable&&sink.str().empty(),"Unsupported backend must not publish partial checkpoint");
 }
+void test_adaptive(){
+    FullFieldOptions o;o.internal_tol=1e-11;o.abs_flow_tol=1e-14;
+    o.pressure_scale_pa=100.;o.flow_scale_m3_s=1e-5;
+    FullFieldAdaptiveOptions a;
+    // Deliberately loose pressure and exchange tolerances, so the field
+    // observable alone controls the accepted step.
+    a.pressure_abs_pa=1e6;a.pressure_rel=0.;a.volume_abs_m3=1.;a.volume_rel=0.;
+    a.field_abs_scaled=2e-5;a.field_rel=0.;
+    auto c=make();const auto before=checkpoint(c);
+    const auto r=c.step_adaptive(.08,.000625,o,a);
+    require(r.adaptive&&r.rejected_steps>0&&r.estimated_field_error<=1.&&
+            r.midpoint_s>0.&&r.midpoint_s<r.end_s,"Adaptive field error gate not exercised");
+    auto direct=make();auto f=direct.step(r.midpoint_s,o);
+    auto g=direct.step(r.end_s-r.midpoint_s,o);
+    require(checkpoint(c)==checkpoint(direct),"Adaptive commit must be the two-half trajectory");
+    require(r.first_half_field_state==f.field_state&&r.field_state==g.field_state,
+            "Adaptive report lost half-window field layouts");
+    for(std::size_t i=0;i<r.inward_volume_m3.size();++i)
+        for(std::size_t j=0;j<r.inward_volume_m3[i].size();++j)
+            near(r.inward_volume_m3[i][j],f.inward_volume_m3[i][j]+g.inward_volume_m3[i][j],0.);
+    auto coarse=make();coarse.step(r.end_s,o);
+    double independent=0.;
+    for(std::size_t i=0;i<2;++i)
+        independent=std::max(independent,std::abs(static_cast<const Storage&>(coarse.model(i)).x()-
+            static_cast<const Storage&>(direct.model(i)).x())/a.field_abs_scaled);
+    near(r.estimated_field_error,independent,1e-12);
+    auto failure=make();a.field_abs_scaled=1e-16;a.max_retries=0;
+    bool refused=false;try{failure.step_adaptive(.08,.08,o,a);}catch(const TrialFailure&){refused=true;}
+    require(refused&&checkpoint(failure)==before,"Rejected adaptive window changed accepted history");
+}
 int main()try{
     test_committed_ledger();
+    test_adaptive();
     test_restart_retry();
     // A=0 (cannot condense) but the full two-by-two system is invertible.
     li::DomainActions a,b;

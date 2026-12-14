@@ -329,6 +329,20 @@ Vector Cardio1DAdapter::advance(double t,double h,const Vector& p) {
       catch(const std::runtime_error& e) {net_->rollback();throw TrialFailure(std::string("1D integration failed: ")+e.what());}
       catch(...) {net_->rollback();throw;}
 }
+FullFieldErrorState Cardio1DAdapter::accepted_error_state()const{
+    FullFieldErrorState out;
+    for(const auto& f:net_->committedFields()){
+        if(f.area.empty()||f.flow.size()!=f.area.size())
+            throw std::logic_error("Invalid native accepted FV field shape");
+        out.values.insert(out.values.end(),f.area.begin(),f.area.end());
+        out.values.insert(out.values.end(),f.flow.begin(),f.flow.end());
+        for(int component=0;component<2;++component)
+            for(double area:f.area)out.scale.push_back(std::max(1e-12,area));
+    }
+    // previousArea is history at the preceding native substep, not an
+    // endpoint observable at the same physical time for two different grids.
+    return out;
+}
 FullFieldInitial Cardio1DAdapter::field_initial(double t,double h)const{
     const auto g=fixed_grid(*net_,t,h,cfl_,max_substeps_);const auto f=flatten(*net_);
     FullFieldInitial r;

@@ -41,6 +41,7 @@ public:
     std::size_t last_native_substeps() const noexcept {return last_substeps_;}
     // Fixed initial-CFL grid, one arterial vessel; state [A,Q] per substep.
     FullFieldInitial field_initial(double t,double h)const override;
+    FullFieldErrorState accepted_error_state()const override;
     linearization::DomainActions field_linearization(double t,double h,const Vector& x,const PressureWaveform&)const override;
     Vector accept_field(double t,double h,const Vector& x,const PressureWaveform&)override;
     std::string checkpoint() const override;
