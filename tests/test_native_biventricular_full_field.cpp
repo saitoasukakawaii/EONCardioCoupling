@@ -1,4 +1,5 @@
 #include "native_fixture.hpp"
+#include "native_phase_grid.hpp"
 #include <array>
 #include <locale>
 #include <sstream>
@@ -80,6 +81,7 @@ int main(int argc,char** argv)try{
     zraw<<"phase,k,domain,kind,index,x0,y0,x1,y1,xr,yr\n";
     fraw<<"phase,k,vessel,cell,a0,q0,a1,q1,ar,qr\n";
 
+    std::cout<<"Native indexed phase-grid self-test: "<<native_phase_grid::self_test()<<" steps passed\n";
     auto seed=make_coupler();
     Options ro;ro.abs_flow_tol=1e-13;ro.rel_flow_tol=1e-9;ro.flow_scale_m3_s=1e-5;
     FullFieldOptions fo;fo.abs_flow_tol=ro.abs_flow_tol;fo.rel_flow_tol=ro.rel_flow_tol;
@@ -90,10 +92,18 @@ int main(int argc,char** argv)try{
         // One reduced predecessor trajectory, sampled at fixed cardiac phases.
         // Full-field branches are distinct bounded segments, not an entire beat.
         ro.waveform=Waveform::held;
-        while(seed.time_s()<phases[phase]){
-            const double h=std::min(.0004,phases[phase]-seed.time_s());
-            const auto r=seed.step_with_retry(h,std::min(h,1e-9),ro,18);
-            require(++warm_steps<10000&&r.end_s<=phases[phase],"phase predecessor advancement");
+        // Nominal accumulation (200 * .0004) can leave a ~2.64e-16 s
+        // remainder at .08 s. Never pass that interval to native BE.
+        const auto grid=native_phase_grid::targets(seed.time_s(),phases[phase],.0004,1e-9);
+        for(double target:grid){
+            while(seed.time_s()<target){
+                const double t=seed.time_s(),h=target-t;
+                require(h>=1e-9,"microscopic remainder after phase retry");
+                const auto r=seed.step_with_retry(h,1e-9,ro,18);
+                require(++warm_steps<10000&&r.start_s==t&&r.end_s>t&&r.end_s<=target&&
+                        seed.time_s()==r.end_s,"phase predecessor advancement");
+            }
+            require(seed.time_s()==target,"indexed phase endpoint");
         }
         require(seed.time_s()==phases[phase],"phase predecessor clock");
         FullFieldCoupler full(models(seed),joints(seed.pressure_pa()),seed.time_s());
