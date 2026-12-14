@@ -258,7 +258,7 @@ Vector EonSimFsiAdapter::advance_waveform(double t,double h,const PressureWavefo
     trial_pc_calls_=r.external_tangent_pc_calls;trial_iterations_=r.external_tangent_iterations;
     return v;
 }
-eonsim::FsiExternalFieldEvaluation EonSimFsiAdapter::evaluate_fields(double t,double h,const Vector& p,const Vector& state)const{
+eonsim::FsiExternalFieldEvaluation EonSimFsiAdapter::evaluate_fields(double t,double h,const Vector& p,const Vector& state,bool assess_convergence)const{
     const auto& c=*ctx_;
     const auto finite=[](const Vector& v){
         return std::all_of(v.begin(),v.end(),[](double x){return std::isfinite(x);});
@@ -280,7 +280,7 @@ eonsim::FsiExternalFieldEvaluation EonSimFsiAdapter::evaluate_fields(double t,do
     // the normal solve, time acceptance and checkpoint/output publication.
     cfg.checkpoint=c.root/"full-field-probe-never-write";
     cfg.output=c.root/"full-field-probe-never-write.vtu";
-    auto e=eonsim::evaluate_fsi_external_fields(c.comm,*c.mesh,cfg,state);
+    auto e=eonsim::evaluate_fsi_external_fields(c.comm,*c.mesh,cfg,state,assess_convergence);
     const auto n=e.state.size(),m=p.size();
     const auto shape=[&](const Matrix& a,std::size_t rows,std::size_t cols){
         return a.size()==rows&&std::all_of(a.begin(),a.end(),[&](const Vector& row){
@@ -300,6 +300,26 @@ eonsim::FsiExternalFieldEvaluation EonSimFsiAdapter::evaluate_fields(double t,do
        !finite(e.state)||!finite(e.residual)||!finite(e.inward_volume_m3)||
        !shape(e.A,n,n)||!shape(e.B,n,m)||!shape(e.C,m,n)||!shape(e.D,m,m))
         throw std::runtime_error("Invalid native full-field probe receipt");
+    if(bool(e.convergence)!=assess_convergence)
+        throw std::runtime_error("Missing or unexpected native convergence receipt");
+    if(e.convergence){
+        const auto& gate=*e.convergence;
+        std::size_t rows=0;
+        bool passed=true;
+        std::set<std::string> names;
+        for(const auto& field:gate.fields){
+            if(!names.insert(field.name).second||field.equation_rows<0||
+               field.constraint_rows!=0||!std::isfinite(field.initial_rms)||field.initial_rms<0.||
+               !std::isfinite(field.rms)||field.rms<0.||!std::isfinite(field.limit)||field.limit<=0.||
+               field.constraint_max!=0.)
+                throw std::runtime_error("Invalid native convergence field receipt");
+            rows+=static_cast<std::size_t>(field.equation_rows);
+            passed=passed&&field.rms<=field.limit;
+        }
+        if(names!=std::set<std::string>{"velocity","pressure","mesh","structure"}||
+           rows!=n||passed!=gate.passed)
+            throw std::runtime_error("Invalid native convergence partition or verdict");
+    }
     return e;
 }
 NativeFsiFieldActions EonSimFsiAdapter::evaluate_field_actions(double t,double h,const Vector& p,const Vector& state)const{

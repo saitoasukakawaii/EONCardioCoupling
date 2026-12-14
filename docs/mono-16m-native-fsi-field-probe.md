@@ -56,6 +56,28 @@ A/B/C/D; it is not a native convergence or acceptance criterion.
 Tests use distinguishable artificial scales, reject invalid input and
 verify native storage ordering on the initial and restarted stages.
 
+### MONO-17c: native residual convergence gate
+
+The optional final argument to `evaluate_fields` enables an independent
+residual-only replay of both the accepted predictor and the candidate,
+at the same fixed prescribed port pressures and frozen predecessor. The
+overlay invokes EONSim's actual `FieldAcceptance` implementation with
+the native layout and `SolverConfig`, including field-specific scales
+and tolerances. Each field uses scaled RMS and the original native limit
+`atol + rtol * initial_rms`. Fixed/aliased DOFs are eliminated, not
+included as extra rows. The returned optional receipt has the native
+field counts, norms, limits and a collective pass flag.
+
+This check is a local final residual gate at the requested pressure,
+not a changing merit function for the outer Newton iteration. Outer
+scales from MONO-17b remain fixed through its line search. It does not
+commit fields or authorize publication and does not replace the global
+junction balance, native geometry/energy audits or checkpoint protocol.
+The default probe performs no extra residual replay. Tests reject the
+loaded predictor and recheck already-solved BE endpoints against old
+history at initial and restart steps, independently audit RMS and
+exchange parity, and check that both checkpoint descriptors are unchanged.
+
 The existing single-rank BE tangent test now checks off-root centered
 directional A/C, independent pressure perturbations B/D, and no
 checkpoint publication. This does NOT constitute the 0D-1D-3D full-field
