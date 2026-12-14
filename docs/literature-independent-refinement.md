@@ -86,3 +86,48 @@ phase. Additional fault cases cover duplicate root/nested JSON keys, boolean
 schema, NaN, absolute/traversing/escaping paths, noncanonical digests, aliased
 inputs, input/output collision and atomic receipt replacement. The dedicated
 CI job runs the comparator tests and current verifier self-test. No original paper data or native literature reproduction is claimed.
+
+
+### COUPLE-VAL-09d: native run evidence (schema 2)
+
+Schema 1 remains a waveform-only audit for legacy and manufactured archives.
+Use schema 2 for a new native 0D–1D literature reproduction. In addition to
+all schema 1 fields, supply `source_revisions` with exactly the three full
+lowercase commit SHAs `coupling`, `cardio0d` and `cardio1d`; the coupling SHA
+must equal `solver_revision`. Record any source overlays, build options,
+executable identity and runtime invocation in the retained effective
+configuration or execution log, rather than silently substituting a solver.
+
+Each of the five run objects must additionally include:
+
+```json
+"native_evidence": {
+  "effective_configuration": {"file": "fine/effective-config.json", "sha256": "<actual SHA-256>"},
+  "mesh": {"file": "fine/mesh.dat", "sha256": "<actual SHA-256>"},
+  "execution_log": {"file": "fine/run.log", "sha256": "<actual SHA-256>"},
+  "exit_code": 0
+}
+```
+
+The example paths and digests are placeholders, not a completed benchmark.
+The effective configuration must include all runtime overrides (in particular
+mesh, timestep and integration settings), and distinguish each of the five
+runs. Preserve the actual mesh definition used, not a label or invented
+surrogate. The space sweep requires three distinct mesh-content hashes; the
+time sweep must use the exact fine mesh bytes. Shared fine-mesh files are
+allowed across time levels. A per-run configuration or log cannot alias
+another evidence role; all native evidence must be nonempty, bound by its
+actual hash, and protected from receipt overwrite. A declared nonzero or
+non-integer exit code is rejected. The schema 2 audit reports the bound source
+revisions and hashes for each native run.
+
+This is an additional archival integrity gate, not an executable attestation.
+It does not parse arbitrary upstream mesh/configuration/log formats, verify the
+actual number of cells or integration substeps, authenticate Git objects, or
+prove that the declared exit code and waveforms came from the executable.
+An independent reviewer must verify those items against the original source
+and run records. A schema 1 pass must not be promoted to a schema 2 pass.
+No manufactured archive constitutes a native or published validation result.
+The self-test covers schema 2 success, bad exits, revision disagreement, wrong
+mesh sharing, configuration reuse, aliased or empty logs, tampering and output
+collisions, alongside the existing schema 1 regression cases.
