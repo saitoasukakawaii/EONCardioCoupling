@@ -323,7 +323,8 @@ void active_elastance_beat(bool valve){
         const auto actual=z.accept_field(t,h,x,w);
         if(widx==200){
             replay->restore_checkpoint(before);
-            require(replay->accept_field(t,h,x,w)==actual&&replay->checkpoint()==z.checkpoint(),"active phase-wrap checkpoint replay");
+            auto& restored=dynamic_cast<Cardio0DAdapter&>(*replay);
+            require(restored.accept_field(t,h,x,w)==actual&&restored.checkpoint()==z.checkpoint(),"active phase-wrap checkpoint replay");
         }
         for(std::size_t j=0;j<2;++j)near(actual[j],exchange[j],1e-15,1e-8,"active accepted volume exchange");
         for(const auto member:{&State::p,&State::v,&State::q})
