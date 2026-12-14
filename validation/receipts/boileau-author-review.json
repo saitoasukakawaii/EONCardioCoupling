@@ -1,0 +1,224 @@
+{
+  "archive_sha256": "25fd615a0ef540d081328c760b1d2fe059f932816ac6a94eb16372c462404e5b",
+  "artifact_id": 16745860186,
+  "cases": {
+    "2": {
+      "inlet": {
+        "endpoint_difference_m3_s": 1.6940658945086007e-21,
+        "max_m3_s": 1.33036700677636e-05,
+        "member_sha256": "76024b19a6e1f1803625c8c38a7d1cb4d6425be62d36a446be534a2d5fe5b782",
+        "min_m3_s": 3.7953148706123695e-06,
+        "samples": 10001,
+        "volume_m3_per_beat": 7.15e-06
+      },
+      "period_s": 1.1,
+      "phase_selection_matches_readme": true,
+      "readme_reported_interval_s": [
+        8.8,
+        9.9
+      ],
+      "readme_sha256": "363b85c4e00ee9d6a5958451d98d8d77a50cac7c51fc18df3a51a3dfa2c65133",
+      "references": {
+        "FVM.txt": {
+          "flow_endpoint_difference_m3_s": -8.883676904573276e-11,
+          "flow_range_m3_s": [
+            3.987190236698785e-06,
+            1.2185522118117227e-05
+          ],
+          "member_sha256": "8b84bcdbc91051950f2c88fd9bab665e61acbfc495d60845f3a9828e8b6e86fb",
+          "net_flow_m3_per_beat": 7.149999945988962e-06,
+          "phase_aligned_beat_index": 8,
+          "pressure_endpoint_difference_pa": -0.017421119056962198,
+          "pressure_range_pa": [
+            10939.3722590109,
+            16562.662665788317
+          ],
+          "registered_flow_rmse_limit_m3_s": 2.4371044236234457e-07,
+          "registered_pressure_rmse_limit_pa": 165.62662665788318,
+          "samples": 1101,
+          "selected_beat_s": [
+            8.8,
+            9.9
+          ],
+          "source_rows": 10000,
+          "source_time_s": [
+            0.0,
+            9.999
+          ]
+        }
+      }
+    },
+    "3": {
+      "inlet": {
+        "endpoint_difference_m3_s": -7.771527291058206e-20,
+        "max_m3_s": 0.0005091855048689369,
+        "member_sha256": "6f1bceebc6875f2e42014fa09c7824088b2e64a9f2426cfbb07182050ba563e0",
+        "min_m3_s": -5.3702325053881125e-05,
+        "samples": 10001,
+        "volume_m3_per_beat": 9.844617499999998e-05
+      },
+      "period_s": 0.955,
+      "phase_selection_matches_readme": false,
+      "readme_reported_interval_s": [
+        19.045,
+        20.0
+      ],
+      "readme_sha256": "1fc5c681651363d376801872362b16d2534d531b1529e2b78b2c72d9d9399f40",
+      "references": {
+        "FVM.txt": {
+          "flow_endpoint_difference_m3_s": -8.683636366324759e-10,
+          "flow_range_m3_s": [
+            -4.9652718834955114e-05,
+            0.00046328469704797024
+          ],
+          "member_sha256": "28eaafb04b7dcb5e208e8981a1735fcd64ef27881f9fea95a00adbbfe97c3eea",
+          "net_flow_m3_per_beat": 9.821201483503712e-05,
+          "phase_aligned_beat_index": 19,
+          "pressure_endpoint_difference_pa": -0.01974545453231258,
+          "pressure_range_pa": [
+            9610.349922600619,
+            16289.621418439716
+          ],
+          "registered_flow_rmse_limit_m3_s": 9.265693940959405e-06,
+          "registered_pressure_rmse_limit_pa": 162.89621418439717,
+          "samples": 956,
+          "selected_beat_s": [
+            18.145,
+            19.099999999999998
+          ],
+          "source_rows": 20000,
+          "source_time_s": [
+            0.0,
+            19.999
+          ]
+        }
+      }
+    },
+    "4": {
+      "inlet": {
+        "endpoint_difference_m3_s": -1.1858461261560205e-20,
+        "max_m3_s": 8.718997976063064e-05,
+        "member_sha256": "689f40f6eb9f0b1bd4d8cc443bfc90194bdf43a1f0008d71cb969284f2a3aac9",
+        "min_m3_s": -2.4200956586509296e-05,
+        "samples": 10001,
+        "volume_m3_per_beat": 8.783829999999998e-06
+      },
+      "period_s": 1.1,
+      "phase_selection_matches_readme": true,
+      "readme_reported_interval_s": [
+        28.6,
+        29.7
+      ],
+      "readme_sha256": "1fa7f7f095000c7283c0cc28d66cd479408cbc509a786dd1c7e8fa37f95d0754",
+      "references": {
+        "FVM_AortaMid.txt": {
+          "flow_endpoint_difference_m3_s": -3.0312753246005624e-09,
+          "flow_range_m3_s": [
+            -1.882270596059113e-05,
+            7.55322862e-05
+          ],
+          "member_sha256": "267cbb8f6c80ebd244a2112183c11877d26ac569f49dedf4d601bd674e200cfc",
+          "net_flow_m3_per_beat": 8.78453908701774e-06,
+          "phase_aligned_beat_index": 26,
+          "pressure_endpoint_difference_pa": -0.09735064936467097,
+          "pressure_range_pa": [
+            9362.447857819905,
+            16903.76425742574
+          ],
+          "registered_flow_rmse_limit_m3_s": 1.510645724e-06,
+          "registered_pressure_rmse_limit_pa": 169.0376425742574,
+          "samples": 1102,
+          "selected_beat_s": [
+            28.6,
+            29.700000000000003
+          ],
+          "source_rows": 30000,
+          "source_time_s": [
+            0.0,
+            29.999000000000002
+          ]
+        },
+        "FVM_IliacMid.txt": {
+          "flow_endpoint_difference_m3_s": 5.842857154286991e-11,
+          "flow_range_m3_s": [
+            -4.691585220588236e-06,
+            2.7182016599999995e-05
+          ],
+          "member_sha256": "57a0042f3f783a98850748cec6d711311616b4824d0467ced3467c77663ec332",
+          "net_flow_m3_per_beat": 4.392061519287313e-06,
+          "phase_aligned_beat_index": 26,
+          "pressure_endpoint_difference_pa": 0.008077922066149767,
+          "pressure_range_pa": [
+            9274.735914285713,
+            17040.167128712874
+          ],
+          "registered_flow_rmse_limit_m3_s": 5.43640332e-07,
+          "registered_pressure_rmse_limit_pa": 170.40167128712875,
+          "samples": 1102,
+          "selected_beat_s": [
+            28.6,
+            29.700000000000003
+          ],
+          "source_rows": 30000,
+          "source_time_s": [
+            0.0,
+            29.999000000000002
+          ]
+        }
+      }
+    }
+  },
+  "derived_sha256": "76c315faf227d456656ae6ceb22c1e0325cb008b56b9741bbfc94eb9e99c75bb",
+  "doi": "10.6084/m9.figshare.1586944.v1",
+  "license": "CC0",
+  "packages": {
+    "1": {
+      "exact_member_count": 13,
+      "publisher_md5": "3eddc3dfae6bca6baf270be8ce7a1a2d",
+      "sha256": "da31f4730aa3236e6dd3a686cc92a9bc19887807122b7b31f73c0ae695a2f86e",
+      "text_aggregate_sha256": "adfd5eb1b8837f342ef5627dac57ef5051f64f6f70eb323b0f493bdf2b6314ef",
+      "text_member_count": 12
+    },
+    "2": {
+      "exact_member_count": 9,
+      "publisher_md5": "6955f5e8a1e2ee317e175bf43c4f504d",
+      "sha256": "976c9f8575ca68ce68f3edf8c8fbfd2ea2db19158d87f43a12a731905f0c30c1",
+      "text_aggregate_sha256": "ab1dfeddca8370a4780acc55a502cc284e6d256a41e3869c3adb855dab0adf83",
+      "text_member_count": 8
+    },
+    "3": {
+      "exact_member_count": 9,
+      "publisher_md5": "7012c5630dbb42df709de9f4dc7998ef",
+      "sha256": "a7017509e77f6f744a9b6bc74ad8e0ec1f5b0944692050daaabc570ea2647c1c",
+      "text_aggregate_sha256": "98b305325f01bae0266e5c27b7ec3c8d5d1966f40bfd3ef01bdee861622f716f",
+      "text_member_count": 8
+    },
+    "4": {
+      "exact_member_count": 23,
+      "publisher_md5": "3aa33ac01be90746df8052989c7170f0",
+      "sha256": "31ee70091c8985089945e54ca9b31528ec4b35a1fde96188b008cdb1ba8f9699",
+      "text_aggregate_sha256": "087d8a8b6b3c3f4c159b60793bc552b9e3ee715b3aca477e3408dac274ad2cf5",
+      "text_member_count": 22
+    },
+    "5": {
+      "exact_member_count": 32,
+      "publisher_md5": "65ca4309561228e163e39df7ecb1ed1b",
+      "sha256": "164da61d81a290b0f70f35505053bf5208d064ab492a894c17db50e4294120ce",
+      "text_aggregate_sha256": "4147551d6daed96c79a4e9649e530b1506bdb61a5600a6e9a3479ef4ed6d7daf",
+      "text_member_count": 31
+    },
+    "6": {
+      "exact_member_count": 22,
+      "publisher_md5": "efc12fc1e155c781f32b6fc12aed9769",
+      "sha256": "d556b5d247e47db79707f5f3bd51934567f6d1b9f784e95d9774f0efb50c5723",
+      "text_aggregate_sha256": "2f3f4e19aa046437f32be028af8742250905379b78ae8ff8f6d8341e6471aa58",
+      "text_member_count": 20
+    }
+  },
+  "schema": 1,
+  "scope": "author byte identity and phase-aligned reference coverage only; no native numerical acceptance",
+  "source_head_sha": "9f197e18ace10ac8267f4372150fd36a5f387cc6",
+  "source_run_id": 49273332580,
+  "status": "pass",
+  "wiley_equivalence_scope": "recomputed text aggregate agrees with prior Wiley mapping receipt, not a new comparison with the unavailable original Wiley ZIP"
+}
