@@ -45,7 +45,7 @@ diff --git a/include/eonsim/config.hpp b/include/eonsim/config.hpp
 diff --git a/include/eonsim/fsi.hpp b/include/eonsim/fsi.hpp
 --- a/include/eonsim/fsi.hpp
 +++ b/include/eonsim/fsi.hpp
-@@ -31,11 +31,40 @@
+@@ -31,11 +31,50 @@
      double capacitor_rate(double outlet_pressure) const { return static_cast<double>(rate_offset+rate_impedance*flow(outlet_pressure)); }
  };
  
@@ -75,6 +75,16 @@ diff --git a/include/eonsim/fsi.hpp b/include/eonsim/fsi.hpp
  void write_fsi_fields(MPI_Comm comm,const std::filesystem::path& path,const FsiResult& result);
  /// collective；界面速度/位移被消元，网格界面测试行被丢弃；仅整体收敛后提交。
  FsiResult solve_fsi(MPI_Comm comm,const MeshPartition& mesh,const Config& config);
++// Read-only native full-field reference at an arbitrary trial state.
++// Single-rank, fixed ports, backward Euler; native reduced coordinates.
++// A=dF/dx, B=dF/dp, C=dV_in/dx, D=dV_in/dp at fixed x.
++struct FsiExternalFieldEvaluation {
++    std::vector<double> state,residual,inward_volume_m3;
++    std::vector<std::vector<double>> A,B,C,D;
++    int accepted_step=0; double start_s=0.,dt_s=0.;
++};
++FsiExternalFieldEvaluation evaluate_fsi_external_fields(MPI_Comm comm,const MeshPartition& mesh,
++    const Config& config,const std::vector<double>& state={});
 +/// Same native checkpoint signature used by an external pressure window.
 +/// Caller supplies the immutable base case and fixed tag, not a trial command.
 +std::uint64_t fsi_external_checkpoint_signature(const MeshPartition& mesh,const Config& config,int tag);
@@ -155,7 +165,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
  #include "fsi/assembly.hpp"
  #include "fsi/power_audit.hpp"
  #include "fsi/state.hpp"
-@@ -150,6 +153,13 @@
+@@ -150,12 +153,29 @@
  }
  } // namespace
  double fsi_pressure(const FsiConfig& config,double time) {
@@ -169,7 +179,24 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
      return config.pressure_time?config.pressure_time->value_at(config.pressure,time):config.pressure;
  }
  template<bool Elastic>
-@@ -169,6 +179,66 @@
+-FsiResult solve_fsi_impl(MPI_Comm comm,const MeshPartition& mesh,const Config& config)
++FsiResult solve_fsi_impl(MPI_Comm comm,const MeshPartition& mesh,const Config& config,
++    const std::vector<double>* field_state=nullptr,FsiExternalFieldEvaluation* field_eval=nullptr)
+ {
+     const auto execution=read_fsi_execution(comm,mesh,config);
++    if(field_eval){
++        int size=0;collective::check(comm,MPI_Comm_size(comm,&size));
++        if(size!=1||!Elastic||!config.fsi.external_window||
++           config.time_integration.scheme!=TimeScheme::backward_euler||
++           !config.fsi.external_normal_axes.empty()||config.inspect||
++           config.fsi.output_interval!=0||config.fsi.pressure_face_history||
++           execution.finite_difference||execution.weak_form_step!=0)
++            throw std::invalid_argument("Native field probe requires single-rank fixed-port BE with no output or FD");
++    }
+     if(config.inspect && !mesh.reference_projection)
+         throw std::runtime_error("FSI inspect requires the reference_projection interface");
+     const auto& f=config.fsi;
+@@ -169,6 +189,66 @@
      if(mesh.reference_projection&&(!Elastic||bdf2||alpha))throw std::runtime_error("Reference projection FSI requires elastic backward Euler");
      const bool dual=!f.domains.solid_mesh.empty();
      auto domains=f.domains;
@@ -236,16 +263,22 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
      if(f.inlet) {
          domains.fluid_constraints.push_back({f.inlet->tag,{0,1,2}});
          domains.mesh_constraints.push_back({f.inlet->tag,{0,1,2}});
-@@ -194,6 +264,8 @@
+@@ -194,6 +274,14 @@
      using Layout=CoupledLayout<Tet4Topology,Elastic>;
      constexpr int nc=Layout::components;
      const auto& layout=reduced.algebra;
 +    if(f.external_exact_port_tangent&&(layout.global<=0||layout.global>20000))
 +        throw std::invalid_argument("Exact external FSI tangent reference is limited to 20000 reduced DOFs");
++    if(field_eval&&(layout.global<=0||layout.global>2048||layout.owned!=layout.global||
++                   layout.local_to_global.size()!=static_cast<std::size_t>(layout.global)))
++        throw std::invalid_argument("Native dense field probe limited to 2048 independently owned DOFs");
++    if(field_eval)for(std::size_t j=0;j<layout.local_to_global.size();++j)
++        if(layout.local_to_global[j]!=static_cast<PetscInt>(j))
++            throw std::invalid_argument("Unexpected single-rank native field ordering");
      std::map<Tri3Topology::Nodal<LocalId>,int> boundary;
      output_stage(comm,"boundary validation",[&] {
          for(const auto& face:mesh.boundary) {
-@@ -327,8 +399,14 @@
+@@ -327,8 +415,14 @@
                  if(!fluid_cell.back()) continue;
                  const auto tag=std::find(pressure_tags.begin(),pressure_tags.end(),boundary_face->second);
                  if(tag==pressure_tags.end()) continue;
@@ -262,7 +295,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
                      pressure_faces.push_back({element,static_cast<std::size_t>(tag-pressure_tags.begin()),skip});
              }
              e.inlet_pressure=f.pressure;
-@@ -344,6 +422,46 @@
+@@ -344,6 +438,46 @@
          if(global[0]||std::find(global.begin()+1,global.end(),0)!=global.end())
              throw std::runtime_error("FSI wall support requires a solid exterior tag on the partition");
      }
@@ -309,7 +342,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
      FsiAcceptedState accepted_state(mesh,reduced,f,Elastic,bdf2,alpha);
      auto& accepted=accepted_state.accepted;
      auto& physical=accepted_state.physical;
-@@ -390,7 +508,93 @@
+@@ -390,7 +524,93 @@
          collective::check(comm,MPI_Allreduce(local,low,5,MPI_DOUBLE,MPI_MIN,comm));
          collective::check(comm,MPI_Allreduce(local,high,5,MPI_DOUBLE,MPI_MAX,comm));
          if(!std::equal(low,low+5,high)) throw std::runtime_error("FSI checkpoint clocks or integration histories differ between ranks");
@@ -403,7 +436,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
      if(mesh.reference_projection&&!config.restart.empty())output_stage(comm,"reference projection restart trace",[&] {
          for(const auto& row:mesh.trace_projection)for(int c=0;c<3;++c) {
              double displacement=0,velocity=0;
-@@ -551,6 +755,7 @@
+@@ -551,6 +771,7 @@
          const int step=clock.step+1; const double dt=clock.dt(),time=clock.time+dt;
          const auto derivative=time_derivative(alpha?TimeScheme::backward_euler:config.time_integration.scheme,dt,physical_history.previous_dt);
          const bool alpha_step=alpha&&alpha_ready;
@@ -411,7 +444,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
          const double rho=config.time_integration.rho_infinity;
          const AlphaStep fluid_map(dt,rho,false),interior_mesh_map(dt,rho,true);
          const auto solid_map=f.svfsi_time_integration?AlphaStep::svfsi_wall(dt,rho):interior_mesh_map;
-@@ -558,7 +763,9 @@
+@@ -558,7 +779,9 @@
          const double evaluation_time=clock.time+af*dt;
          const double endpoint_inlet_scale=inlet_scale(time);
          const double stage_inlet_scale=(1-af)*inlet_scale(clock.time)+af*endpoint_inlet_scale;
@@ -422,7 +455,76 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
          const double integration_dt=alpha_step?fluid_map.effective_dt():derivative.effective_dt;
          const double stabilization_dt=f.stabilization_time_scale.value_or(f.regular_tet_stabilization?dt:integration_dt);
          const double solid_dt=alpha_step?solid_map.effective_dt():derivative.effective_dt;
-@@ -833,6 +1040,291 @@
+@@ -617,6 +840,68 @@
++
++        // Evaluate the actual native stage before any inner SNES solve. The
++        // accepted checkpoint and physical histories are read-only; no output
++        // or checkpoint publication path is reached by this reference.
++        if(field_eval){
++            auto& e=*field_eval;
++            const auto n=static_cast<std::size_t>(layout.global),m=external_commands.size();
++            e.state=field_state->empty()?accepted:*field_state;
++            if(e.state.size()!=n||!std::all_of(e.state.begin(),e.state.end(),[](double x){return std::isfinite(x);}))
++                throw std::invalid_argument("Invalid native field probe candidate");
++            e.accepted_step=clock.step;e.start_s=clock.time;e.dt_s=dt;
++            e.residual.assign(n,0.);e.inward_volume_m3.assign(m,0.);
++            e.A.assign(n,std::vector<double>(n));e.B.assign(n,std::vector<double>(m));
++            e.C.assign(m,std::vector<double>(n));e.D.assign(m,std::vector<double>(m));
++            assembly.expand_into(e.state,workspace.assembly_state);
++            const auto& values=workspace.assembly_state;
++            std::vector<double> er,ej;
++            for(std::size_t k=0;k<mesh.cells.size();++k){
++                const auto& cell=mesh.cells[k];const auto active=assembly_plan.cells[k].active;
++                const int nd=active.dofs();
++                assembly.local_residual(k,values,true,active,er,ej,workspace.unmeasured,true);
++                if(er.size()!=static_cast<std::size_t>(nd)||ej.size()!=static_cast<std::size_t>(nd*nd))
++                    throw std::runtime_error("Native field probe element shape mismatch");
++                for(int i=0;i<nd;++i){
++                    const auto row=reduced.slot(Layout::dof(cell.nodes[i/active.count],active.first+i%active.count),mesh_dt);
++                    row.test([&](PetscInt r,double rw){
++                        e.residual.at(r)+=rw*er[i];
++                        for(int j=0;j<nd;++j){
++                            const auto col=reduced.slot(Layout::dof(cell.nodes[j/active.count],active.first+j%active.count),mesh_dt);
++                            col.trial([&](PetscInt c,double cw){e.A.at(r).at(c)+=rw*ej[nd*i+j]*cw;});
++                        }
++                    });
++                }
++            }
++            const auto observed=external_observation(values,physical,dt);
++            for(std::size_t k=0;k<m;++k)e.inward_volume_m3[k]=-dt*observed[2+2*k];
++            namespace ag=eon::cardio::coupling::ale;
++            for(const auto& face:pressure_faces){
++                const auto& cell=mesh.cells[face.cell];ag::Triangle xyz{};std::array<LocalId,3> nodes{};int j=0;
++                auto point=[&](LocalId n){
++                    auto v=mesh.nodes[n].position;
++                    for(int c=0;c<3;++c)v[c]+=values[Layout::dof(n,Layout::mesh_offset+c)];
++                    return v;
++                };
++                for(int a=0;a<4;++a)if(a!=face.opposite){nodes[j]=cell.nodes[a];xyz[j]=point(nodes[j]);++j;}
++                const auto area=ag::outward_area(xyz,point(cell.nodes[face.opposite]));
++                const auto k=face.tag_index;
++                for(auto node:nodes)for(int c=0;c<3;++c){
++                    const double w=area.vector[c]/3.;
++                    const auto slot=reduced.slot(Layout::dof(node,c),mesh_dt);
++                    slot.test([&](PetscInt r,double rw){e.B.at(r).at(k)+=rw*w;});
++                    slot.trial([&](PetscInt col,double cw){e.C.at(k).at(col)-=dt*cw*w;});
++                }
++            }
++            auto check=[](const std::vector<double>& v){
++                if(!std::all_of(v.begin(),v.end(),[](double x){return std::isfinite(x);}))
++                    throw std::runtime_error("Nonfinite native field probe receipt");
++            };
++            check(e.residual);check(e.inward_volume_m3);
++            for(const auto* matrix:{&e.A,&e.B,&e.C,&e.D})for(const auto& row:*matrix)check(row);
++            return result;
++        }
+         // 相同局部残量同时用于 SNES 装配和收敛后界面力检查。
+         const auto assemble=[&](const std::vector<double>& x,Vec r,Mat j) {
+             assembly.assemble_phase(x,r,j,nullptr,false);
+         };
+         NonlinearAssemblyPhases phases;
+         phases.step=step;
+@@ -833,6 +1118,291 @@
                  for(double value:support_history) if(!std::isfinite(value))
                      throw std::runtime_error("Nonfinite FSI wall support history");
              }
@@ -714,7 +816,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
              body_power=Elastic?global[3]:(trial.balance+trial.fluid_force)*solved.values[reduced.body_local];
          } catch(const StepRejected& error) {
              clock.reject(error.what());
-@@ -841,6 +1333,7 @@
+@@ -841,6 +1411,7 @@
          }
          // No retry scope spans a commit, checkpoint or output publication.
          trial.commit(accepted_state,clock,next_reduced,next_physical,rcr_trial.state);
@@ -722,7 +824,7 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
          result.fluid_force=trial.fluid_force;
          result.balance=trial.balance;
          result.position=trial.position;
-@@ -935,6 +1428,9 @@
+@@ -935,6 +1506,9 @@
          if(history.is_open()) history.close();
          if(pressure_history.is_open()) pressure_history.close();
      });
@@ -732,10 +834,17 @@ diff --git a/src/physics/fsi.cpp b/src/physics/fsi.cpp
      if(snapshot_step!=clock.step) output_stage(comm,"final snapshot",snapshot);
      return result;
  }
-@@ -942,4 +1438,66 @@
+@@ -942,4 +1516,73 @@
  {
      return config.fsi.elastic?solve_fsi_impl<true>(comm,mesh,config):solve_fsi_impl<false>(comm,mesh,config);
  }
++FsiExternalFieldEvaluation evaluate_fsi_external_fields(MPI_Comm comm,const MeshPartition& mesh,
++    const Config& config,const std::vector<double>& state){
++    FsiExternalFieldEvaluation result;
++    (void)solve_fsi_impl<true>(comm,mesh,config,&state,&result);
++    if(result.state.empty())throw std::runtime_error("Native field probe did not evaluate a time stage");
++    return result;
++}
 +std::uint64_t fsi_external_checkpoint_signature(const MeshPartition& mesh,const Config& config,int tag) {
 +    return fsi_external_checkpoint_signature(mesh,config,std::vector<int>{tag});
  }
