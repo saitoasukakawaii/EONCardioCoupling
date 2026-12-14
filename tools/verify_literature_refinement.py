@@ -14,6 +14,7 @@ import hashlib
 import io
 import json
 import math
+import os
 import pathlib
 import re
 import sys
@@ -42,10 +43,36 @@ def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def unique_object(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate manifest key: {key}")
+        obj[key] = value
+    return obj
+
+
+def reject_constant(value):
+    raise ValueError(f"non-JSON numeric constant: {value}")
+
+
 def read_bound(root, spec):
-    path = (root / nonempty(spec["file"])).resolve()
+    root = root.resolve()
+    relative = pathlib.Path(nonempty(spec["file"]))
+    if relative.is_absolute() or ".." in relative.parts or relative.anchor:
+        raise ValueError("evidence path must be archive-relative without parent traversal")
+    path = (root / relative).resolve()
+    try:
+        path.relative_to(root)
+    except ValueError:
+        raise ValueError("evidence path escapes archive") from None
+    digest = spec["sha256"]
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ValueError("canonical lowercase SHA-256 required")
+    if not path.is_file():
+        raise ValueError("evidence path is not a regular file")
     data = path.read_bytes()
-    if sha256(data) != spec["sha256"]:
+    if sha256(data) != digest:
         raise ValueError(f"digest mismatch: {path}")
     return path, data
 
@@ -97,18 +124,18 @@ def convergence(e_cm, e_mf, r, limits):
             "ratio": r, "limits": limits, "pass": passed}
 
 
-def audit(manifest):
-    root = manifest.parent
+def audit(manifest, output=None):
+    root = manifest.parent.resolve()
     raw = manifest.read_bytes()
-    s = json.loads(raw)
-    if s["schema"] != 1:
+    s = json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant)
+    if type(s["schema"]) is not int or s["schema"] != 1:
         raise ValueError("unsupported schema")
     case = nonempty(s["case_id"])
     doi = nonempty(s["reference_doi"])
     revision = s["solver_revision"]
     if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("exact solver revision required")
-    _, config = read_bound(root, s["invariant_configuration"])
+    config_path, config = read_bound(root, s["invariant_configuration"])
     period = positive(s["period_s"])
     if set(s["runs"]) != set(LEVELS):
         raise ValueError("exactly five named trajectories required")
@@ -123,8 +150,11 @@ def audit(manifest):
               "time": ratio(steps["time_coarse"], steps["time_medium"], steps["fine"])}
     ref = waveform(root, s["reference"])
     data = {k: waveform(root, v) for k, v in runs.items()}
-    if len({ref[0], *(v[0] for v in data.values())}) != 6:
-        raise ValueError("reference and trajectories must be distinct files")
+    evidence_paths = {manifest.resolve(), config_path, ref[0], *(v[0] for v in data.values())}
+    if len(evidence_paths) != 8:
+        raise ValueError("manifest, configuration, reference and trajectories must be distinct files")
+    if output is not None and output.resolve() in evidence_paths:
+        raise ValueError("audit output must not replace input evidence")
     results = {}
     kinds = set()
     for ch in s["channels"]:
@@ -176,6 +206,24 @@ def audit(manifest):
             "mesh_scale": meshes, "dt_s": steps, "period_s": period, "channels": results}
 
 
+def write_report(output, report):
+    """Publish a complete receipt or leave the previous output untouched."""
+    payload = json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n"
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n",
+                                         dir=output.parent, delete=False) as stream:
+            temporary = pathlib.Path(stream.name)
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, output)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    return payload
+
+
 def self_test():
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
@@ -217,6 +265,61 @@ def self_test():
         assert good["status"] == "pass"
         assert all(abs(a["apparent_order"]-2.)<1e-9 for c in good["channels"].values()
                    for a in c["refinement"].values())
+        # Exact-byte input faults: nested/root duplicates, non-JSON constants,
+        # bool schema, escaped paths, aliases, invalid hashes and output collision.
+        def reject_call(call):
+            try:
+                call()
+            except ValueError:
+                return
+            raise AssertionError("invalid archive accepted")
+        valid_raw = json.dumps(s)
+        for invalid in (
+            valid_raw.replace('"schema": 1', '"schema": 1, "schema": 1', 1),
+            valid_raw.replace('"mesh_scale": 4', '"mesh_scale": 4, "mesh_scale": 4', 1),
+            valid_raw.replace('"schema": 1', '"schema": true', 1),
+            valid_raw.replace('"period_s": 1.0', '"period_s": NaN', 1),
+        ):
+            assert invalid != valid_raw
+            manifest.write_text(invalid, encoding="utf-8")
+            reject_call(lambda: audit(manifest))
+        manifest.write_text(valid_raw, encoding="utf-8")
+        original_ref = s["reference"]
+        s["reference"] = dict(original_ref, file=str((root / original_ref["file"]).resolve()))
+        rejects()
+        s["reference"] = dict(original_ref, file="../" + root.name + "/" + original_ref["file"])
+        rejects()
+        s["reference"] = dict(original_ref, sha256=original_ref["sha256"].upper())
+        rejects()
+        s["reference"] = original_ref
+        original_config = s["invariant_configuration"]
+        s["invariant_configuration"] = original_ref
+        rejects()
+        s["invariant_configuration"] = original_config
+        with tempfile.TemporaryDirectory(dir=root.parent) as external:
+            outside = pathlib.Path(external) / "outside.csv"
+            outside.write_bytes((root / original_ref["file"]).read_bytes())
+            link = root / "escape.csv"
+            try:
+                link.symlink_to(outside)
+            except (OSError, NotImplementedError):
+                pass  # Symlink creation may require privileges on Windows.
+            else:
+                s["reference"] = dict(original_ref, file=link.name)
+                rejects()
+                s["reference"] = original_ref
+        assert run()["status"] == "pass"
+        for input_path in (manifest, root / original_config["file"], root / original_ref["file"],
+                           root / s["runs"]["fine"]["file"]):
+            original_bytes = input_path.read_bytes()
+            reject_call(lambda: audit(manifest, input_path))
+            assert input_path.read_bytes() == original_bytes
+        receipt = root / "receipt.json"
+        write_report(receipt, good)
+        assert json.loads(receipt.read_text(encoding="utf-8")) == good
+        original_receipt = receipt.read_bytes()
+        reject_call(lambda: write_report(receipt, {"bad": float("nan")}))
+        assert receipt.read_bytes() == original_receipt
         p_limits = s["channels"][0]["reference_limits"]
         q_limits = s["channels"][1]["reference_limits"]
         s["channels"][0]["reference_limits"] = {"bias_si": 1.}
@@ -249,17 +352,16 @@ def self_test():
         lim = {"min_order":1., "max_fine_medium_rmse_si":1e-3, "roundoff_rmse_si":1e-9}
         assert convergence(0.,0.,2.,lim)["pass"]
         assert not convergence(1.,0.,2.,lim)["pass"]
-        print("manufactured order-two, independent axes, mandatory waveform/volume limits, peak phase, corrupted evidence and roundoff checks passed")
+        print("manufactured refinement, waveform/volume limits, peak phase, strict archive, atomic receipt and corrupted evidence checks passed")
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--self-test"]:
         self_test()
     elif len(sys.argv) == 3:
-        report = audit(pathlib.Path(sys.argv[1]))
-        text = json.dumps(report, indent=2, sort_keys=True, allow_nan=False)
-        pathlib.Path(sys.argv[2]).write_text(text+"\n", encoding="utf-8")
-        print(text)
+        output = pathlib.Path(sys.argv[2])
+        report = audit(pathlib.Path(sys.argv[1]), output)
+        print(write_report(output, report), end="")
         raise SystemExit(0 if report["status"] == "pass" else 1)
     else:
         raise SystemExit(__doc__)

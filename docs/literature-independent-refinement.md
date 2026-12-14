@@ -49,7 +49,26 @@ contains min_order, max_fine_medium_rmse_si and roundoff_rmse_si.
 All raw waveform bytes, the configuration and the manifest are hashed. Parse
 the same bytes that were hashed. Preserve the original published data, exact
 site and phase convention, actual native run configurations and logs, and
-register tolerances before running or examining benchmark results. No fitted
+register tolerances before running or examining benchmark results.
+
+### Strict portable archive and receipt publication
+
+Keep the manifest and all referenced evidence files within the same archive
+directory (subdirectories are allowed). File references must be relative,
+without parent traversal; resolved symlinks must remain inside the archive.
+Absolute-path manifests must be migrated to relative paths without changing
+the original file bytes. Hashes are canonical lowercase 64-digit SHA-256.
+The JSON reader rejects duplicate keys at any nesting level, non-JSON numeric
+constants, and a non-integer schema tag. The manifest, invariant configuration,
+reference and five trajectories must resolve to eight distinct paths.
+
+An output receipt cannot replace any resolved input path. Receipt publication
+serializes the complete finite JSON to a temporary file in the output
+directory, flushes it and replaces the destination atomically. A failed
+validation or publication can leave an older receipt in place: consumers
+must check the current process exit status and manifest SHA-256, not just
+the existence of a receipt. This is an integrity check for a supplied archive,
+not authentication of a remote data source or proof of native execution. No fitted
 phase shifts, pressure offsets or amplitude scaling are performed.
 
     python3 tools/verify_literature_refinement.py --self-test
@@ -63,5 +82,7 @@ periodic convergence, or clinical accuracy.
 The manufactured self-test covers apparent order 2 on both axes, wrong fixed
 step, missing flow, nonconvergent data, digest corruption, indeterminate order,
 missing mandatory RMSE/volume limits, net-volume failure, and optional peak
-phase. The dedicated CI job runs the comparator tests and current verifier
-self-test. No original paper data or native literature reproduction is claimed.
+phase. Additional fault cases cover duplicate root/nested JSON keys, boolean
+schema, NaN, absolute/traversing/escaping paths, noncanonical digests, aliased
+inputs, input/output collision and atomic receipt replacement. The dedicated
+CI job runs the comparator tests and current verifier self-test. No original paper data or native literature reproduction is claimed.
