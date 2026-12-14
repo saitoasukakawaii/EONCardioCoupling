@@ -26,6 +26,7 @@ on:
       - 'tools/verify_fsi_external_geometry.py'
       - 'tools/verify_fsi_external_energy.py'
       - 'tools/verify_fsi_sparse_inverse.py'
+      - 'tools/verify_fsi_sparse_profile.py'
       - 'include/eoncardiocoupling/time_exchange.hpp'
       - 'tests/test_time_exchange.cpp'
       - 'tools/verify_fsi_time.py'
@@ -114,11 +115,13 @@ jobs:
           python3 tools/verify_fsi_external_geometry.py --self-test
           python3 tools/verify_fsi_external_energy.py --self-test
           python3 tools/verify_fsi_sparse_inverse.py --self-test
+          python3 tools/verify_fsi_sparse_profile.py --self-test
           mpiexec -n 1 build-fsi/test_eonsim_fsi_tangent build-fsi/case-multi/case.yaml build-fsi/tangent1
           python3 tools/verify_fsi_external_ledger.py build-fsi/tangent1/external_ledger.csv build-fsi/external_ledger_audit.json
           python3 tools/verify_fsi_external_geometry.py build-fsi/tangent1 build-fsi/external_geometry_audit.json
           python3 tools/verify_fsi_external_energy.py build-fsi/tangent1 build-fsi/external_energy_audit.json
           python3 tools/verify_fsi_sparse_inverse.py build-fsi/tangent1 build-fsi/external_sparse_inverse_audit.json
+          python3 tools/verify_fsi_sparse_profile.py build-fsi/tangent1 build-fsi/external_sparse_profile_audit.json
           mpiexec -n 2 build-fsi/test_eonsim_fsi_tangent build-fsi/case-multi/case.yaml build-fsi/tangent2
           python3 tools/verify_fsi_tangent.py build-fsi/tangent1/tangent.csv build-fsi/tangent2/tangent.csv build-fsi/tangent_audit.json
           for mode in bdf2 alpha matrixfree blockpc; do
@@ -157,6 +160,7 @@ jobs:
             build-fsi/tangent1/external_sparse_matrix.csv
             build-fsi/tangent1/external_sparse_vectors.csv
             build-fsi/tangent1/external_sparse_profile.csv
+            build-fsi/external_sparse_profile_audit.json
             build-fsi/external_sparse_inverse_audit.json
             build-fsi/external_energy_audit.json
             build-fsi/tangent_audit.json

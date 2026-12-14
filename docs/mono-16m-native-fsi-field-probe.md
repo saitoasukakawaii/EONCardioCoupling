@@ -416,6 +416,14 @@ factor, allocator, and process memory; timings are observational only
 and do not establish a performance speedup. Native integration CI
 must qualify the instrumentation before further trajectory changes.
 
+A companion independent Python profile gate validates the complete call
+schedule, one-time setup, cumulative iteration arithmetic, invariant
+setup duration, nondecreasing solve duration, raw matrix dimensions
+and payload arithmetic, and original-CSR residual receipts. It checks
+both solver summaries and hashes the inputs. The profile has no
+minimum-speed or timing-ratio gate. The synthetic self-tests reject
+corrupted counters, bytes, durations, residuals and incomplete traces.
+
 The existing single-rank BE tangent test now checks off-root centered
 directional A/C, independent pressure perturbations B/D, and no
 checkpoint publication. This does NOT constitute the 0D-1D-3D full-field
