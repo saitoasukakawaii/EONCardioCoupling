@@ -135,6 +135,32 @@ generalized-alpha/BDF2, arbitrary moving interfaces nor complete physical
 energy balance is inferred. The extra evidence does not require another
 native solve.
 
+### MONO-17e3: independent discrete mechanical work balance
+
+For this fixed-port BE fixture with a linear elastic solid, the same raw
+checkpoint vectors and the explicitly exported material coefficients
+reconstruct physical endpoint fluid/solid kinetic energy, elastic energy,
+viscous and grad-div dissipation, BE velocity/strain increment terms,
+ALE changing-volume inertia correction, relative advection work,
+SUPG and PSPG work, and signed prescribed-pressure work. The pressure
+test is the endpoint pressure, so the Galerkin pressure/divergence
+terms cancel in the combined momentum/continuity work balance. Affine
+P1 products are integrated by exact simplex mass moments. Stabilization
+uses the original frozen predecessor-speed tau formula or explicit
+constant tau. No residual, stress, energy, quadrature or geometry kernel
+is called by the verifier.
+
+The resulting identity is a discrete tested-equation work balance,
+not a continuum energy inequality: ALE and stabilization terms can
+have either sign. The report keeps their signs and never labels an
+unexplained residual as numerical dissipation. The provisional fixture
+acceptance budget is 1e-11 J + 1e-7 times the sum of absolute reconstructed
+work terms. A separate parity check compares each term across native
+and external candidate paths. The oracle rejects unsupported material
+or loading policies; native CI must qualify the tolerance against
+actual fixture outputs. No claim is made for nonlinear wall laws,
+backflow, moving ports, BDF2/generalized-alpha or patient models.
+
 The existing single-rank BE tangent test now checks off-root centered
 directional A/C, independent pressure perturbations B/D, and no
 checkpoint publication. This does NOT constitute the 0D-1D-3D full-field

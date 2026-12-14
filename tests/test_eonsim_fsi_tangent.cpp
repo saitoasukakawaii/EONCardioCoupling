@@ -152,6 +152,20 @@ int main(int argc,char** argv){
             require(mesh->rank==0&&mesh->ranks==1&&mesh->owned_nodes==mesh->nodes.size()&&
                     !mesh->reference_projection&&cfg.fsi.domains.fluid_region==10&&
                     cfg.fsi.domains.solid_region==20,"external geometry fixture scope");
+            // Export the actual material/time-stabilization settings. The
+            // independent energy oracle below is deliberately restricted to
+            // the pinned linear-solid fixture, with no additional wall loads.
+            const auto& f=cfg.fsi;
+            require(f.solid_law==eonsim::SolidLaw::linear&&!f.regular_tet_stabilization&&
+                    !f.stabilization_time_scale&&f.backflow_stabilization==0.&&
+                    !f.inlet&&!f.inlet_flow&&!f.pressure_time&&f.domains.wall_supports.empty()&&
+                    f.domains.rcr_outlets.empty(),"external energy fixture scope");
+            std::ofstream material(root/"external_material.csv");
+            material<<std::setprecision(17)
+                <<"fluid_density,fluid_viscosity,solid_density,young,poisson,grad_div_viscosity,fixed_tau\n"
+                <<f.density<<','<<f.viscosity<<','<<f.solid_density<<','<<f.young<<','
+                <<f.poisson<<','<<f.grad_div_viscosity<<','<<f.stabilization_tau.value_or(-1.)<<'\n';
+            material.close();require(bool(material),"raw energy material write");
             std::ofstream nodes(root/"external_nodes.csv"),cells(root/"external_cells.csv"),
                           faces(root/"external_faces.csv");
             nodes<<std::setprecision(17)<<"node,x,y,z\n";
