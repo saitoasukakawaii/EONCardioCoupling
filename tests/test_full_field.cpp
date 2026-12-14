@@ -40,7 +40,54 @@ FullFieldCoupler make(bool fail=false){
     m.push_back(std::make_unique<Storage>(1.4,-10.,fail));
     return FullFieldCoupler(std::move(m),{{"A",{{0,0},{1,0}},180.},{"B",{{0,1},{1,1}},210.}});
 }
+// A backend can return an accepted exchange that agrees with each trial
+// port within the receipt tolerance but violates a stricter global balance.
+class ReceiptModel final:public FullFieldModel{
+    double time_=0.,volume_,bias_;
+public:
+    ReceiptModel(double volume,double bias=0.):volume_(volume),bias_(bias){}
+    std::size_t port_count()const noexcept override{return 1;}
+    std::unique_ptr<Model> clone()const override{return std::make_unique<ReceiptModel>(*this);}
+    Vector advance(double,double,const Vector&)override{throw std::logic_error("Condensed advance must not be used");}
+    FullFieldInitial field_initial(double t,double)const override{
+        validate_checkpoint_time(t);return {{0.},{1.},{1.}};
+    }
+    li::DomainActions field_linearization(double t,double,const Vector& x,const PressureWaveform&)const override{
+        validate_checkpoint_time(t);
+        return li::make_dense_actions(li::DomainBlock{{x.at(0)},{volume_},{{1.}},{{0.}},{{0.}},{{0.}}});
+    }
+    Vector accept_field(double t,double h,const Vector&,const PressureWaveform&)override{
+        validate_checkpoint_time(t);time_=t+h;return {volume_+bias_};
+    }
+    void validate_checkpoint_time(double t)const override{if(t!=time_)throw std::invalid_argument("Receipt clock");}
+};
+void test_committed_ledger(){
+    const double volume=1e-6,bias=5e-17;
+    std::vector<std::unique_ptr<Model>> models;
+    models.push_back(std::make_unique<ReceiptModel>(volume));
+    models.push_back(std::make_unique<ReceiptModel>(-volume,bias));
+    FullFieldCoupler c(std::move(models),{{"receipt",{{0,0},{1,0}},100.}});
+    FullFieldOptions o;o.rel_flow_tol=0.;o.abs_flow_tol=1e-18;
+    const auto p=c.pressure_pa();
+    bool refused=false;
+    try{c.step(1.,o);}catch(const TrialFailure& e){
+        refused=std::string(e.what())=="Full-field committed junction balance above tolerance";
+    }
+    require(refused&&c.time_s()==0.&&c.pressure_pa()==p,"Actual accepted ledger must reject unbalanced commit");
+    c.model(0).validate_checkpoint_time(0.);
+    c.model(1).validate_checkpoint_time(0.);
+    o.abs_flow_tol=1e-15;
+    const auto report=c.step(1.,o);
+    require(c.time_s()==1.&&report.newton_iterations==0,"Balanced receipt must commit without a Newton correction");
+    near(report.inward_volume_m3.at(0).at(0),volume,0.);
+    near(report.inward_volume_m3.at(1).at(0),-volume+bias,0.);
+    near(report.junction_volume_residual_m3.at(0),volume+(-volume+bias),0.);
+    require(report.junction_volume_residual_m3.at(0)!=0.,"Report must use committed rather than trial exchange");
+    c.model(0).validate_checkpoint_time(1.);
+    c.model(1).validate_checkpoint_time(1.);
+}
 int main()try{
+    test_committed_ledger();
     // A=0 (cannot condense) but the full two-by-two system is invertible.
     li::DomainActions a,b;
     a.residual={-2.};a.volume={-4.};
