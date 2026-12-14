@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <sstream>
 using namespace eon::cardio::coupling;
 namespace fs=std::filesystem;
@@ -50,6 +51,20 @@ int main(int argc,char** argv){
             const auto n=e.state.size();
             require(n>0&&e.A.size()==n&&e.B.size()==n&&e.C.size()==2&&e.D.size()==2,
                     "native arbitrary field probe shape");
+            auto rejects_probe=[&](double t,double dt,const Vector& pressure,const Vector& state){
+                bool refused=false;
+                try{(void)reference->evaluate_fields(t,dt,pressure,state);}
+                catch(const std::invalid_argument&){refused=true;}
+                require(refused,"invalid native field command must fail closed");
+                require(reference->checkpoint()==before,"invalid probe changed accepted history");
+            };
+            const auto nan=std::numeric_limits<double>::quiet_NaN();
+            rejects_probe(0.,0.,p,{});
+            rejects_probe(0.,h,Vector{nan,.1},{});
+            rejects_probe(0.,h,Vector{.2},{});
+            rejects_probe(0.,h,p,Vector(2049,0.));
+            auto invalid=e.state;invalid.front()=nan;
+            rejects_probe(0.,h,p,invalid);
             auto x=e.state;Vector d(n);
             for(std::size_t j=0;j<n;++j){d[j]=std::sin(.37*(j+1));x[j]+=1e-6*d[j];}
             e=reference->evaluate_fields(0.,h,p,x);
@@ -89,6 +104,27 @@ int main(int argc,char** argv){
             const Vector p{.2+.02*step,.1-.01*step};
             PressureWaveform w{p,p,Waveform::held};
             if(mode=="alpha"&&step==1){w.kind=Waveform::linear;w.start_pa={.2,.1};}
+            if(mode=="be"&&size==1&&step==1){
+                const auto saved=reference->checkpoint();
+                const auto accepted_path=reference->checkpoint_directory();
+                const auto e=reference->evaluate_fields(time,h,p);
+                require(e.accepted_step==step&&e.start_s==time&&e.dt_s==h,
+                        "field probe did not bind to accepted restart clock");
+                const auto again=reference->evaluate_fields(time,h,p,e.state);
+                require(again.state==e.state&&again.residual==e.residual&&
+                        again.inward_volume_m3==e.inward_volume_m3&&
+                        again.A==e.A&&again.B==e.B&&again.C==e.C&&again.D==e.D,
+                        "repeated restart field probe is not reproducible");
+                bool stale=false;
+                try{(void)reference->evaluate_fields(0.,h,p);}
+                catch(const std::invalid_argument&){stale=true;}
+                require(stale,"stale native field probe clock must be rejected");
+                require(reference->checkpoint()==saved&&
+                        reference->checkpoint_directory()==accepted_path&&
+                        !fs::exists(root/"trials"/"full-field-probe-never-write")&&
+                        !fs::exists(root/"trials"/"full-field-probe-never-write.vtu"),
+                        "restart probe changed or published accepted history");
+            }
             auto candidate=a->clone();
             const auto volume=candidate->advance_waveform(time,h,w);
             const auto J=candidate->trial_volume_jacobian();
