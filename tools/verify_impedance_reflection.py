@@ -9,7 +9,7 @@ import math
 import pathlib
 import sys
 
-BASE, AMP, RHO, RADIUS, LENGTH = 10000., 80., 1060., .003, .125
+BASE, AMP, RHO, RADIUS, LENGTH = 10000., 80., 1060., .003, .09375
 TAU = 1./32.
 WARM, RECORD = 8, 2
 AREA = math.pi*RADIUS**2
@@ -38,10 +38,10 @@ LEDGER = {"source_pressure_pa": 1e-8, "source_volume_m3": 2e-15,
 
 def parameters(kind):
     if kind == "linear":
-        c, cells, rate = 4., 64, 2048
+        c, cells, rate = 4., 48, 2048
     elif kind == "native":
         beta = 700000.*.0003/(.003*(1.-.5**2))
-        c, cells, rate = math.sqrt(beta/(2.*RHO)), 32, 8192
+        c, cells, rate = math.sqrt(beta/(2.*RHO)), 24, 8192
     else:
         raise ValueError("unsupported kind")
     z = RHO*c/AREA
