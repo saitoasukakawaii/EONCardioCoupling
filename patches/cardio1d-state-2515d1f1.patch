@@ -95,14 +95,24 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
          std::size_t count=0;
          auto add=[&](int id,bool inlet) {
              auto& v=*plan.view().at(id);
-@@ -99,10 +109,20 @@
+@@ -99,10 +109,30 @@
              if(!std::isfinite(speed) || speed<=0 || dt>cfl*v.dx/speed)
                  throw std::runtime_error("internal junction face CFL violation");
              faces.at(count++)={a,q,c,q/a+v.characteristic(a,face),qi/ai+v.characteristic(ai,face),head};
 +            if(record){
 +                const double ci=v.getWaveSpeed(ai,v.A0Interface[face],v.betaInterface[face],v.rho);
-+                linearFaces.push_back({faces[count-1],v.rho,r,ai,qi,ci,v.name,
-+                                       inlet?End::inlet:End::outlet});
++                try{
++                    // For venous faces differentiate the very quadrature
++                    // used by the native nonlinear root, not its continuum
++                    // wave-speed approximation. A switching panel is a
++                    // tangent refusal, never a physical trial failure.
++                    const double s=v.isVein()?arterial_tangent::invariant(v,{a,a},face).d:c;
++                    if(!std::isfinite(s)||s<=0.)throw arterial_tangent::Unavailable{};
++                    linearFaces.push_back({faces[count-1],v.rho,r,ai,qi,ci,v.name,
++                                           inlet?End::inlet:End::outlet,s});
++                }catch(const arterial_tangent::Unavailable&){
++                    receipt->lastJunctionTangents.clear();receipt->lastJunctionTangentsComplete=false;record=false;
++                }
 +            }
          };
          for(int id:node.fatherArteries) add(id,false);
@@ -116,7 +126,7 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
      }
  }
  PortSample resolve(Artery& v, End end, const PortCommand& command) {
-@@ -123,6 +143,8 @@
+@@ -123,6 +153,8 @@
  } // namespace
  
  struct CoupledNetwork::Impl {
@@ -125,7 +135,7 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
      std::unique_ptr<VesselPlan> plan;
      std::vector<NetNode> nodes;
      std::vector<PortInfo> ports;
-@@ -148,7 +170,7 @@
+@@ -148,7 +180,7 @@
          if (!std::isfinite(dt) || dt<=0) throw std::runtime_error("invalid committed CFL limit");
          return dt;
      }
@@ -134,7 +144,7 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
  #if defined(USE_TRANSPORT) || defined(USE_ADIOS2)
          throw std::invalid_argument("transactional adapter requires transport and ADIOS2 disabled");
  #endif
-@@ -197,6 +219,69 @@
+@@ -197,6 +229,69 @@
      }
      return snapshots;
  }
@@ -204,7 +214,7 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
  void CoupledNetwork::rollback() noexcept {
      auto& i=*impl;
      if (!i.trial) return;
-@@ -220,8 +305,16 @@
+@@ -220,8 +315,16 @@
                                         double cflFraction, std::size_t maxSubsteps) {
      return trialImpl(dt,commands,true,cflFraction,maxSubsteps);
  }
@@ -222,7 +232,7 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
      rollback(); // all trials start from the same accepted state
      auto& i=*impl;
      const double target=time()+dt;
-@@ -237,6 +330,16 @@
+@@ -237,6 +340,16 @@
              throw std::invalid_argument("unknown, duplicate or nonfinite port command");
          ordered[pos-i.ports.begin()]=&command;
      }
@@ -239,7 +249,7 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
      Impl::Trial saved;
      saved.next=i.clock;
      saved.saved.reserve(i.plan->view().size());
-@@ -246,15 +349,77 @@
+@@ -246,15 +359,75 @@
          StepResult result{time(),target,volume(),0,0,0,{}};
          result.ports.resize(i.ports.size());
          double limit=i.acceptedDt;
@@ -251,12 +261,10 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
 +#if defined(HREATS_HLL_ALGEBRA) || defined(USE_TRANSPORT)
 +        tangent=false; // this shadow corresponds to the pinned strict non-transport HLL path
 +#endif
-+        // Multi-vessel junction roots use the exact arterial characteristic
-+        // derivative. Keep mixed/venous internal junctions on FD until the
-+        // local implicit derivative includes their discrete quadrature slope.
++        // All supported vessel materials use the same native root receipt;
++        // venous junctions include the actual discrete characteristic slope.
 +        std::size_t cells=0;
 +        for(const auto* v:vessels){
-+            if(nv>1&&v->isVein())tangent=false;
 +            if(v->M<=0||static_cast<std::size_t>(v->M)>1000000-cells){tangent=false;break;}
 +            cells+=static_cast<std::size_t>(v->M);
 +        }
@@ -320,7 +328,7 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
              next.dt=h; next.tstart=end; ++next.step;
              auto boundaries=[&] {
                  for (auto* v : i.plan->view()) {
-@@ -266,10 +431,12 @@
+@@ -266,10 +439,12 @@
                      }
                  }
                  solveNodesInTeam(i.plan->data(),i.nodes,next,{},true);
@@ -335,7 +343,7 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
                      const auto& v=*i.plan->view()[i.vesselIds[k]];
                      const double faceLimit=i.clock.CFL*v.dx/(std::abs(sample.outflow/sample.area)+sample.waveSpeed);
                      if (!std::isfinite(faceLimit) || h>faceLimit)
-@@ -280,12 +447,111 @@
+@@ -280,12 +455,111 @@
                  }
 +                // At this point every real boundary/junction root is known,
 +                // while the accepted substep cell fields have not been advanced.
@@ -789,7 +797,7 @@ diff --git a/include/eoncardio1d/JunctionTangent.hpp b/include/eoncardio1d/Junct
 new file mode 100644
 --- /dev/null
 +++ b/include/eoncardio1d/JunctionTangent.hpp
-@@ -0,0 +1,96 @@
+@@ -0,0 +1,107 @@
 +#pragma once
 +#include "JunctionAudit.hpp"
 +#include "Multiport.hpp"
@@ -805,6 +813,9 @@ new file mode 100644
 +    double interiorArea=0.,interiorOutflow=0.,interiorWaveSpeed=0.;
 +    std::string vessel;
 +    End end=End::inlet;
++    // s=A*dI/dA for the actual discrete invariant; zero uses c for
++    // continuum/arterial callers. Never use s in the pressure-law slope.
++    double characteristicSlope=0.;
 +};
 +struct JunctionTangent {
 +    std::size_t node=0;
@@ -818,7 +829,8 @@ new file mode 100644
 +
 +// Implicit derivative at a converged subcritical junction root. Use
 +// w=q/A+I(A), H=(P-Rq)/rho+0.5(q/A)^2, sum q=0,
-+// I'(A)=c/A and P'(A)=rho*c^2/A. Eliminate each area and
++// I'(A)=s/A (actual discrete quadrature slope) and P'(A)=rho*c^2/A.
++// Eliminate each area and
 +// flow via one shared total-head direction. No nonlinear replay, FD,
 +// or dependence on the native root solver's iterative history.
 +inline JunctionTangent linearizeJunction(std::size_t node,
@@ -828,7 +840,7 @@ new file mode 100644
 +    std::vector<JunctionFace> primal;primal.reserve(n);
 +    for(const auto& f:faces)primal.push_back(f.state);
 +    auditJunction(primal);
-+    Vector u(n),k(n),b(n),a(n),g(n);
++    Vector u(n),k(n),b(n),a(n),g(n),s(n);
 +    double sum=0.;
 +    for(std::size_t i=0;i<n;++i){
 +        const auto& f=faces[i];const auto& z=f.state;
@@ -840,11 +852,18 @@ new file mode 100644
 +        u[i]=z.outflow/z.area;
 +        if(z.waveSpeed-std::abs(u[i])<=1e-8*z.waveSpeed)
 +            throw std::runtime_error("junction tangent too near sonic branch");
-+        const double r=f.resistance/f.rho,den=z.waveSpeed+r*z.area;
-+        k[i]=z.area/den; // positive conductance -dq/dH
-+        b[i]=u[i]-r*z.area;
-+        a[i]=(z.waveSpeed-u[i])*(den/z.area);
-+        g[i]=z.area*((z.waveSpeed+u[i])/den);
++        s[i]=f.characteristicSlope==0.?z.waveSpeed:f.characteristicSlope;
++        const double r=f.resistance/f.rho,c=z.waveSpeed,velocity=u[i];
++        if(!std::isfinite(s[i])||s[i]<=0.||s[i]-velocity<=1e-8*s[i])
++            throw std::runtime_error("junction discrete characteristic near singular");
++        b[i]=velocity-r*z.area;
++        // At fixed w: dQ=(u-s)dA. dH/dA then includes the
++        // difference between the pressure-law and invariant slopes.
++        // Preserve the factored arterial expression in its exact case.
++        a[i]=s[i]==c?(c-velocity)*(c+r*z.area)/z.area:
++            (c*c-velocity*s[i])/z.area+r*(s[i]-velocity);
++        k[i]=(s[i]-velocity)/a[i];
++        g[i]=(c-velocity)*(c+velocity)/a[i];
 +        if(!std::isfinite(k[i])||k[i]<=0.||!std::isfinite(a[i])||a[i]<=0.||
 +           !std::isfinite(b[i])||!std::isfinite(g[i])||g[i]<=0.)
 +            throw std::runtime_error("invalid junction tangent coefficients");
@@ -875,7 +894,7 @@ new file mode 100644
 +            mass+=dQ;scale+=std::abs(dQ);
 +            // Reconstruct the uneliminated equations using the original
 +            // variables, not the scalar Schur elimination above.
-+            const double wa=(z.waveSpeed-u[i])/z.area*dA,wq=dQ/z.area;
++            const double wa=(s[i]-u[i])/z.area*dA,wq=dQ/z.area;
 +            residual(wa+wq-dw,std::abs(wa)+std::abs(wq)+std::abs(dw));
 +            const double ha=(z.waveSpeed*z.waveSpeed-u[i]*u[i])/z.area*dA;
 +            const double hq=(u[i]/z.area-f.resistance/f.rho)*dQ;
