@@ -19,6 +19,13 @@ acceptance/checkpoint publication. No moving-port, BDF2/alpha,
 matrix-free MPI FSI, or external candidate commit is qualified here.
 The probe is not a FullFieldModel and does not implement commit.
 
+The adapter additionally checks input finiteness, the bounded candidate size,
+accepted time/step, and the native receipt's clock, field identity, dimensions
+and finite A/B/C/D entries. Regression cases exercise invalid commands and
+read-only repeated probes from a committed restart generation. These checks
+are preparation for a transactional external-candidate acceptance API; they
+do not implement that API.
+
 The existing single-rank BE tangent test now checks off-root centered
 directional A/C, independent pressure perturbations B/D, and no
 checkpoint publication. This does NOT constitute the 0D-1D-3D full-field
