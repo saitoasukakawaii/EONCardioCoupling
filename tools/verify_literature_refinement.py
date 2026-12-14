@@ -23,7 +23,7 @@ from compare_waveforms import TIME, UNITS, compare, trace
 
 LEVELS = ("space_coarse", "space_medium", "fine", "time_coarse", "time_medium")
 METRICS = {"rmse_si", "mae_si", "bias_si", "linf_si",
-           "nrmse_peak_to_peak", "integral_error_si_s"}
+           "nrmse_peak_to_peak", "integral_error_si_s", "peak_phase_error_s"}
 
 
 def positive(x):
@@ -140,9 +140,15 @@ def audit(manifest):
         ref_values = trace(ref[1], ch["reference"], kind)
         fine_metrics = compare(ref[2].copy(), ref_values,
                                data["fine"][2].copy(), values["fine"], period)
+        phase_difference = abs(fine_metrics["simulation_peak_phase_s"] -
+                               fine_metrics["reference_peak_phase_s"])
+        fine_metrics["peak_phase_error_s"] = min(phase_difference, period - phase_difference)
         checks = {}
-        if not ch["reference_limits"]:
-            raise ValueError("missing reference limits")
+        required = {"rmse_si"}
+        if kind == "flow":
+            required.add("integral_error_si_s")
+        if not required.issubset(ch["reference_limits"]):
+            raise ValueError("missing mandatory waveform RMSE or signed beat volume limit")
         for metric, limit in ch["reference_limits"].items():
             if metric not in METRICS:
                 raise ValueError("unsupported reference metric")
@@ -194,7 +200,8 @@ def self_test():
             s["channels"].append({"name": name, "kind": kind, "site": "junction-1",
                                   "reference": {"column":name,"unit":unit},
                                   "simulation": {"column":name,"unit":unit},
-                                  "reference_limits": {"rmse_si": .021*factor},
+                                  "reference_limits": dict({"rmse_si": .021*factor},
+                                      **({"integral_error_si_s": .021*factor} if kind == "flow" else {})),
                                   "refinement_limits": {"space":limit,"time":limit}})
         manifest = root / "suite.json"
         def run():
@@ -210,6 +217,19 @@ def self_test():
         assert good["status"] == "pass"
         assert all(abs(a["apparent_order"]-2.)<1e-9 for c in good["channels"].values()
                    for a in c["refinement"].values())
+        p_limits = s["channels"][0]["reference_limits"]
+        q_limits = s["channels"][1]["reference_limits"]
+        s["channels"][0]["reference_limits"] = {"bias_si": 1.}
+        rejects()
+        s["channels"][0]["reference_limits"] = p_limits
+        s["channels"][1]["reference_limits"] = {"rmse_si": 2.1e-8}
+        rejects()
+        s["channels"][1]["reference_limits"] = dict(q_limits, integral_error_si_s=1e-10)
+        assert run()["status"] == "fail"
+        s["channels"][1]["reference_limits"] = q_limits
+        s["channels"][0]["reference_limits"] = dict(p_limits, peak_phase_error_s=1e-6)
+        assert run()["status"] == "pass"
+        s["channels"][0]["reference_limits"] = p_limits
         old = s["runs"]["space_medium"]
         s["runs"]["space_medium"] = dict(old, dt_s=.02)
         rejects()
@@ -219,7 +239,7 @@ def self_test():
         s["channels"].append({"name":"q","kind":"flow","site":"junction-1",
                               "reference":{"column":"q","unit":"mL/s"},
                               "simulation":{"column":"q","unit":"mL/s"},
-                              "reference_limits":{"rmse_si":2.1e-8},
+                              "reference_limits":{"rmse_si":2.1e-8,"integral_error_si_s":2.1e-8},
                               "refinement_limits":{"space":{"min_order":1.99,"max_fine_medium_rmse_si":3.1e-8,"roundoff_rmse_si":1e-18},
                                                    "time":{"min_order":1.99,"max_fine_medium_rmse_si":3.1e-8,"roundoff_rmse_si":1e-18}}})
         s["runs"]["space_medium"] = dict(wave("space_medium.csv", .15), mesh_scale=2, dt_s=.01)
@@ -229,7 +249,7 @@ def self_test():
         lim = {"min_order":1., "max_fine_medium_rmse_si":1e-3, "roundoff_rmse_si":1e-9}
         assert convergence(0.,0.,2.,lim)["pass"]
         assert not convergence(1.,0.,2.,lim)["pass"]
-        print("manufactured order-two, independent axes, reference error, corrupted evidence and roundoff checks passed")
+        print("manufactured order-two, independent axes, mandatory waveform/volume limits, peak phase, corrupted evidence and roundoff checks passed")
 
 
 if __name__ == "__main__":
