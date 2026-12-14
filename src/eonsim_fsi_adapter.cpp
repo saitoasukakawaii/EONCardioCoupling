@@ -166,7 +166,21 @@ Vector EonSimFsiAdapter::advance(double t,double h,const Vector& p){
     return advance_waveform(t,h,{p,p,Waveform::held});
 }
 Vector EonSimFsiAdapter::advance_waveform(double t,double h,const PressureWaveform& wave){
+    return advance_impl(t,h,wave,nullptr);
+}
+Vector EonSimFsiAdapter::accept_fields(double t,double h,const Vector& p,const Vector& state){
+    return advance_impl(t,h,{p,p,Waveform::held},&state);
+}
+Vector EonSimFsiAdapter::advance_impl(double t,double h,const PressureWaveform& wave,const Vector* external_state){
     auto& c=*ctx_;const auto& p=wave.end_pa;
+    const bool external=external_state!=nullptr;
+    if(external){
+        if(c.ranks!=1||c.cfg.time_integration.scheme!=eonsim::TimeScheme::backward_euler||
+           !c.cfg.fsi.external_normal_axes.empty()||wave.kind!=Waveform::held||
+           external_state->empty()||external_state->size()>2048||
+           !std::all_of(external_state->begin(),external_state->end(),[](double v){return std::isfinite(v);}))
+            throw std::invalid_argument("Unsupported external FSI candidate acceptance");
+    }
     require_all(c.comm,p.size()==port_count()&&wave.start_pa.size()==p.size()&&
         (wave.kind==Waveform::held||wave.kind==Waveform::linear)&&
         (wave.kind!=Waveform::held||wave.start_pa==p)&&std::isfinite(t)&&t==time_&&
@@ -189,12 +203,19 @@ Vector EonSimFsiAdapter::advance_waveform(double t,double h,const PressureWavefo
     eonsim::FsiExternalWindow window{0,step_,t,h,0.,{}};
     for(std::size_t i=0;i<p.size();++i)window.ports.push_back({c.tags[i],p[i],wave.kind==Waveform::linear?std::optional<double>(wave.start_pa[i]):std::nullopt});
     cfg.fsi.external_window=std::move(window);
+    if(external){
+        cfg.fsi.external_exact_port_tangent=false;
+        cfg.fsi.external_tangent_block_pc=false;
+    }
     cfg.fsi.output_interval=0;cfg.fsi.pressure_face_history=false;cfg.fsi.checkpoint_interval=1;
     cfg.output=candidate/"field.vtu";cfg.restart=checkpoint_;
     cfg.checkpoint=candidate/"checkpoint";cfg.stop_after=step_+1;
     eonsim::FsiResult r;
-    try{r=eonsim::solve_fsi(c.comm,*c.mesh,cfg);}
-    catch(const eonsim::StepRejected& e){throw TrialFailure(std::string("Native FSI rejected: ")+e.what());}
+    try{
+        r=external?eonsim::accept_fsi_external_fields(c.comm,*c.mesh,cfg,*external_state):
+                   eonsim::solve_fsi(c.comm,*c.mesh,cfg);
+    }catch(const eonsim::StepRejected& e){throw TrialFailure(std::string("Native FSI rejected: ")+e.what());}
+    require_all(c.comm,r.external_field_accepted==external,"Native FSI acceptance path mismatch");
     auto next=std::move(r.external_exchanges);
     bool valid=next.size()==p.size();
     Vector v,receipt;
@@ -235,7 +256,10 @@ Vector EonSimFsiAdapter::advance_waveform(double t,double h,const PressureWavefo
     }
     require_all(c.comm,valid,"Native FSI exchange receipt mismatch");agree(c.comm,receipt);
     auto jacobian=std::move(r.external_inward_volume_jacobian);
-    bool tangent_ok=c.cfg.fsi.external_exact_port_tangent?jacobian.size()==p.size():jacobian.empty();
+    bool tangent_ok=(!external&&c.cfg.fsi.external_exact_port_tangent)?jacobian.size()==p.size():jacobian.empty();
+    if(external&&(r.external_tangent_max_relative_residual!=0.||
+       r.external_tangent_action_calls||r.external_tangent_pc_calls||r.external_tangent_iterations))
+        tangent_ok=false;
     Vector entries;
     for(const auto& row:jacobian){
         if(row.size()!=p.size())tangent_ok=false;
@@ -250,6 +274,11 @@ Vector EonSimFsiAdapter::advance_waveform(double t,double h,const PressureWavefo
     agree(c.comm,entries);
     // Allocation/validation precedes publishing the local accepted descriptor.
     auto generation=c.published(candidate);
+    if(external){
+        // Independently reopen the concrete generation before advertising it.
+        const auto history=eonsim::validate_fsi_external_checkpoint(c.comm,*c.mesh,c.cfg,c.tags,generation,step_+1,t+h);
+        require_all(c.comm,history.empty(),"Unexpected external BE FSI transport history");
+    }
     std::optional<eonsim::FsiExternalExchange> single;
     if(next.size()==1)single=next.front();
     checkpoint_.swap(generation);exchanges_.swap(next);exchange_=single;time_=t+h;++step_;

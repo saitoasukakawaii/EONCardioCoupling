@@ -44,6 +44,8 @@ int main(int argc,char** argv){
         auto make=[&](bool tangent){return std::make_unique<EonSimFsiAdapter>(comm,mesh,
             tangent?exact_cfg:cfg,std::vector<int>{1,7},root/"trials");};
         auto a=make(true),reference=make(false);
+        std::unique_ptr<EonSimFsiAdapter> external;
+        if(mode=="be"&&size==1)external=make(true);
         if(mode=="be"&&size==1){
             const auto before=reference->checkpoint();
             const Vector p{.2,.1};const double h=.004;
@@ -252,6 +254,64 @@ int main(int argc,char** argv){
                 }
                 require(reference->checkpoint()==saved&&native.checkpoint()==candidate_saved,
                         "native convergence probe changed accepted generation");
+                const auto old=external->checkpoint();
+                const auto old_path=external->checkpoint_directory();
+                const auto published_count=[&]{
+                    std::size_t count=0;
+                    for(const auto& entry:fs::directory_iterator(root/"trials"))
+                        if(fs::is_regular_file(entry.path()/"checkpoint"/"current"))++count;
+                    return count;
+                };
+                const auto publications=published_count();
+                if(step==0){
+                    const auto predictor=external->evaluate_fields(time,h,p).state;
+                    bool refused=false;
+                    try{(void)external->accept_fields(time,h,p,predictor);}
+                    catch(const TrialFailure&){refused=true;}
+                    require(refused,"unconverged external candidate must not commit");
+                    refused=false;
+                    try{(void)external->accept_fields(time,h,p,{});}
+                    catch(const std::invalid_argument&){refused=true;}
+                    require(refused,"empty external candidate must fail closed");
+                    require(external->checkpoint()==old&&external->checkpoint_directory()==old_path&&
+                            publications==published_count(),"rejected external candidate published a generation");
+                }
+                const auto accepted=external->accept_fields(time,h,p,endpoint);
+                require(external->time_s()==time+h&&external->accepted_step()==step+1&&
+                        external->checkpoint_directory()!=old_path&&
+                        external->trial_volume_jacobian().empty()&&
+                        external->trial_tangent_action_calls()==0&&
+                        external->trial_tangent_pc_calls()==0&&
+                        external->trial_tangent_iterations()==0,
+                        "external acceptance did not publish an independent candidate generation");
+                require(published_count()==publications+1,"external acceptance must publish exactly one generation");
+                require(accepted==volume,"external acceptance exchange differs from native solve");
+                const auto& expected=native.exchanges();
+                const auto& actual=external->exchanges();
+                require(expected.size()==actual.size(),"external physical receipt shape");
+                for(std::size_t k=0;k<actual.size();++k){
+                    require(actual[k].outward_pressure_work_j==expected[k].outward_pressure_work_j&&
+                            actual[k].volume_before_m3==expected[k].volume_before_m3&&
+                            actual[k].volume_after_m3==expected[k].volume_after_m3,
+                            "external physical receipt differs from native solve");
+                }
+                require(external->evaluate_fields(time+h,h,p).state==endpoint,
+                        "external acceptance changed the supplied reduced state");
+                require(reference->checkpoint()==saved&&native.checkpoint()==candidate_saved,
+                        "external acceptance changed another accepted descriptor");
+                // Independently restore the external generation before the
+                // second step; its accepted predecessor must be identical.
+                const auto committed=external->checkpoint();
+                auto restarted=make(true);
+                restarted->restore_checkpoint(committed);
+                require(restarted->checkpoint()==committed&&
+                        restarted->evaluate_fields(time+h,h,p).state==endpoint,
+                        "external accepted generation failed restart");
+                bool stale=false;
+                try{(void)restarted->accept_fields(time,h,p,endpoint);}
+                catch(const std::invalid_argument&){stale=true;}
+                require(stale&&restarted->checkpoint()==committed,"external stale clock must fail closed");
+                external=std::move(restarted);
             }
             require(J.size()==2&&J[0].size()==2&&J[1].size()==2,"exact native response shape");
             require(J[0][0]>0&&J[1][1]>0&&std::abs(J[0][1])>1e-10&&std::abs(J[1][0])>1e-10,
