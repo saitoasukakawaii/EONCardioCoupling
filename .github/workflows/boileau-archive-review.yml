@@ -1,0 +1,57 @@
+name: Independent archived B3-B4 review
+on:
+  pull_request:
+    paths:
+      - 'validation/review_boileau_b3_b4.py'
+      - '.github/workflows/boileau-archive-review.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  archive-review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - benchmark: 3
+            artifact: 16760619368
+            digest: 615a4cac6d9e00a03d02d6c07c6f2a65d19e2062b881c0f1f49f96d02dcfa8ee
+          - benchmark: 4
+            artifact: 16755247791
+            digest: bed1bc0639baeba258dd3e9a6ec078fcfb87e23710b5d128971d5ae4e23324e8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash tools/ci/install_ubuntu_packages.sh python3-numpy python3-yaml
+      - name: Manufactured independent reviewer checks
+        run: |
+          /usr/bin/python3 -m py_compile validation/review_boileau_b3_b4.py
+          /usr/bin/python3 validation/review_boileau_b3_b4.py --self-test
+      - name: Download and authenticate original artifacts without native solves
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ matrix.artifact }}
+          DIGEST: ${{ matrix.digest }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16745860186/zip" > author.zip
+          echo '25fd615a0ef540d081328c760b1d2fe059f932816ac6a94eb16372c462404e5b  author.zip' | sha256sum -c -
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT/zip" > native.zip
+          echo "$DIGEST  native.zip" | sha256sum -c -
+      - name: Rebuild independent numerical receipt
+        env:
+          BENCHMARK: ${{ matrix.benchmark }}
+        run: |
+          mkdir evidence
+          git rev-parse HEAD > evidence/reviewer-revision.txt
+          sha256sum validation/review_boileau_b3_b4.py > evidence/reviewer-sha256.txt
+          /usr/bin/python3 validation/review_boileau_b3_b4.py --benchmark "$BENCHMARK" --archive native.zip --author author.zip --receipt evidence/receipt.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: independent-boileau-b${{ matrix.benchmark }}-archive-review
+          path: evidence/
+          if-no-files-found: warn
