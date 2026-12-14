@@ -19,6 +19,7 @@ on:
       - 'tests/test_eonsim_fsi_time.cpp'
       - 'tests/test_eonsim_fsi_tangent.cpp'
       - 'tools/verify_fsi_tangent.py'
+      - 'tools/verify_fsi_external_ledger.py'
       - 'include/eoncardiocoupling/time_exchange.hpp'
       - 'tests/test_time_exchange.cpp'
       - 'tools/verify_fsi_time.py'
@@ -103,7 +104,9 @@ jobs:
           mpiexec -n 1 build-fsi/test_eonsim_fsi_time build-fsi/case/case.yaml build-fsi/time1
           mpiexec -n 2 build-fsi/test_eonsim_fsi_time build-fsi/case/case.yaml build-fsi/time2
           python3 tools/verify_fsi_time.py build-fsi/time1/time.csv build-fsi/time2/time.csv
+          python3 tools/verify_fsi_external_ledger.py --self-test
           mpiexec -n 1 build-fsi/test_eonsim_fsi_tangent build-fsi/case-multi/case.yaml build-fsi/tangent1
+          python3 tools/verify_fsi_external_ledger.py build-fsi/tangent1/external_ledger.csv build-fsi/external_ledger_audit.json
           mpiexec -n 2 build-fsi/test_eonsim_fsi_tangent build-fsi/case-multi/case.yaml build-fsi/tangent2
           python3 tools/verify_fsi_tangent.py build-fsi/tangent1/tangent.csv build-fsi/tangent2/tangent.csv build-fsi/tangent_audit.json
           for mode in bdf2 alpha matrixfree blockpc; do
@@ -125,6 +128,8 @@ jobs:
             build-fsi/moving_tangent_audit.json
             build-fsi/time*/time.csv
             build-fsi/tangent*/tangent.csv
+            build-fsi/tangent1/external_ledger.csv
+            build-fsi/external_ledger_audit.json
             build-fsi/tangent_audit.json
             build-fsi/tangent_*_audit.json
             build-fsi/Testing/Temporary/LastTest.log

@@ -103,6 +103,22 @@ against native condensed solves for two BE windows including a restart,
 reject an unconverged predictor and stale/empty commands, and verify
 independent generation ownership and restart.
 
+### MONO-17e1: independent raw BE exchange ledger
+
+The existing single-rank native tangent test additionally writes eight
+raw accepted port receipts (two paths, two windows, two tags) from the
+already executed native and external candidate paths. The standard-library
+Python verifier independently recomputes signed BE transport, pressure
+work, shared fluid inventory, restart clock/inventory continuity, and
+per-port native/external parity. It rejects missing, duplicate and
+nonfinite evidence and writes a SHA-256-bound JSON report. A synthetic
+unit suite checks corrupted receipts, continuity and parity without
+running another native solve. The inventory budget is the existing
+synthetic fixed-port fixture budget (5e-7 m3 + 3% of net inward volume);
+it is not a universal mass tolerance or clinical acceptance standard.
+This is a port-work and secant-volume accounting audit; full energy,
+kinematics and independent geometric reconstruction remain separate gates.
+
 The existing single-rank BE tangent test now checks off-root centered
 directional A/C, independent pressure perturbations B/D, and no
 checkpoint publication. This does NOT constitute the 0D-1D-3D full-field

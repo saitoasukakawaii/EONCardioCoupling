@@ -144,6 +144,14 @@ int main(int argc,char** argv){
             require(reference->checkpoint()==before&&!fs::exists(root/"trials"/"full-field-probe-never-write")&&
                 !fs::exists(root/"trials"/"full-field-probe-never-write.vtu"),"probe must not publish state");
         }
+        std::ofstream external_ledger;
+        if(external&&rank==0){
+            external_ledger.open(root/"external_ledger.csv");
+            require(bool(external_ledger),"external ledger open");
+            external_ledger<<std::setprecision(17)
+                <<"source,step,tag,t0_s,t1_s,dt_s,pressure_pa,area_m2,outward_q_m3_s,outward_volume_m3,outward_work_j,"
+                  "volume_before_m3,volume_after_m3,returned_inward_m3\n";
+        }
         std::ofstream out;
         if(rank==0){out.open(root/"tangent.csv");out<<std::setprecision(17)
             <<"step,row,col,analytic_m3_pa,fd_m3_pa,linear_relative_residual\n";}
@@ -311,6 +319,21 @@ int main(int argc,char** argv){
                 try{(void)restarted->accept_fields(time,h,p,endpoint);}
                 catch(const std::invalid_argument&){stale=true;}
                 require(stale&&restarted->checkpoint()==committed,"external stale clock must fail closed");
+                if(rank==0){
+                    // Raw receipts only; the standalone Python audit independently
+                    // reconstructs mass, BE transport, pressure work and parity.
+                    const auto write_row=[&](const char* source,const eonsim::FsiExternalExchange& x,double returned){
+                        external_ledger<<source<<','<<x.step<<','<<x.tag<<','<<x.start_s<<','<<x.end_s<<','
+                            <<x.dt_s<<','<<x.pressure_pa<<','<<x.area_m2<<','<<x.outward_flow_m3_s<<','
+                            <<x.outward_volume_m3<<','<<x.outward_pressure_work_j<<','
+                            <<x.volume_before_m3<<','<<x.volume_after_m3<<','<<returned<<'\n';
+                    };
+                    for(std::size_t k=0;k<actual.size();++k){
+                        write_row("native",expected[k],volume[k]);
+                        write_row("external",actual[k],accepted[k]);
+                    }
+                    require(bool(external_ledger),"external ledger write");
+                }
                 external=std::move(restarted);
             }
             require(J.size()==2&&J[0].size()==2&&J[1].size()==2,"exact native response shape");
@@ -367,6 +390,7 @@ int main(int argc,char** argv){
         catch(const std::invalid_argument&){refused=true;}
         require(refused,"unsupported svFSI alpha exact tangent must fail closed");
         if(rank==0){
+            if(external){external_ledger.close();require(bool(external_ledger),"external ledger close");}
             out.close();require(bool(out),"exact tangent evidence write");
             std::cout<<std::setprecision(17)<<"native FSI exact port tangent ranks="<<size
                 <<" max_abs_error_m3_pa="<<worst<<" max_relative_linear_residual="<<max_linear
