@@ -281,6 +281,29 @@ RHS shape. This qualifies only the bounded serial frozen-reference
 path after CI passes. It is not a scalable FE block inverse, a
 distributed nonlinear solver, or a FGMRES nonlinear trajectory test.
 
+### MONO-17h2b: restarted FGMRES nonlinear continuation and linear ledger
+
+The follow-up reference fixture uses one dense first window and one
+right-preconditioned PETSc FGMRES second window, after restoring the
+complete accepted three-domain checkpoint. Both use the same explicit
+lazy native inverse policy; dense exact action does not request it.
+The second window has no dense fallback. No additional nonlinear
+trajectory or condensed reference solve is introduced. Existing
+field, pressure, volume, pressure-work and single-generation gates
+remain unchanged.
+
+FullFieldReport now pairs each successful Newton correction's scaled
+RHS norm with the true linear residual norm. Accepted adaptive reports
+preserve coarse/first-half/second-half ordering for both vectors.
+A new per-correction CSV and independent Python gate check contiguous
+iteration coverage, fixed fixture tolerances, recomputed residual limits,
+solver selection and actual PC/matvec counts against the accepted-window
+receipt. This is an audit of reported true-residual norms, not an
+independent reconstruction of the full Jacobian. The original frozen
+linear dense-vs-FGMRES correction test remains as the independent
+linear comparison. Native and core CI must qualify the new trajectory;
+this does not establish scalable sparse or MPI-distributed FSI.
+
 The existing single-rank BE tangent test now checks off-root centered
 directional A/C, independent pressure perturbations B/D, and no
 checkpoint publication. This does NOT constitute the 0D-1D-3D full-field

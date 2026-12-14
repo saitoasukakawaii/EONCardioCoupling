@@ -161,6 +161,16 @@ void test_restart_retry(){
     try{no_checkpoint.save_checkpoint(sink);}catch(const std::logic_error&){unavailable=true;}
     require(unavailable&&sink.str().empty(),"Unsupported backend must not publish partial checkpoint");
 }
+void check_linear_receipts(const FullFieldReport& r,const FullFieldOptions& o){
+    require(r.linear_rhs_norms.size()==r.newton_iterations&&
+            r.linear_true_residuals.size()==r.newton_iterations,"paired Newton linear receipt shape");
+    for(std::size_t i=0;i<r.newton_iterations;++i){
+        const double rhs=r.linear_rhs_norms[i],residual=r.linear_true_residuals[i];
+        require(std::isfinite(rhs)&&rhs>=0.&&std::isfinite(residual)&&residual>=0.&&
+                residual<=std::max(o.linear.absolute_tol,o.linear.relative_tol*rhs),
+                "paired Newton true residual gate");
+    }
+}
 void test_adaptive(){
     FullFieldOptions o;o.internal_tol=1e-11;o.abs_flow_tol=1e-14;
     o.pressure_scale_pa=100.;o.flow_scale_m3_s=1e-5;
@@ -171,6 +181,7 @@ void test_adaptive(){
     a.field_abs_scaled=2e-5;a.field_rel=0.;
     auto c=make();const auto before=checkpoint(c);
     const auto r=c.step_adaptive(.08,.000625,o,a);
+    check_linear_receipts(r,o);
     require(r.adaptive&&r.rejected_steps>0&&r.estimated_field_error<=1.&&
             r.midpoint_s>0.&&r.midpoint_s<r.end_s,"Adaptive field error gate not exercised");
     auto direct=make();auto f=direct.step(r.midpoint_s,o);
@@ -181,7 +192,14 @@ void test_adaptive(){
     for(std::size_t i=0;i<r.inward_volume_m3.size();++i)
         for(std::size_t j=0;j<r.inward_volume_m3[i].size();++j)
             near(r.inward_volume_m3[i][j],f.inward_volume_m3[i][j]+g.inward_volume_m3[i][j],0.);
-    auto coarse=make();coarse.step(r.end_s,o);
+    auto coarse=make();const auto coarse_report=coarse.step(r.end_s,o);
+    Vector rhs=coarse_report.linear_rhs_norms,residual=coarse_report.linear_true_residuals;
+    for(const auto* half:{&f,&g}){
+        rhs.insert(rhs.end(),half->linear_rhs_norms.begin(),half->linear_rhs_norms.end());
+        residual.insert(residual.end(),half->linear_true_residuals.begin(),half->linear_true_residuals.end());
+    }
+    require(r.linear_rhs_norms==rhs&&r.linear_true_residuals==residual,
+            "adaptive receipt ordering must be coarse, first half, second half");
     double independent=0.;
     for(std::size_t i=0;i<2;++i)
         independent=std::max(independent,std::abs(static_cast<const Storage&>(coarse.model(i)).x()-
@@ -235,6 +253,7 @@ int main()try{
     for(double h:{.03,.02,.04}){
         const auto old0=static_cast<const Storage&>(c.model(0)).x(),old1=static_cast<const Storage&>(c.model(1)).x();
         const auto r=c.step(h,o);
+        check_linear_receipts(r,o);
         require(r.newton_iterations>=2&&r.field_state.size()==2&&r.max_scaled_internal_residual<=o.internal_tol,"nonlinear full-field solve not exercised");
         const double x0=static_cast<const Storage&>(c.model(0)).x(),x1=static_cast<const Storage&>(c.model(1)).x();
         near(x0+x1,old0+old1,1e-10);

@@ -113,6 +113,8 @@ jobs:
           python3 tests/native_multiscale/audit_team_restart.py build-multiscale/teams/teams_restart.csv build-multiscale/teams_restart_audit.json
           mpiexec -n 1 build-multiscale/test_native_multiscale build-multiscale/case-multi/case.yaml build-multiscale/full-field native-full-field
           python3 tests/native_multiscale/audit_full_field_ring.py build-multiscale/full-field/full_field_ring.csv build-multiscale/full_field_ring_audit.json
+          python3 tests/native_multiscale/audit_fgmres_trajectory.py --self-test
+          python3 tests/native_multiscale/audit_fgmres_trajectory.py build-multiscale/full-field/full_field_ring.csv build-multiscale/full-field/full_field_linear_history.csv build-multiscale/fgmres_trajectory_audit.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -134,6 +136,8 @@ jobs:
             build-multiscale/teams_restart_audit.json
             build-multiscale/full-field/full_field_ring.csv
             build-multiscale/full-field/full_field_fgmres.csv
+            build-multiscale/full-field/full_field_linear_history.csv
+            build-multiscale/fgmres_trajectory_audit.json
             build-multiscale/full_field_ring_audit.json
             build-multiscale/toolchain.txt
             build-multiscale/runtime-linkage.txt

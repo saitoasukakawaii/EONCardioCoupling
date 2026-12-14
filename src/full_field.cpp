@@ -349,6 +349,7 @@ FullFieldReport FullFieldCoupler::step(double h,const FullFieldOptions& o){
         const auto r=li::solve_full_field(*e.op,o.linear);
         report.linear_iterations+=r.iterations;report.matvecs+=r.matvecs;
         report.pc_applications+=r.pc_applications;report.linear_true_residuals.push_back(r.true_residual);
+        report.linear_rhs_norms.push_back(e.merit);
         const auto d=e.op->correction(r.direction);
         bool accepted=false;double alpha=1.;
         for(std::size_t k=0;k<o.max_backtracks;++k,alpha*=.5){
@@ -452,6 +453,10 @@ FullFieldReport FullFieldCoupler::step_adaptive(double h,double min_h,
             residuals.insert(residuals.end(),f.linear_true_residuals.begin(),f.linear_true_residuals.end());
             residuals.insert(residuals.end(),g.linear_true_residuals.begin(),g.linear_true_residuals.end());
             g.linear_true_residuals.swap(residuals);
+            Vector rhs=r.linear_rhs_norms;
+            rhs.insert(rhs.end(),f.linear_rhs_norms.begin(),f.linear_rhs_norms.end());
+            rhs.insert(rhs.end(),g.linear_rhs_norms.begin(),g.linear_rhs_norms.end());
+            g.linear_rhs_norms.swap(rhs);
             models_.swap(fine.models_);pressure_.swap(fine.pressure_);time_=fine.time_;
             return g;
         }catch(const TrialFailure&){
