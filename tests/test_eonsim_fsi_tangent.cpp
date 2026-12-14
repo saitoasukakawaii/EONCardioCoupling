@@ -115,6 +115,46 @@ int main(int argc,char** argv){
                         again.inward_volume_m3==e.inward_volume_m3&&
                         again.A==e.A&&again.B==e.B&&again.C==e.C&&again.D==e.D,
                         "repeated restart field probe is not reproducible");
+                // Bind all exact actions to the same immutable history.
+                const auto frozen=reference->evaluate_field_actions(time,h,p,e.state);
+                const auto& action=frozen.actions;
+                require(frozen.state==e.state&&frozen.accepted_step==step&&
+                        frozen.start_s==time&&frozen.dt_s==h&&!action.solve_A&&
+                        action.residual==e.residual&&action.volume==e.inward_volume_m3,
+                        "invalid frozen native action receipt");
+                Vector direction(e.state.size());
+                auto lo=e.state,hi=e.state;constexpr double eps=1e-7;
+                for(std::size_t j=0;j<direction.size();++j){
+                    direction[j]=std::sin(.37*(j+1));lo[j]-=eps*direction[j];hi[j]+=eps*direction[j];
+                }
+                const auto l=reference->evaluate_fields(time,h,p,lo);
+                const auto u=reference->evaluate_fields(time,h,p,hi);
+                const auto av=action.A(direction),cv=action.C(direction);
+                double err=0.,scale=0.;
+                for(std::size_t i=0;i<av.size();++i){
+                    const double fd=(u.residual[i]-l.residual[i])/(2*eps);
+                    err=std::max(err,std::abs(av[i]-fd));scale=std::max(scale,std::abs(fd));
+                }
+                require(err<=1e-7+2e-4*scale,"restart native A action versus centered residual");
+                for(std::size_t i=0;i<cv.size();++i){
+                    const double fd=(u.inward_volume_m3[i]-l.inward_volume_m3[i])/(2*eps);
+                    require(std::abs(cv[i]-fd)<=1e-10+2e-5*std::abs(fd),"restart native C action versus centered volume");
+                }
+                for(std::size_t j=0;j<p.size();++j){
+                    Vector unit(p.size(),0.);unit[j]=1.;
+                    const auto bv=action.B(unit),dv=action.D(unit);
+                    auto p0=p,p1=p;p0[j]-=1e-3;p1[j]+=1e-3;
+                    const auto l0=reference->evaluate_fields(time,h,p0,e.state);
+                    const auto l1=reference->evaluate_fields(time,h,p1,e.state);
+                    for(std::size_t i=0;i<bv.size();++i){
+                        const double fd=(l1.residual[i]-l0.residual[i])/.002;
+                        require(std::abs(bv[i]-fd)<=1e-8+2e-5*std::abs(fd),"restart native B action versus centered load");
+                    }
+                    for(std::size_t i=0;i<dv.size();++i){
+                        const double fd=(l1.inward_volume_m3[i]-l0.inward_volume_m3[i])/.002;
+                        require(std::abs(dv[i]-fd)<=1e-10+2e-5*std::abs(fd),"restart native D action versus centered exchange");
+                    }
+                }
                 bool stale=false;
                 try{(void)reference->evaluate_fields(0.,h,p);}
                 catch(const std::invalid_argument&){stale=true;}
