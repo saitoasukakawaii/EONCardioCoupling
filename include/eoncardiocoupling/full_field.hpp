@@ -77,12 +77,14 @@ struct FullFieldReport {
     std::vector<Vector> field_state,inward_volume_m3;
     std::size_t newton_iterations=0,evaluations=0,linear_iterations=0,matvecs=0,pc_applications=0;
     Vector linear_true_residuals;
+    std::size_t rejected_steps=0;
 };
 
 // In-process simultaneous nonlinear Newton, not MPI-distributed fields.
 // Owns backend states; all candidate states are accepted together or none.
 class FullFieldCoupler {
     std::vector<std::unique_ptr<Model>> models_;
+    std::vector<Junction> junctions_;
     std::vector<std::vector<std::size_t>> map_;
     Vector pressure_;
     double time_;
@@ -92,5 +94,12 @@ public:
     const Vector& pressure_pa()const noexcept{return pressure_;}
     const Model& model(std::size_t i)const{return *models_.at(i);}
     FullFieldReport step(double h,const FullFieldOptions& = {});
+    // Recover only from TrialFailure; returns ONE accepted window.
+    FullFieldReport step_with_retry(double h,double min_h,const FullFieldOptions& = {},
+                                    std::size_t max_retries=12);
+    FullFieldCoupler clone() const;
+    // Versioned checkpoint of accepted outer and model states.
+    void save_checkpoint(std::ostream&) const;
+    void load_checkpoint(std::istream&);
 };
 }

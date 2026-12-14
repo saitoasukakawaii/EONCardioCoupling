@@ -1,3 +1,4 @@
+#include <sstream>
 #include <eoncardiocoupling/cardio0d_adapter.hpp>
 #include <eoncardiocoupling/cardio1d_adapter.hpp>
 #include <yaml-cpp/yaml.h>
@@ -85,6 +86,7 @@ void coupled(bool visco){
     FullFieldCoupler full(std::move(models),{{"A",{{0,0},{1,0}},p[0]},{"B",{{0,1},{1,1}},p[1]}},t0);
     FullFieldOptions o;o.internal_tol=1e-11;o.abs_flow_tol=1e-13;o.rel_flow_tol=1e-9;
     o.flow_scale_m3_s=1e-6;o.linear.relative_tol=1e-10;o.linear.absolute_tol=1e-13;
+    auto restart=full.clone();
     double max_area=0.,max_flow=0.,max_exchange=0.;
     for(bool ramp:{false,true,false}){
         const auto& previous=dynamic_cast<const Cardio1DAdapter&>(full.model(1));
@@ -144,6 +146,18 @@ void coupled(bool visco){
         restored.restore_checkpoint(accepted.checkpoint());
         require(restored.checkpoint()==accepted.checkpoint(),"solved FV checkpoint integrity");
     }
+    // Restore an earlier native configuration to the accepted common time.
+    std::stringstream checkpoint;
+    full.save_checkpoint(checkpoint);restart.load_checkpoint(checkpoint);
+    require(restart.time_s()==full.time_s()&&restart.pressure_pa()==full.pressure_pa(),
+            "Native full-field restart outer state");
+    for(std::size_t k=0;k<2;++k)
+        require(restart.model(k).checkpoint()==full.model(k).checkpoint(),"Native full-field restart domain payload");
+    const double h=.25*dynamic_cast<const Cardio1DAdapter&>(full.model(1)).network().maxDt();
+    o.waveform=Waveform::linear;
+    const auto a_report=full.step(h,o),b_report=restart.step(h,o);
+    require(a_report.pressure_pa==b_report.pressure_pa&&a_report.field_state==b_report.field_state&&
+            a_report.inward_volume_m3==b_report.inward_volume_m3,"Native full-field restart continuation");
     std::cout<<std::setprecision(17)<<"native full-field 0D-1D "<<(visco?"viscoelastic":"elastic")
         <<" max_area_error_m2="<<max_area<<" max_flow_error_m3_s="<<max_flow
         <<" max_exchange_error_m3="<<max_exchange<<'\n';

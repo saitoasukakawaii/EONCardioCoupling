@@ -1,13 +1,17 @@
 #include <eoncardiocoupling/full_field.hpp>
 #include <iostream>
+#include <iomanip>
+#include <limits>
+#include <locale>
+#include <sstream>
 using namespace eon::cardio::coupling;
 namespace li=eon::cardio::coupling::linearization;
 void require(bool b,const char* msg){if(!b)throw std::runtime_error(msg);}
 void near(double a,double b,double tol){require(std::isfinite(a)&&std::abs(a-b)<=tol,"full-field numerical mismatch");}
 class Storage final:public FullFieldModel{
-    double x_,time_=0.,bias_;bool fail_;
+    double x_,time_=0.,bias_,max_h_;bool fail_;
 public:
-    Storage(double x,double bias,bool fail=false):x_(x),bias_(bias),fail_(fail){}
+    Storage(double x,double bias,bool fail=false,double max_h=1.):x_(x),bias_(bias),max_h_(max_h),fail_(fail){}
     std::size_t port_count()const noexcept override{return 2;}
     std::unique_ptr<Model> clone()const override{return std::make_unique<Storage>(*this);}
     Vector advance(double,double,const Vector&)override{throw std::logic_error("Condensed advance must not be used");}
@@ -27,18 +31,33 @@ public:
     }
     Vector accept_field(double t,double h,const Vector& x,const PressureWaveform& w)override{
         auto d=field_linearization(t,h,x,w);
-        if(fail_)throw TrialFailure("Injected acceptance failure");
+        if(fail_||h>max_h_)throw TrialFailure("Injected acceptance failure");
         if(std::abs(d.residual[0])>1e-9)throw TrialFailure("Storage residual not converged");
         x_=x[0];time_=t+h;return d.volume;
     }
     void validate_checkpoint_time(double t)const override{if(time_!=t)throw std::invalid_argument("storage time");}
+    std::string checkpoint()const override{
+        std::ostringstream s;s.imbue(std::locale::classic());
+        s<<std::setprecision(std::numeric_limits<double>::max_digits10)
+         <<"storage-v1 "<<x_<<' '<<time_<<' '<<bias_<<' '<<max_h_<<' '<<fail_;
+        return s.str();
+    }
+    void restore_checkpoint(const std::string& payload)override{
+        std::istringstream s(payload);s.imbue(std::locale::classic());
+        std::string magic;double x,t,b,m;bool f;
+        if(!(s>>magic>>x>>t>>b>>m>>f)||magic!="storage-v1"||!std::isfinite(x)||
+           !std::isfinite(t)||t<0.||b!=bias_||m!=max_h_||f!=fail_)
+            throw std::invalid_argument("Storage checkpoint configuration");
+        s>>std::ws;if(!s.eof())throw std::invalid_argument("Storage checkpoint trailing");
+        x_=x;time_=t;
+    }
     double x()const{return x_;}
 };
-FullFieldCoupler make(bool fail=false){
+FullFieldCoupler make(bool fail=false,double max_h=1.,bool swapped=false){
     std::vector<std::unique_ptr<Model>> m;
     m.push_back(std::make_unique<Storage>(.7,20.));
-    m.push_back(std::make_unique<Storage>(1.4,-10.,fail));
-    return FullFieldCoupler(std::move(m),{{"A",{{0,0},{1,0}},180.},{"B",{{0,1},{1,1}},210.}});
+    m.push_back(std::make_unique<Storage>(1.4,-10.,fail,max_h));
+    return FullFieldCoupler(std::move(m),{{"A",{{0,0},{1,swapped?1u:0u}},180.},{"B",{{0,1},{1,swapped?0u:1u}},210.}});
 }
 // A backend can return an accepted exchange that agrees with each trial
 // port within the receipt tolerance but violates a stricter global balance.
@@ -86,8 +105,64 @@ void test_committed_ledger(){
     c.model(0).validate_checkpoint_time(1.);
     c.model(1).validate_checkpoint_time(1.);
 }
+std::string checkpoint(const FullFieldCoupler& c){
+    std::ostringstream s;c.save_checkpoint(s);return s.str();
+}
+void load(FullFieldCoupler& c,const std::string& payload){
+    std::istringstream s(payload);c.load_checkpoint(s);
+}
+void test_restart_retry(){
+    FullFieldOptions o;o.internal_tol=1e-11;o.abs_flow_tol=1e-14;
+    o.pressure_scale_pa=100.;o.flow_scale_m3_s=1e-5;
+    auto c=make(false,.02);
+    const auto r=c.step_with_retry(.08,.01,o);
+    require(r.rejected_steps==2&&r.end_s==.02&&c.time_s()==.02,
+            "Retry must return exactly one accepted smaller window");
+    auto direct=make(false,.02);direct.step(.02,o);
+    require(checkpoint(c)==checkpoint(direct),"Rejected windows changed accepted history");
+    auto fork=c.clone();
+    const auto saved=checkpoint(c);
+    require(checkpoint(fork)==saved,"Full-field clone differs");
+    auto restarted=make(false,.02);
+    load(restarted,saved);
+    require(checkpoint(restarted)==saved,"Full-field restored checkpoint differs");
+    c.step(.01,o);restarted.step(.01,o);fork.step(.01,o);
+    require(checkpoint(c)==checkpoint(restarted)&&checkpoint(c)==checkpoint(fork),
+            "Full-field restart continuation differs");
+    const auto good=checkpoint(c);
+    auto reject=[&](FullFieldCoupler& target,const std::string& bad){
+        const auto prior=checkpoint(target);bool refused=false;
+        try{load(target,bad);}catch(const std::invalid_argument&){refused=true;}
+        require(refused&&checkpoint(target)==prior,"Full-field invalid restore must be transactional");
+    };
+    reject(c,saved+"extra");
+    reject(c,saved.substr(0,saved.size()-3));
+    auto wrong_clock=saved;const auto clock=wrong_clock.find("0.02");
+    require(clock!=std::string::npos,"Expected checkpoint clock");
+    wrong_clock.replace(clock,4,"0.03");reject(c,wrong_clock);
+    auto wrong_magic=saved;wrong_magic.replace(0,12,"EONCOUPLE");
+    reject(c,wrong_magic);
+    auto wrong_topology=make(false,.02,true);reject(wrong_topology,saved);
+    auto wrong_backend=make(false,.01);reject(wrong_backend,saved);
+    require(checkpoint(c)==good,"Rejected loads corrupted live state");
+    auto failure=make(true);const auto initial=checkpoint(failure);
+    bool refused=false;try{failure.step_with_retry(.08,.01,o,1);}
+    catch(const TrialFailure&){refused=true;}
+    require(refused&&checkpoint(failure)==initial,"Exhausted retry must roll back");
+    bool invalid=false;try{failure.step_with_retry(.01,.02,o);}
+    catch(const std::invalid_argument&){invalid=true;}
+    require(invalid&&checkpoint(failure)==initial,"Invalid retry must not change state");
+    std::vector<std::unique_ptr<Model>> unsupported;
+    unsupported.push_back(std::make_unique<ReceiptModel>(0.));
+    unsupported.push_back(std::make_unique<ReceiptModel>(0.));
+    FullFieldCoupler no_checkpoint(std::move(unsupported),{{"unsupported",{{0,0},{1,0}},100.}});
+    std::ostringstream sink;bool unavailable=false;
+    try{no_checkpoint.save_checkpoint(sink);}catch(const std::logic_error&){unavailable=true;}
+    require(unavailable&&sink.str().empty(),"Unsupported backend must not publish partial checkpoint");
+}
 int main()try{
     test_committed_ledger();
+    test_restart_retry();
     // A=0 (cannot condense) but the full two-by-two system is invertible.
     li::DomainActions a,b;
     a.residual={-2.};a.volume={-4.};
