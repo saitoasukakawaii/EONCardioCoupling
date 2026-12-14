@@ -1,0 +1,59 @@
+name: Native beat energy postprocessing
+on:
+  pull_request:
+    paths:
+      - 'tools/beat_energy.py'
+      - 'tools/verify_native_biventricular_energy.py'
+      - '.github/workflows/native-beat-energy.yml'
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: Successful continuous native beat workflow run ID
+        required: true
+        type: string
+      source_head_sha:
+        description: Exact 40-character beat run head SHA
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m py_compile tools/beat_energy.py tools/verify_native_biventricular_energy.py
+      - run: python3 tools/verify_native_biventricular_energy.py --self-test
+      - name: Verify archived source run identity
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.source_run_id }}
+          HEAD_SHA: ${{ inputs.source_head_sha }}
+        run: |
+          [[ "$RUN_ID" =~ ^[0-9]+$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > source-run.json
+          jq -e --arg sha "$HEAD_SHA" --arg repo "$GITHUB_REPOSITORY" \
+            '.head_sha==$sha and .repository.full_name==$repo and .conclusion=="success" and .path==".github/workflows/native-biventricular-beat.yml"' source-run.json
+      - uses: actions/download-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: continuous-native-beat-evidence
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.source_run_id }}
+          path: evidence
+      - name: Independently audit archived beat
+        if: github.event_name == 'workflow_dispatch'
+        run: python3 tools/verify_native_biventricular_energy.py evidence/biventricular_beat.csv evidence/biventricular_beat_audit.json energy_audit.json
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && always()
+        with:
+          name: native-beat-energy-evidence
+          path: |
+            source-run.json
+            energy_audit.json
+          if-no-files-found: warn
