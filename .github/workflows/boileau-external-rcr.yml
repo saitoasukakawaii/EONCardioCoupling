@@ -1,0 +1,144 @@
+name: Published external native 0D-1D RCR
+on:
+  pull_request:
+    paths:
+      - 'validation/boileau_native_coupler.cpp'
+      - 'validation/run_boileau_external.py'
+      - 'validation/prepare_boileau_b3_retry.py'
+      - 'src/cardio0d_adapter.cpp'
+      - '.github/workflows/boileau-external-rcr.yml'
+  workflow_dispatch:
+    inputs:
+      benchmark:
+        description: 'Explicit fresh B2/B4 calculation, or B3 failed-archive recovery'
+        type: choice
+        options: ['3', '2', '4']
+        default: '3'
+        required: true
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+# The original run 49273332580 has no such group and is not cancelled.
+# Subsequent recovery runs do not cancel an active numerical job.
+concurrency:
+  group: boileau-targeted-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+jobs:
+  recovery-readiness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      benchmark: ${{ steps.select.outputs.benchmark }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: select
+        name: Select B3 only on PR; require merged boundary fix
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BENCHMARK: ${{ inputs.benchmark || '3' }}
+        run: |
+          case "$BENCHMARK" in 2|3|4) ;; *) exit 1;; esac
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            test "$BENCHMARK" = 3
+          fi
+          echo "benchmark=$BENCHMARK" >> "$GITHUB_OUTPUT"
+          if [ "$BENCHMARK" = 3 ]; then
+            fix=$(gh api "repos/$GITHUB_REPOSITORY/pulls/83")
+            if ! jq -e '.merged == true and (.merge_commit_sha | type == "string")' <<< "$fix" >/dev/null; then
+              echo "::error::B3 recovery blocked: PR #83 must pass relevant regression and merge first. No native trajectory launched."
+              exit 1
+            fi
+            rev=$(jq -r .merge_commit_sha <<< "$fix")
+            if ! git merge-base --is-ancestor "$rev" HEAD; then
+              echo "::error::B3 recovery blocked: align this branch to the merged #83 revision first."
+              exit 1
+            fi
+            if ! git diff --quiet "$rev" HEAD -- src/cardio0d_adapter.cpp tests/test_cardio0d_adapter.cpp; then
+              echo "::error::B3 recovery blocked: the tested boundary fix has changed."
+              exit 1
+            fi
+          fi
+  external-rcr:
+    needs: recovery-readiness
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      BENCHMARK: ${{ needs.recovery-readiness.outputs.benchmark }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONCardio1D
+          ref: bdcadfe75d8cf5201c5008143ec2ad5d664f0e71
+          path: upstream-cardio1d
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONCardio0D
+          ref: 01d285332ca03dda19558f3aeb7b230e3ce13f57
+          path: upstream-cardio0d
+          persist-credentials: false
+      - name: Install pinned-build dependencies
+        run: bash tools/ci/install_ubuntu_packages.sh gfortran libeigen3-dev libfftw3-dev libyaml-cpp-dev libjsoncpp-dev pkg-config python3-numpy python3-yaml
+      - name: Build same-revision boundary regression and external driver
+        run: |
+          cmake -S . -B build-paper -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DEON_COUPLING_BOILEAU_VALIDATION=ON -DEON_CARDIO1D_SOURCE_DIR="$PWD/upstream-cardio1d" -DEON_CARDIO0D_SOURCE_DIR="$PWD/upstream-cardio0d" -DHREATS_NATIVE=OFF -DHREATS_STRICT_FP=ON -DUSE_OpenMP=OFF -DUSE_TRANSPORT=OFF -DUSE_ADIOS2=OFF -DEONCARDIO1D_ALLOW_FETCH_DEPS=OFF
+          cmake --build build-paper --target test_cardio0d_adapter eon-boileau-coupler --parallel 2
+      - name: Require boundary regression at the actual recovery revision
+        if: env.BENCHMARK == '3'
+        run: ctest --test-dir build-paper -R '^coupling_cardio0d_adapter$' --output-on-failure -V
+      - name: Download only the immutable failed B3 evidence
+        if: env.BENCHMARK == '3'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16747742085/zip" > failed-b3.zip
+          echo '3993ba85a4ae0415a32552732d4bf2dfe1cf7e22e51790bc8b07b635725e5f1c  failed-b3.zip' | sha256sum -c -
+      - name: Original author archive (explicit manual B2/B4 only)
+        if: env.BENCHMARK != '3'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16745860186/zip" > original-author.zip
+          echo '25fd615a0ef540d081328c760b1d2fe059f932816ac6a94eb16372c462404e5b  original-author.zip' | sha256sum -c -
+          mkdir author-data
+          unzip -q original-author.zip -d author-data
+      - name: Run only the selected case with unchanged numerical gates
+        run: |
+          if [ "$BENCHMARK" = 3 ]; then
+            /usr/bin/python3 validation/run_boileau_external.py --upstream upstream-cardio1d --cardio0d upstream-cardio0d --retry-b3-archive failed-b3.zip --benchmark 3 --executable build-paper/eon-boileau-coupler --output evidence --timeout 1500
+          else
+            /usr/bin/python3 validation/run_boileau_external.py --upstream upstream-cardio1d --cardio0d upstream-cardio0d --author author-data --benchmark "$BENCHMARK" --executable build-paper/eon-boileau-coupler --output evidence --timeout 1500
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: external-rcr-boileau-${{ env.BENCHMARK }}-targeted
+          path: |
+            evidence/
+            build-paper/Testing/Temporary/LastTest.log
+          if-no-files-found: warn
+  campaign-evidence:
+    if: always() && github.event_name == 'pull_request'
+    needs: [recovery-readiness, external-rcr]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require original B2/B4 and new B3 evidence without rerunning B2/B4
+        env:
+          GH_TOKEN: ${{ github.token }}
+          B3_RESULT: ${{ needs.external-rcr.result }}
+        run: |
+          test "$B3_RESULT" = success || { echo "::error::B3 recovery has not passed"; exit 1; }
+          for job in 151606453975 151606453927; do
+            result=$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$job")
+            jq -e '.run_id == 49273332580 and .status == "completed" and .conclusion == "success"' <<< "$result" >/dev/null ||
+              { echo "::error::Original B2/B4 job $job not yet qualified; preserve it for review, do not duplicate it"; exit 1; }
+          done
+          echo 'Historical B2/B4 and new B3 case gates passed on their recorded revisions; this is not a common-version production qualification.'
