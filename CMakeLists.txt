@@ -125,6 +125,8 @@ if(TARGET EON::Cardio1D)
       target_link_libraries(test_native_y_rcr PRIVATE EON::CardioCoupling0D EON::CardioCoupling1D)
       add_test(NAME coupling_native_y_rcr COMMAND test_native_y_rcr "${CMAKE_CURRENT_BINARY_DIR}/native_y_rcr.csv")
       set_tests_properties(coupling_native_y_rcr PROPERTIES TIMEOUT 120)
+      add_test(NAME coupling_native_y_multirate COMMAND test_native_y_rcr --multirate "${CMAKE_CURRENT_BINARY_DIR}/native_y_multirate.csv")
+      set_tests_properties(coupling_native_y_multirate PROPERTIES TIMEOUT 180)
       add_executable(test_native_periodic tests/test_native_periodic.cpp)
       target_link_libraries(test_native_periodic PRIVATE EON::CardioCoupling0D EON::CardioCoupling1D)
       add_test(NAME coupling_native_periodic COMMAND test_native_periodic
