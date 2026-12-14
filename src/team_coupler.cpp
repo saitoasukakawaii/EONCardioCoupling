@@ -396,25 +396,32 @@ struct TeamCoupler::Impl {
                 (o.waveform!=Waveform::held&&o.waveform!=Waveform::linear))
                 throw std::invalid_argument("Invalid team Newton controls");
             petsc_index(o.restart);petsc_index(o.max_linear_iterations);
+            auto retained=o.schur_retained_junctions;
+            std::sort(retained.begin(),retained.end());
+            if(retained.size()>=n||std::adjacent_find(retained.begin(),retained.end())!=retained.end()||
+                (!retained.empty()&&retained.back()>=n))throw std::invalid_argument("Invalid team retained junctions");
             if(o.max_iterations>9007199254740991ULL||o.max_backtracks>9007199254740991ULL)
                 throw std::invalid_argument("Team Newton iteration limit overflow");
         });
         agree(team.world(),{h,time,o.abs_flow_tol,o.rel_flow_tol,o.pressure_scale_pa,o.flow_scale_m3_s,
             o.fd_relative_step,o.linear_relative_tol,double(o.max_iterations),double(o.max_backtracks),
             double(o.restart),double(o.max_linear_iterations),double(o.analytic_jacobian),double(o.waveform)});
+        Vector retained_ids;for(auto j:o.schur_retained_junctions)retained_ids.push_back(double(j));
+        agree(team.world(),retained_ids);
+        const bool block=!retained_ids.empty();
         const double end=time+h;h=end-time;
-        Vector p=pressure;Trial e;std::size_t trials=0,iterations=0,matvecs=0;
+        Vector p=pressure;Trial e;std::size_t trials=0,iterations=0,matvecs=0,pc_calls=0;
         phase(team.world(),[&]{e=evaluate(boundary(p,o),h,trials);});
         auto current=balance(e.v,h,o);
         for(std::size_t iter=0;;++iter){
             if(current.accepted){
-                TeamStepReport report{time,end,current.max_flow,p,e.v,iter,trials,iterations,matvecs};
+                TeamStepReport report{time,end,current.max_flow,p,e.v,iter,trials,iterations,matvecs,pc_calls};
                 model.swap(e.candidate);pressure.swap(p);time=end;return report;
             }
             if(iter>=o.max_iterations)throw TrialFailure("Team Newton iteration limit reached");
             Matrix J;
             phase(team.world(),[&]{J=jacobian(e,boundary(p,o),h,o,trials);});
-            Vector dp(map.size());std::size_t its=0,calls=0;
+            Vector dp(map.size());std::size_t its=0,calls=0,pc=0;
             on_leaders([&]{
                 const auto m=map.size();
                 std::vector<lin::DomainActions> actions;
@@ -423,20 +430,22 @@ struct TeamCoupler::Impl {
                 phase(team.leaders(),[&]{
                     lin::DomainBlock b;
                     b.volume=e.v;b.C.assign(m,Vector{});b.D=J;
-                    opts.jacobi=true;opts.relative_tol=o.linear_relative_tol;
+                    opts.jacobi=!block;opts.relative_tol=o.linear_relative_tol;
+                    if(block){opts.method=lin::ReducedKrylov::fgmres;opts.schur_retained_junctions=o.schur_retained_junctions;}
                     opts.absolute_tol_m3=.01*h*o.abs_flow_tol;opts.restart=o.restart;
                     if(!std::isfinite(opts.absolute_tol_m3))throw TrialFailure("Nonfinite team absolute tolerance");opts.max_iterations=o.max_linear_iterations;
                     for(std::size_t k=0;k<m;++k)for(std::size_t l=0;l<m;++l)
-                        if(map[k]==map[l])opts.diagonal_contributions.push_back({map[k],J[k][l]});
+                        if(block)opts.approximate_contributions.push_back({map[k],map[l],J[k][l]});
+                        else if(map[k]==map[l])opts.diagonal_contributions.push_back({map[k],J[k][l]});
                     actions.push_back(lin::make_dense_actions(std::move(b)));maps.push_back(map);
                 });
                 const auto result=lin::solve_distributed_reduced_petsc(team.leaders(),n,actions,maps,opts);
-                dp=result.local_port_pressure_pa.at(0);its=result.iterations;calls=result.matvecs;
+                dp=result.local_port_pressure_pa.at(0);its=result.iterations;calls=result.matvecs;pc=result.schur_pc_applications;
             });
             mpi(MPI_Bcast(dp.data(),static_cast<int>(dp.size()),MPI_DOUBLE,0,team.native()));
-            unsigned long long counts[2]{static_cast<unsigned long long>(its),static_cast<unsigned long long>(calls)};
-            mpi(MPI_Bcast(counts,2,MPI_UNSIGNED_LONG_LONG,0,team.world()));
-            iterations+=counts[0];matvecs+=counts[1];
+            unsigned long long counts[3]{static_cast<unsigned long long>(its),static_cast<unsigned long long>(calls),static_cast<unsigned long long>(pc)};
+            mpi(MPI_Bcast(counts,3,MPI_UNSIGNED_LONG_LONG,0,team.world()));
+            iterations+=counts[0];matvecs+=counts[1];pc_calls+=counts[2];
             bool accepted=false;double alpha=1.;
             for(std::size_t k=0;k<o.max_backtracks;++k,alpha*=.5){
                 Vector next=p;for(std::size_t i=0;i<p.size();++i)next[i]+=alpha*dp[i];

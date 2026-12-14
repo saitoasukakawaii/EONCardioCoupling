@@ -99,6 +99,7 @@ void native_teams(MPI_Comm world,const fs::path& file,const fs::path& root){
             {"arterial_1d_fsi",{{1,1},{2,0}},.15},{"return_fsi_0d",{{2,1},{0,1}},.10}});
     }});
     TeamNewtonOptions o;o.abs_flow_tol=1e-10;o.rel_flow_tol=1e-8;
+    o.schur_retained_junctions={1,2};
     o.pressure_scale_pa=1.;o.flow_scale_m3_s=.01;o.fd_relative_step=1e-5;
     Options ref;ref.abs_flow_tol=o.abs_flow_tol;ref.rel_flow_tol=o.rel_flow_tol;
     ref.pressure_scale_pa=o.pressure_scale_pa;ref.flow_scale_m3_s=o.flow_scale_m3_s;
@@ -150,7 +151,8 @@ void native_teams(MPI_Comm world,const fs::path& file,const fs::path& root){
         }});
         MPI_Bcast(expected.data(),9,MPI_DOUBLE,2,world);
         sync([&]{
-            require(result.matvecs>0&&result.linear_iterations>0,"distributed native team shell not exercised");
+            require(result.matvecs>0&&result.linear_iterations>0&&result.schur_pc_applications>0,
+                "distributed native team shell/Schur PC not exercised");
             for(std::size_t j=0;j<2;++j){
                 require(std::abs(result.local_pressure_pa[j]-expected[maps[color][j]])<1e-6,"native team pressure vs dense");
                 require(std::abs(result.local_inward_volume_m3[j]-expected[3+2*color+j])<1e-11,"native team exchange vs dense");
