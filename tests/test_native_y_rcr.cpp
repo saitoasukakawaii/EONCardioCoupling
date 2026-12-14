@@ -122,6 +122,7 @@ void multirate(std::ostream& raw,Waveform mode){
     FullFieldOptions opts;opts.waveform=mode;
     opts.internal_tol=1e-11;opts.abs_flow_tol=1e-13;opts.rel_flow_tol=1e-9;
     opts.flow_scale_m3_s=1e-6;opts.linear.relative_tol=1e-10;opts.linear.absolute_tol=1e-13;
+    const auto restart_base=c.clone();
     bool distinct=false,driven=false;
     for(std::size_t k=0;k<6;++k){
         const double t=c.time_s(),h=1.20*one(c).network().maxDt(),end=t+h;
@@ -142,7 +143,7 @@ void multirate(std::ostream& raw,Waveform mode){
             old_external[i]=z.other_external_inward_m3();
         }
         // A separate full-field clone must restore all accepted history.
-        auto restored=c.clone();
+        auto restored=restart_base.clone();
         if(k==3){
             std::istringstream in(checkpoint(c));restored.load_checkpoint(in);
             require(checkpoint(restored)==checkpoint(c),"Y full-field restart roundtrip");
