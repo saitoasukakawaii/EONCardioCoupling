@@ -295,6 +295,16 @@ eonsim::FsiExternalFieldEvaluation EonSimFsiAdapter::evaluate_fields(double t,do
         throw std::runtime_error("Invalid native full-field probe receipt");
     return e;
 }
+NativeFsiFieldActions EonSimFsiAdapter::evaluate_field_actions(double t,double h,const Vector& p,const Vector& state)const{
+    auto e=evaluate_fields(t,h,p,state);
+    NativeFsiFieldActions out;
+    out.state=std::move(e.state);
+    out.accepted_step=e.accepted_step;out.start_s=e.start_s;out.dt_s=e.dt_s;
+    out.actions=linearization::make_dense_full_field_actions({
+        std::move(e.residual),std::move(e.inward_volume_m3),
+        std::move(e.A),std::move(e.B),std::move(e.C),std::move(e.D)});
+    return out;
+}
 std::string EonSimFsiAdapter::checkpoint() const{
     const auto& c=*ctx_;
     std::ostringstream out;out.imbue(std::locale::classic());
