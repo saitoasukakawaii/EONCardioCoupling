@@ -5,6 +5,9 @@ namespace eon::cardio::coupling {
 struct FullFieldInitial {
     Vector state, variable_scale, residual_scale;
 };
+// Stable endpoint observables in native units and positive reference scales.
+// Unlike the macro-window unknown vector, this shape is independent of h.
+struct FullFieldErrorState { Vector values, scale; };
 
 // A backend exposes equations at arbitrary candidate fields, with the
 // accepted history frozen. No converged internal advance is allowed in
@@ -14,6 +17,11 @@ struct FullFieldInitial {
 class FullFieldModel : public Model {
 public:
     virtual FullFieldInitial field_initial(double t,double h)const=0;
+    // Opt-in physical endpoint error control. Unsupported backends fail
+    // closed rather than silently reducing a field estimator to pressure only.
+    virtual FullFieldErrorState accepted_error_state()const {
+        throw std::invalid_argument("Backend has no full-field endpoint error state");
+    }
     virtual linearization::DomainActions field_linearization(
         double t,double h,const Vector& state,const PressureWaveform&)const=0;
     // Called on a clone after GLOBAL convergence, never on accepted history.
@@ -71,6 +79,12 @@ struct FullFieldOptions {
     double pressure_scale_pa=1e4,flow_scale_m3_s=1e-4;
     std::size_t max_iterations=24,max_backtracks=16;
 };
+struct FullFieldAdaptiveOptions {
+    double pressure_abs_pa=1.,pressure_rel=1e-4;
+    double volume_abs_m3=1e-11,volume_rel=1e-3;
+    double field_abs_scaled=1e-5,field_rel=1e-3;
+    std::size_t max_retries=12;
+};
 struct FullFieldReport {
     double start_s=0.,end_s=0.,max_scaled_internal_residual=0.;
     Vector pressure_pa,junction_volume_residual_m3;
@@ -78,6 +92,12 @@ struct FullFieldReport {
     std::size_t newton_iterations=0,evaluations=0,linear_iterations=0,matvecs=0,pc_applications=0;
     Vector linear_true_residuals;
     std::size_t rejected_steps=0;
+    double estimated_pressure_error=0.,estimated_volume_error=0.,estimated_field_error=0.;
+    // In an adaptive report field_state belongs to the accepted second half.
+    // The first half has its own layout and is stored separately.
+    std::vector<Vector> first_half_field_state;
+    double midpoint_s=0.;
+    bool adaptive=false;
 };
 
 // In-process simultaneous nonlinear Newton, not MPI-distributed fields.
@@ -97,6 +117,10 @@ public:
     // Recover only from TrialFailure; returns ONE accepted window.
     FullFieldReport step_with_retry(double h,double min_h,const FullFieldOptions& = {},
                                     std::size_t max_retries=12);
+    // Step doubling: compare full window to two half windows, including
+    // stable endpoint field observables. Accept only the two-half trajectory.
+    FullFieldReport step_adaptive(double h,double min_h,const FullFieldOptions& = {},
+                                  const FullFieldAdaptiveOptions& = {});
     FullFieldCoupler clone() const;
     // Versioned checkpoint of accepted outer and model states.
     void save_checkpoint(std::ostream&) const;

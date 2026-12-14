@@ -379,6 +379,87 @@ FullFieldReport FullFieldCoupler::step_with_retry(double h,double min_h,
         }
     }
 }
+FullFieldReport FullFieldCoupler::step_adaptive(double h,double min_h,
+    const FullFieldOptions& o,const FullFieldAdaptiveOptions& a){
+    auto nonnegative=[](double x){return std::isfinite(x)&&x>=0.;};
+    if(!positive(h)||!positive(min_h)||min_h>h||!positive(a.pressure_abs_pa)||
+       !positive(a.volume_abs_m3)||!positive(a.field_abs_scaled)||
+       !nonnegative(a.pressure_rel)||!nonnegative(a.volume_rel)||!nonnegative(a.field_rel))
+        throw std::invalid_argument("Invalid full-field adaptive controls");
+    auto observed=[](const Model& m){
+        const auto& full=dynamic_cast<const FullFieldModel&>(m);
+        auto f=full.accepted_error_state();
+        if(f.values.empty()||f.values.size()!=f.scale.size())
+            throw std::invalid_argument("Invalid full-field error state shape");
+        check_scale(f.scale,f.values.size());
+        linearization::finite_vector(f.values,"Nonfinite full-field error state");
+        return f;
+    };
+    std::vector<FullFieldErrorState> initial;
+    for(const auto& m:models_)initial.push_back(observed(*m));
+    auto compare=[](double x,double y,double at,double rt){
+        const double denominator=at+rt*std::max(std::abs(x),std::abs(y));
+        const double e=std::abs(x-y)/denominator;
+        if(!positive(denominator)||!std::isfinite(e))throw TrialFailure("Nonfinite full-field error estimate");
+        return e;
+    };
+    for(std::size_t k=0;;++k){
+        try{
+            const double end=time_+h,mid=time_+(end-time_)*.5;
+            if(!std::isfinite(end)||mid<=time_||mid>=end)
+                throw TrialFailure("Unrepresentable full-field adaptive half step");
+            auto coarse=clone(),fine=clone();
+            const auto r=coarse.step(end-time_,o);
+            const auto f=fine.step(mid-time_,o);
+            auto g=fine.step(end-fine.time_s(),o);
+            if(r.end_s!=end||f.end_s!=mid||g.end_s!=end)
+                throw TrialFailure("Full-field adaptive clock mismatch");
+            for(std::size_t j=0;j<pressure_.size();++j)
+                g.estimated_pressure_error=std::max(g.estimated_pressure_error,
+                    compare(r.pressure_pa[j],g.pressure_pa[j],a.pressure_abs_pa,a.pressure_rel));
+            Vector balance(pressure_.size()),magnitude(pressure_.size());
+            for(std::size_t i=0;i<models_.size();++i){
+                const auto c=observed(coarse.model(i)),d=observed(fine.model(i));
+                if(c.values.size()!=initial[i].values.size()||d.values.size()!=initial[i].values.size())
+                    throw std::invalid_argument("Full-field endpoint layout changed");
+                for(std::size_t j=0;j<c.values.size();++j)
+                    g.estimated_field_error=std::max(g.estimated_field_error,
+                        compare(c.values[j]/initial[i].scale[j],d.values[j]/initial[i].scale[j],
+                                a.field_abs_scaled,a.field_rel));
+                for(std::size_t j=0;j<map_[i].size();++j){
+                    auto& v=g.inward_volume_m3[i][j];v+=f.inward_volume_m3[i][j];
+                    g.estimated_volume_error=std::max(g.estimated_volume_error,
+                        compare(r.inward_volume_m3[i][j],v,a.volume_abs_m3,a.volume_rel));
+                    balance[map_[i][j]]+=v;magnitude[map_[i][j]]+=std::abs(v);
+                }
+            }
+            if(std::max({g.estimated_pressure_error,g.estimated_volume_error,g.estimated_field_error})>1.)
+                throw TrialFailure("Full-field adaptive error above tolerance");
+            for(std::size_t j=0;j<balance.size();++j){
+                const double tol=(end-time_)*o.abs_flow_tol+o.rel_flow_tol*magnitude[j];
+                if(!std::isfinite(tol)||!std::isfinite(balance[j])||std::abs(balance[j])>tol)
+                    throw TrialFailure("Full-field adaptive committed junction balance above tolerance");
+            }
+            g.junction_volume_residual_m3=std::move(balance);
+            g.start_s=time_;g.midpoint_s=mid;g.adaptive=true;g.rejected_steps=k;
+            g.first_half_field_state=f.field_state;
+            g.max_scaled_internal_residual=std::max(f.max_scaled_internal_residual,g.max_scaled_internal_residual);
+            g.newton_iterations+=r.newton_iterations+f.newton_iterations;
+            g.evaluations+=r.evaluations+f.evaluations;
+            g.linear_iterations+=r.linear_iterations+f.linear_iterations;
+            g.matvecs+=r.matvecs+f.matvecs;g.pc_applications+=r.pc_applications+f.pc_applications;
+            Vector residuals=r.linear_true_residuals;
+            residuals.insert(residuals.end(),f.linear_true_residuals.begin(),f.linear_true_residuals.end());
+            residuals.insert(residuals.end(),g.linear_true_residuals.begin(),g.linear_true_residuals.end());
+            g.linear_true_residuals.swap(residuals);
+            models_.swap(fine.models_);pressure_.swap(fine.pressure_);time_=fine.time_;
+            return g;
+        }catch(const TrialFailure&){
+            if(k>=a.max_retries||h<=min_h)throw;
+            h=std::max(min_h,h*.5);
+        }
+    }
+}
 FullFieldCoupler FullFieldCoupler::clone()const{
     std::vector<std::unique_ptr<Model>> models;models.reserve(models_.size());
     for(std::size_t k=0;k<models_.size();++k){

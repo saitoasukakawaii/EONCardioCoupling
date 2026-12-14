@@ -29,6 +29,7 @@ public:
     // Expanded [p_mmHg, v_mL, q_mL_s] for every native BE substep.
     // Fixed accepted history, bounded macro-window; no local time integration.
     FullFieldInitial field_initial(double t,double h)const override;
+    FullFieldErrorState accepted_error_state()const override;
     linearization::DomainActions field_linearization(double t,double h,const Vector& x,const PressureWaveform&)const override;
     Vector accept_field(double t,double h,const Vector& x,const PressureWaveform&)override;
     std::string checkpoint() const override;

@@ -158,6 +158,16 @@ void coupled(bool visco){
     const auto a_report=full.step(h,o),b_report=restart.step(h,o);
     require(a_report.pressure_pa==b_report.pressure_pa&&a_report.field_state==b_report.field_state&&
             a_report.inward_volume_m3==b_report.inward_volume_m3,"Native full-field restart continuation");
+    auto adaptive=full.clone(),manual=full.clone();
+    FullFieldAdaptiveOptions adaptive_options;adaptive_options.pressure_abs_pa=1e6;adaptive_options.volume_abs_m3=1.;
+    adaptive_options.field_abs_scaled=10.;adaptive_options.field_rel=0.;
+    const auto ar=adaptive.step_adaptive(h,h,o,adaptive_options);
+    const auto first=manual.step(ar.midpoint_s-manual.time_s(),o);
+    const auto second=manual.step(ar.end_s-manual.time_s(),o);
+    require(ar.adaptive&&ar.rejected_steps==0&&ar.first_half_field_state==first.field_state&&
+            ar.field_state==second.field_state,"Native adaptive half-window layout");
+    for(std::size_t k=0;k<2;++k)
+        require(adaptive.model(k).checkpoint()==manual.model(k).checkpoint(),"Native adaptive accepted trajectory");
     std::cout<<std::setprecision(17)<<"native full-field 0D-1D "<<(visco?"viscoelastic":"elastic")
         <<" max_area_error_m2="<<max_area<<" max_flow_error_m3_s="<<max_flow
         <<" max_exchange_error_m3="<<max_exchange<<'\n';

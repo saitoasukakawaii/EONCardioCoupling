@@ -441,6 +441,14 @@ linearization::DomainBlock Cardio0DAdapter::linearize_be(double t,double h,const
     for(std::size_t i=0;i<m;++i)b.volume[i]=dt*m3_per_ml*out[ports_[i]];
     linearization::validate(b);return std::move(z.block);
 }
+FullFieldErrorState Cardio0DAdapter::accepted_error_state()const{
+    FullFieldErrorState out;
+    for(const auto* f:{&state_.p,&state_.v,&state_.q})
+        out.values.insert(out.values.end(),f->begin(),f->end());
+    // Reference units: 100 mmHg, 100 mL and 100 mL/s respectively.
+    out.scale.assign(out.values.size(),100.);
+    return out;
+}
 FullFieldInitial Cardio0DAdapter::field_initial(double t,double h)const{
     if(!supports_linear_be()||t!=time_)
         throw std::invalid_argument("Full-field native 0D requires passive linear BE");
