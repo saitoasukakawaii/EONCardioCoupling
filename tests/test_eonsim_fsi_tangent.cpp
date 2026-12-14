@@ -1,6 +1,7 @@
 #include <eoncardiocoupling/eonsim_fsi_adapter.hpp>
 #include <eoncardiocoupling/reference_models.hpp>
 #include <eonsim/fsi_domains.hpp>
+#include <eonsim/checkpoint.hpp>
 #include <petscsys.h>
 #include <algorithm>
 #include <cmath>
@@ -143,6 +144,46 @@ int main(int argc,char** argv){
             }
             require(reference->checkpoint()==before&&!fs::exists(root/"trials"/"full-field-probe-never-write")&&
                 !fs::exists(root/"trials"/"full-field-probe-never-write.vtu"),"probe must not publish state");
+        }
+        std::ofstream external_ledger,external_fields;
+        if(external&&rank==0){
+            // Export the partition as stored, not numerical geometry results.
+            // Only the pinned conformal two-port BE fixture is audited here.
+            require(mesh->rank==0&&mesh->ranks==1&&mesh->owned_nodes==mesh->nodes.size()&&
+                    !mesh->reference_projection&&cfg.fsi.domains.fluid_region==10&&
+                    cfg.fsi.domains.solid_region==20,"external geometry fixture scope");
+            std::ofstream nodes(root/"external_nodes.csv"),cells(root/"external_cells.csv"),
+                          faces(root/"external_faces.csv");
+            nodes<<std::setprecision(17)<<"node,x,y,z\n";
+            cells<<"cell,tag,n0,n1,n2,n3\n";
+            faces<<"face,tag,n0,n1,n2\n";
+            for(std::size_t i=0;i<mesh->nodes.size();++i){
+                const auto& p=mesh->nodes[i].position;
+                nodes<<i<<','<<p[0]<<','<<p[1]<<','<<p[2]<<'\n';
+            }
+            for(std::size_t i=0;i<mesh->cells.size();++i){
+                const auto& cell=mesh->cells[i];
+                cells<<i<<','<<cell.physical_tag;
+                for(auto n:cell.nodes)cells<<','<<n;
+                cells<<'\n';
+            }
+            for(std::size_t i=0;i<mesh->boundary.size();++i){
+                const auto& face=mesh->boundary[i];
+                faces<<i<<','<<face.physical_tag;
+                for(auto n:face.nodes)faces<<','<<n;
+                faces<<'\n';
+            }
+            nodes.close();cells.close();faces.close();
+            require(bool(nodes)&&bool(cells)&&bool(faces),"raw external geometry write");
+            external_fields.open(root/"external_fields.csv");
+            external_fields<<std::setprecision(17)
+                <<"source,step,node,ux,uy,uz,p,dmx,dmy,dmz,vsx,vsy,vsz,dsx,dsy,dsz\n";
+            require(bool(external_fields),"raw external fields open");
+            external_ledger.open(root/"external_ledger.csv");
+            require(bool(external_ledger),"external ledger open");
+            external_ledger<<std::setprecision(17)
+                <<"source,step,tag,t0_s,t1_s,dt_s,pressure_pa,area_m2,outward_q_m3_s,outward_volume_m3,outward_work_j,"
+                  "volume_before_m3,volume_after_m3,returned_inward_m3\n";
         }
         std::ofstream out;
         if(rank==0){out.open(root/"tangent.csv");out<<std::setprecision(17)
@@ -311,6 +352,41 @@ int main(int argc,char** argv){
                 try{(void)restarted->accept_fields(time,h,p,endpoint);}
                 catch(const std::invalid_argument&){stale=true;}
                 require(stale&&restarted->checkpoint()==committed,"external stale clock must fail closed");
+                if(rank==0){
+                    // Raw receipts only; the standalone Python audit independently
+                    // reconstructs mass, BE transport, pressure work and parity.
+                    const auto write_row=[&](const char* source,const eonsim::FsiExternalExchange& x,double returned){
+                        external_ledger<<source<<','<<x.step<<','<<x.tag<<','<<x.start_s<<','<<x.end_s<<','
+                            <<x.dt_s<<','<<x.pressure_pa<<','<<x.area_m2<<','<<x.outward_flow_m3_s<<','
+                            <<x.outward_volume_m3<<','<<x.outward_pressure_work_j<<','
+                            <<x.volume_before_m3<<','<<x.volume_after_m3<<','<<returned<<'\n';
+                    };
+                    for(std::size_t k=0;k<actual.size();++k){
+                        write_row("native",expected[k],volume[k]);
+                        write_row("external",actual[k],accepted[k]);
+                    }
+                    require(bool(external_ledger),"external ledger write");
+                    // Reopen concrete accepted generations. Native checkpoint I/O
+                    // is used only to read raw vectors, never to integrate geometry.
+                    const auto signature=eonsim::fsi_external_checkpoint_signature(*mesh,exact_cfg,std::vector<int>{1,7});
+                    const std::map<std::string,std::size_t> sizes{
+                        {"reduced",endpoint.size()},{"physical",10*mesh->nodes.size()},
+                        {"solid_displacement",3*mesh->nodes.size()},{"rigid",2}};
+                    const auto export_fields=[&](const char* source,const EonSimFsiAdapter& model){
+                        const auto raw=eonsim::read_checkpoint(model.checkpoint_directory(),*mesh,signature,sizes);
+                        require(raw.step==step+1&&raw.time==time+h,"raw accepted field clock");
+                        const auto& field=raw.fields.at("physical");
+                        const auto& solid=raw.fields.at("solid_displacement");
+                        for(std::size_t i=0;i<mesh->nodes.size();++i){
+                            external_fields<<source<<','<<raw.step<<','<<i;
+                            for(std::size_t k=0;k<10;++k)external_fields<<','<<field[10*i+k];
+                            for(std::size_t k=0;k<3;++k)external_fields<<','<<solid[3*i+k];
+                            external_fields<<'\n';
+                        }
+                    };
+                    export_fields("native",native);export_fields("external",*external);
+                    require(bool(external_fields),"raw accepted field write");
+                }
                 external=std::move(restarted);
             }
             require(J.size()==2&&J[0].size()==2&&J[1].size()==2,"exact native response shape");
@@ -367,6 +443,10 @@ int main(int argc,char** argv){
         catch(const std::invalid_argument&){refused=true;}
         require(refused,"unsupported svFSI alpha exact tangent must fail closed");
         if(rank==0){
+            if(external){
+                external_ledger.close();external_fields.close();
+                require(bool(external_ledger)&&bool(external_fields),"external evidence close");
+            }
             out.close();require(bool(out),"exact tangent evidence write");
             std::cout<<std::setprecision(17)<<"native FSI exact port tangent ranks="<<size
                 <<" max_abs_error_m3_pa="<<worst<<" max_relative_linear_residual="<<max_linear
