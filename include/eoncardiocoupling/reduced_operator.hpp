@@ -58,7 +58,7 @@ inline Vector checked_internal_solve(const DomainActions& a,const Vector& rhs){
 
 // Small dense oracle adapter. Production backends may instead supply native
 // A/solve_A and B/C/D actions without constructing a dense internal block.
-namespace detail {
+namespace dense_action_detail {
 inline DomainActions dense_actions_impl(DomainBlock block,bool factor_internal){
     validate(block);
     const auto p=std::make_shared<const DomainBlock>(std::move(block));
@@ -83,14 +83,14 @@ inline DomainActions dense_actions_impl(DomainBlock block,bool factor_internal){
         product(&DomainBlock::B,m),product(&DomainBlock::C,n),
         product(&DomainBlock::D,m)};
 }
-} // namespace detail
+} // namespace dense_action_detail
 inline DomainActions make_dense_actions(DomainBlock block){
-    return detail::dense_actions_impl(std::move(block),true);
+    return dense_action_detail::dense_actions_impl(std::move(block),true);
 }
 // Exact dense reference actions only. No factorization or solve_A: the
 // complete full-field system may be invertible even if A is singular.
 inline DomainActions make_dense_full_field_actions(DomainBlock block){
-    return detail::dense_actions_impl(std::move(block),false);
+    return dense_action_detail::dense_actions_impl(std::move(block),false);
 }
 
 struct BlockResidual {
