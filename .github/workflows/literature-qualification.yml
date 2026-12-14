@@ -1,0 +1,36 @@
+name: Complete literature qualification
+on:
+  pull_request:
+    paths:
+      - 'tools/qualify_literature_batch.py'
+      - 'tools/run_literature_batch.py'
+      - 'tools/verify_native_discretization.py'
+      - 'tools/export_periodic_waveforms.py'
+      - 'tools/audit_multiscale_periodic.py'
+      - 'tools/verify_literature_refinement.py'
+      - 'tools/compare_waveforms.py'
+      - 'tests/test_qualify_literature_batch.py'
+      - '.github/workflows/literature-qualification.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'tools/qualify_literature_batch.py'
+      - 'tools/run_literature_batch.py'
+      - 'tools/verify_native_discretization.py'
+      - 'tools/export_periodic_waveforms.py'
+      - 'tools/audit_multiscale_periodic.py'
+      - 'tools/verify_literature_refinement.py'
+      - 'tools/compare_waveforms.py'
+      - 'tests/test_qualify_literature_batch.py'
+      - '.github/workflows/literature-qualification.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  archived-batch-integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m py_compile tools/qualify_literature_batch.py tests/test_qualify_literature_batch.py
+      - run: python3 tests/test_qualify_literature_batch.py
