@@ -146,6 +146,8 @@ public:
     void restore_checkpoint(const std::string&)override;
     void validate_checkpoint_time(double t)const override;
     const EonSimFsiAdapter& native()const noexcept;
+    // The numerical policy is independent of the serialized physical state.
+    NativeFsiFieldOperator operator_policy()const noexcept{return operator_policy_;}
 private:
     std::unique_ptr<Model> native_;
     NativeFsiFieldScales scales_;

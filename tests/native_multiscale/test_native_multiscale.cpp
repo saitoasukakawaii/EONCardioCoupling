@@ -112,7 +112,12 @@ void native_full_field_ring(MPI_Comm comm,const eonsim::Config& cfg,
         {"arterial_1d_fsi",{{1,1},{2,0}},.15},
         {"return_fsi_0d",{{2,1},{0,1}},.10}};
     const NativeFsiFieldScales scales{{1.,5e-4},{1.,5e-6},{1.,5e-6},{1.,5e-4}};
-    auto make_models=[&](bool full){
+    using Policy=NativeFsiFieldOperator;
+    constexpr std::array<Policy,3> policies{
+        Policy::sparse_exact,Policy::sparse_petsc_lu,Policy::sparse_native_fieldsplit};
+    constexpr std::array<const char*,3> inverse_names{"none","lu","fieldsplit"};
+    constexpr std::array<double,3> windows{.0005,.0004,.00035};
+    auto make_models=[&](bool full,Policy policy){
         std::vector<std::unique_ptr<Model>> m;
         auto z=std::make_unique<Cardio0DAdapter>(circulation(),std::vector<std::string>{"A","V"},.001);
         require(z->supports_linear_be(),"native ring passive BE scope");
@@ -124,13 +129,13 @@ void native_full_field_ring(MPI_Comm comm,const eonsim::Config& cfg,
         auto c=cfg;c.fsi.external_exact_port_tangent=false;c.fsi.external_tangent_block_pc=false;
         auto fsi=std::make_unique<EonSimFsiAdapter>(comm,mesh,c,std::vector<int>{1,7},
             root/(full?"full-field-trials":"condensed-trials"));
-        if(full)m.push_back(std::make_unique<EonSimFsiFullFieldAdapter>(*fsi,scales,NativeFsiFieldOperator::sparse_petsc_lu));
+        if(full)m.push_back(std::make_unique<EonSimFsiFullFieldAdapter>(*fsi,scales,policy));
         else m.push_back(std::move(fsi));
         return m;
     };
-    auto make_full=[&]{return FullFieldCoupler(make_models(true),topology);};
-    auto full=make_full();
-    Coupler reference(make_models(false),topology);
+    auto make_full=[&](Policy policy){return FullFieldCoupler(make_models(true,policy),topology);};
+    auto full=make_full(policies.front());
+    Coupler reference(make_models(false,Policy::sparse_exact),topology);
     FullFieldOptions o;o.pressure_scale_pa=1.;o.flow_scale_m3_s=.01;
     o.abs_flow_tol=1e-10;o.rel_flow_tol=1e-8;o.internal_tol=1e-9;
     // FSI row scales are 5e-4 times the native fixture scales, so the
@@ -176,17 +181,19 @@ void native_full_field_ring(MPI_Comm comm,const eonsim::Config& cfg,
         <<"newton_iterations,evaluations,linear_iterations,matvecs,internal_residual,"
         <<"zero_field_error,one_field_error,fsi_field_error,fsi_field_update,one_substeps,reference_one_substeps,generations\n";
     std::ofstream linear_raw(root/"full_field_linear_history.csv");
-    linear_raw<<std::setprecision(17)<<"step,correction,solver,rhs_norm,true_residual,relative_tol,absolute_tol,pc_applications,matvecs,linear_iterations\n";
+    linear_raw<<std::setprecision(17)<<"step,correction,solver,local_inverse,rhs_norm,true_residual,relative_tol,absolute_tol,pc_applications,matvecs,linear_iterations\n";
     require(bool(raw)&&bool(linear_raw),"native full-field ring evidence open");
     double activity_one=0.,activity_fsi=0.;
     int step=0;
-    for(const double requested:{.0005,.0004}){
+    for(const double requested:windows){
         const double t=full.time_s(),h=(t+requested)-t;
         require(reference.time_s()==t&&h>0.&&h<=.001&&
                 h<.5*.8*one(full).network().maxDt()&&
                 h<.5*.8*one(reference).network().maxDt(),
                 "controlled native one-step time grid");
-        const auto fsi_before=dynamic_cast<const EonSimFsiFullFieldAdapter&>(full.model(2)).field_initial(t,h);
+        const auto& active_bridge=dynamic_cast<const EonSimFsiFullFieldAdapter&>(full.model(2));
+        require(active_bridge.operator_policy()==policies.at(step),"native FSI window operator policy");
+        const auto fsi_before=active_bridge.field_initial(t,h);
         const auto one_before=one(full).field_initial(t,h);
         require(one_before.state.size()==one(full).accepted_error_state().values.size(),
                 "full-field FV grid unexpectedly subcycled");
@@ -194,10 +201,12 @@ void native_full_field_ring(MPI_Comm comm,const eonsim::Config& cfg,
         const double zero_before=zero(full).storage_change_m3(),vessel_before=one(full).network().volume();
         if(step==0)verify_native_full_field_fgmres(full,h,scales,root);
         auto window_options=o;
-        // One continuous accepted trajectory: first dense reference window,
-        // then FGMRES after restoring all three accepted models. No fallback
-        // or second nonlinear solution of either window.
-        const bool iterative=step==1;
+        // One continuous trajectory: dense global correction over CSR
+        // actions, FGMRES with sparse LU, then FGMRES with native nested
+        // FieldSplit. Each policy change follows a full accepted restart.
+        // No fallback or replay of an accepted nonlinear window.
+        const bool iterative=step>0;
+        const auto local_inverse=inverse_names.at(step);
         if(iterative){
             window_options.linear.method=linearization::FullFieldLinearSolver::petsc_fgmres;
             window_options.linear.block_pc=true;
@@ -210,6 +219,7 @@ void native_full_field_ring(MPI_Comm comm,const eonsim::Config& cfg,
                 r.newton_iterations>0&&r.linear_iterations>0&&r.matvecs>0&&
                 r.evaluations>=r.newton_iterations+1&&
                 (iterative?r.pc_applications>0:r.pc_applications==0)&&
+                dynamic_cast<const EonSimFsiFullFieldAdapter&>(full.model(2)).operator_policy()==policies.at(step-1)&&
                 r.linear_true_residuals.size()==r.newton_iterations&&
                 r.linear_rhs_norms.size()==r.newton_iterations&&
                 r.max_scaled_internal_residual<=o.internal_tol,
@@ -219,7 +229,7 @@ void native_full_field_ring(MPI_Comm comm,const eonsim::Config& cfg,
             require(std::isfinite(rhs)&&rhs>=0.&&std::isfinite(residual)&&residual>=0.&&
                     residual<=std::max(window_options.linear.absolute_tol,window_options.linear.relative_tol*rhs),
                     "three-domain nonlinear true linear residual gate");
-            linear_raw<<step<<','<<k+1<<','<<(iterative?"fgmres":"dense")<<','<<rhs<<','<<residual<<','
+            linear_raw<<step<<','<<k+1<<','<<(iterative?"fgmres":"dense")<<','<<local_inverse<<','<<rhs<<','<<residual<<','
                       <<window_options.linear.relative_tol<<','<<window_options.linear.absolute_tol<<','
                       <<r.pc_applications<<','<<r.matvecs<<','<<r.linear_iterations<<'\n';
         }
@@ -294,12 +304,15 @@ void native_full_field_ring(MPI_Comm comm,const eonsim::Config& cfg,
            <<','<<r.max_scaled_internal_residual<<','<<zerr<<','<<verr<<','<<ferr<<','<<move
            <<','<<one(full).last_native_substeps()<<','<<one(reference).last_native_substeps()<<','<<count()-before_count<<'\n';
         require(bool(raw),"native full-field ring evidence write");
-        // Fresh whole-coupler restore before advancing the second window.
+        // Fresh whole-coupler restore using the next requested numerical
+        // policy; checkpoint data is physical state, not a factorization.
         // No duplicate trajectory solve and no checkpoint creation on restore.
         std::ostringstream saved;full.save_checkpoint(saved);
-        auto resumed=make_full();std::istringstream payload(saved.str());resumed.load_checkpoint(payload);
+        const auto next_policy=policies.at(std::min<std::size_t>(step,policies.size()-1));
+        auto resumed=make_full(next_policy);std::istringstream payload(saved.str());resumed.load_checkpoint(payload);
         std::ostringstream roundtrip;resumed.save_checkpoint(roundtrip);
         require(roundtrip.str()==saved.str()&&resumed.time_s()==r.end_s&&
+                dynamic_cast<const EonSimFsiFullFieldAdapter&>(resumed.model(2)).operator_policy()==next_policy&&
                 native(resumed).checkpoint()==nf.checkpoint()&&count()==before_count+1,
                 "native three-domain full-field checkpoint roundtrip");
         full=std::move(resumed);

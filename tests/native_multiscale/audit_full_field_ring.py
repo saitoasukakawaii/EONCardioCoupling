@@ -10,6 +10,7 @@ from pathlib import Path
 PORTS = ("zero_A", "zero_V", "one_A", "one_B", "fsi_1", "fsi_7")
 PRESSURES = ("p_A", "p_interface", "p_V")
 DOMAINS = ("zero", "one", "fsi")
+WINDOWS = (.0005, .0004, .00035)
 
 
 def require(condition, message):
@@ -20,7 +21,7 @@ def require(condition, message):
 def audit(path):
     with path.open(newline="", encoding="utf-8") as f:
         rows = [{k: float(v) for k, v in row.items()} for row in csv.DictReader(f)]
-    require(len(rows) == 2 and all(math.isfinite(v) for r in rows for v in r.values()),
+    require(len(rows) == len(WINDOWS) and all(math.isfinite(v) for r in rows for v in r.values()),
             "incomplete/nonfinite full-field ring evidence")
     previous = None
     activity = {"one": 0., "fsi": 0.}
@@ -29,7 +30,7 @@ def audit(path):
     budget = 0.
     initial = {d: rows[0][d+"_before"] for d in DOMAINS}
     last = 0.
-    for step, (r, h) in enumerate(zip(rows, (.0005, .0004)), 1):
+    for step, (r, h) in enumerate(zip(rows, WINDOWS), 1):
         require(r["step"] == step and r["t0"] == last and r["t1"] == last+h,
                 "accepted ring clock mismatch")
         dt = r["t1"]-r["t0"]
@@ -77,7 +78,7 @@ def audit(path):
             maxima["work_j"] = max(maxima["work_j"], defect)
         previous = r
     require(min(activity.values()) > 1e-10, "trivial spatial-domain transport")
-    return {"status":"pass","scope":"two controlled single-rank native 0D-1D-3D full-field BE windows",
+    return {"status":"pass","scope":"three controlled single-rank native 0D-1D-3D full-field BE windows",
             "sha256":hashlib.sha256(path.read_bytes()).hexdigest(),"windows":len(rows),
             "maxima":maxima,"activity_m3":activity,"cumulative_inventory_budget_m3":budget}
 

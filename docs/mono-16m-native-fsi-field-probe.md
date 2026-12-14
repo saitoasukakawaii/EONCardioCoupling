@@ -424,6 +424,29 @@ both solver summaries and hashes the inputs. The profile has no
 minimum-speed or timing-ratio gate. The synthetic self-tests reject
 corrupted counters, bytes, durations, residuals and incomplete traces.
 
+### MONO-17h3f: continuous sparse FieldSplit nonlinear restart
+
+Extend the controlled ring by one new 0.35 ms window, following the
+existing 0.5 and 0.4 ms windows. The first window applies exact CSR
+actions with no local inverse and dense global Newton correction. The
+second restores the accepted state with sparse LU and uses global
+FGMRES; the third restores again with native nested FieldSplit and
+uses global FGMRES. The selected local operator policy is checked
+before the step, after clone-owned acceptance and after restore.
+The same physical checkpoint round-trips exactly across policy
+changes; no PC factor is persisted or implicitly substituted.
+
+The existing condensed reference trajectory advances once per each
+of the three windows, with no separate trajectory replay or relaxed
+acceptance tolerances. The linear receipt records the local inverse
+policy independently of the outer method. The two audits now require
+all three windows, the original physical-field and conservation gates,
+a nonzero iterative-PC application count, and the original scaled
+true-residual gate. Synthetic corruption tests reject missing third
+windows and incorrectly reported local inverse policy. This is a new
+serial qualification gate, not an already validated result, nor a
+claim of distributed scalability or relative performance.
+
 The existing single-rank BE tangent test now checks off-root centered
 directional A/C, independent pressure perturbations B/D, and no
 checkpoint publication. This does NOT constitute the 0D-1D-3D full-field
