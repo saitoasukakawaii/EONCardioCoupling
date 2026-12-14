@@ -1,0 +1,30 @@
+name: Archived B4 reviewer controls
+on:
+  pull_request:
+    paths:
+      - 'validation/review_boileau_b4.py'
+      - 'validation/test_review_boileau_b4.py'
+      - '.github/workflows/boileau-b4-review-controls.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'validation/review_boileau_b4.py'
+      - 'validation/test_review_boileau_b4.py'
+      - '.github/workflows/boileau-b4-review-controls.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  controls:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install numpy==2.3.5 PyYAML==6.0.3
+      - name: Exercise bounded independent reviewer and refusal paths
+        run: python validation/test_review_boileau_b4.py
