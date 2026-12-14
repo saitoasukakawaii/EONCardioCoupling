@@ -73,9 +73,16 @@ void actions(bool visco){
     bool rejected=false;try{a.accept_field(t,h,x,w);}catch(const TrialFailure&){rejected=true;}
     require(rejected&&a.checkpoint()==before,"unconverged arbitrary FV acceptance rollback");
 }
-void coupled(bool visco){
+void coupled(bool visco,bool active=false){
     auto a=std::make_unique<Cardio1DAdapter>(tube(visco),.8,10000);
-    auto b=std::make_unique<Cardio0DAdapter>(circuit(),std::vector<std::string>{"A","B"},.001);
+    auto cfg=circuit();
+    if(active){
+        // Smooth active chamber, cosine pulse wraps the period boundary.
+        // Warm and coupled paths both use native physical time.
+        auto& s=cfg.nodes[1];
+        s.activation=eon::cardio::Activation::cosine;s.ea=.02;s.start=.76;s.rise=.1;s.fall=.1;
+    }
+    auto b=std::make_unique<Cardio0DAdapter>(cfg,std::vector<std::string>{"A","B"},.001);
     Vector p{10030.,9990.};
     for(int k=0;k<8;++k){
         const double t=a->network().time(),h=.15*a->network().maxDt();
@@ -169,7 +176,7 @@ void coupled(bool visco){
     for(std::size_t k=0;k<2;++k)
         require(adaptive.model(k).checkpoint()==manual.model(k).checkpoint(),"Native adaptive accepted trajectory");
     std::cout<<std::setprecision(17)<<"native full-field 0D-1D "<<(visco?"viscoelastic":"elastic")
-        <<" max_area_error_m2="<<max_area<<" max_flow_error_m3_s="<<max_flow
+        <<(active?" active-elastance":" passive")<<" max_area_error_m2="<<max_area<<" max_flow_error_m3_s="<<max_flow
         <<" max_exchange_error_m3="<<max_exchange<<'\n';
 }
 // Native network parity uses the original authoritative explicit update
@@ -316,7 +323,7 @@ void coupled_ideal_diode(bool open){
     std::cout<<"Native 0D-1D ideal diode "<<(open?"conducting":"closed")<<" reduced/full parity passed\n";
 }
 int main()try{
-    actions(false);actions(true);coupled(false);coupled(true);
+    actions(false);actions(true);coupled(false);coupled(true);coupled(false,true);
     coupled_ideal_diode(true);coupled_ideal_diode(false);
     network_fields(0);network_fields(1);network_fields(2);
     return 0;
