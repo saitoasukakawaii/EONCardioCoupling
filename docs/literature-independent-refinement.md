@@ -29,7 +29,13 @@ fine-medium RMSE limit for space and time. If both differences are below the
 predeclared roundoff floor, report an undefined order and accept the absolute
 difference only. A single below-floor difference cannot establish an order.
 The finest solution must independently satisfy the original reference error
-limits. At least one pressure and one flow channel are mandatory.
+limits. At least one pressure and one flow channel are mandatory. Every
+channel must specify an absolute SI RMSE limit; flow channels must also
+specify integral_error_si_s (signed net transported volume in m3). Bias-only
+acceptance is insufficient. Optional peak_phase_error_s uses shortest
+circular distance on the declared period; flat or multiple equal peaks can
+make it ambiguous, so only enable it for a meaningful unique peak. It is
+never used to shift or fit a waveform.
 
 The suite JSON schema (see self_test() for a complete runnable manufactured
 example) has schema=1, case_id, reference_doi, period_s, solver_revision (full
@@ -54,10 +60,8 @@ invalid evidence raises an error. Neither a manufactured pass nor a user-
 declared metadata field proves native execution, physical validation,
 periodic convergence, or clinical accuracy.
 
-Local qualification: py_compile and the manufactured self-test passed using
-byte-identical Git blobs afdbc721012fea217860bbde5015d1e814db2ca2 (new verifier)
-and ce326047e8dfc36fd3610125498707ba4dda4a30 (existing comparator).
-Pressure and flow recovered apparent order 2 on both axes, and wrong fixed
-step, missing flow, nonconvergent data, digest corruption and indeterminate
-order were rejected. This is an arithmetic/provenance regression only;
-no original paper data or native literature reproduction is claimed.
+The manufactured self-test covers apparent order 2 on both axes, wrong fixed
+step, missing flow, nonconvergent data, digest corruption, indeterminate order,
+missing mandatory RMSE/volume limits, net-volume failure, and optional peak
+phase. The dedicated CI job runs the comparator tests and current verifier
+self-test. No original paper data or native literature reproduction is claimed.
