@@ -27,7 +27,7 @@ STEP_HEADER='phase,window,t0_s,t1_s,cfl_full_s,cfl_reduced_s,full_newton,reduced
 PORT_HEADER='phase,window,junction,domain,port,p_full_pa,p_reduced_pa,v_full_m3,v_reduced_m3,work_full_j,work_reduced_j'.split(',')
 DOMAIN_HEADER='phase,window,domain,substeps_full,substeps_reduced,substeps_replay,volume_full_before_m3,volume_full_after_m3,volume_reduced_before_m3,volume_reduced_after_m3,external_full_m3,external_reduced_m3'.split(',')
 RAW_NAMES=('full.csv','reduced.csv','replay.csv','windows.csv','ports.csv','domains.csv',
-           'seed-roundtrip.chk','mid.chk','mid-restored.chk','full-final.chk','replay-final.chk')
+           'seed-roundtrip.chk','mid.chk','mid-restored.chk','full-final.chk','replay-final.chk','accepted_states.csv')
 SEED_NAMES=('manifest.json','qualification.json','coupling-sha.txt','cardio0d-sha.txt','cardio1d-sha.txt',
             'overlay-sha256.txt')+tuple('raw/'+x for x in base.RAW_NAMES)
 

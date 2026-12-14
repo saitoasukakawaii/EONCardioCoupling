@@ -61,8 +61,11 @@ Only the C++ driver tests exact equality of every replay step;
 the independent archive checks sampled replay and checkpoint
 identity. The per-window work check covers native interface pressure
 work, not all volume/energy changes or discrete dissipation.
-VAL-10c4b complete energy balance and later common-version
-production or clinical qualification remain separate tasks.
+VAL-10c4b1 now records every accepted native 0D/FV endpoint and audits
+lumped BE energy and coupled pressure work on the very same trajectory
+(see val10c4b1-complex-be-energy.md). Complete FV discrete energy,
+internal junction energy, and later common-version production or
+clinical qualification remain separate tasks.
 
 The new native compile, controls and numerical continuation must
 pass before merge. There is no new acceptance claim at upload.

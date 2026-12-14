@@ -189,6 +189,30 @@ struct PhaseFile{
         require(bool(out),"write phase evidence");
     }
 };
+// Record actual native endpoints for every accepted window; no diagnostic
+// rerun, reconstructed field, or solver-generated energy receipt.
+struct AcceptedStateFile{
+    std::ofstream out;
+    std::vector<std::string> names;
+    AcceptedStateFile(const fs::path& path,const Physical& z):out(path),names(z.names){
+        require(bool(out),"open accepted state evidence");
+        out.imbue(std::locale::classic());out<<std::setprecision(17);
+        out<<"phase,window,t_s";
+        for(const auto* side:{"full","reduced"})for(const auto& name:names)
+            out<<','<<side<<'/'<<name;
+        out<<'\n';
+    }
+    void row(std::size_t phase,std::size_t window,double time,const FullFieldCoupler& f,const Coupler& r,const Layout& l){
+        require(f.time_s()==time&&r.time_s()==time,"accepted state clock");
+        const auto a=physical(f,l),b=physical(r,l);
+        require(a.names==names&&b.names==names,"accepted state layout");
+        out<<phase<<','<<window<<','<<time;
+        for(double v:a.values)out<<','<<v;
+        for(double v:b.values)out<<','<<v;
+        out<<'\n';require(bool(out),"write accepted native state");
+    }
+    void flush(){out.flush();require(bool(out),"flush accepted state evidence");}
+};
 Matrix volumes(const auto& c,const Layout& l){
     Matrix v;for(std::size_t i=0;i<l.dimensions.size();++i)v.emplace_back(c.model(i).port_count(),0.);return v;
 }
@@ -220,6 +244,8 @@ int main(int argc,char** argv)try{
     fo.flow_scale_m3_s=ro.flow_scale_m3_s;fo.internal_tol=1e-11;fo.linear.relative_tol=1e-10;fo.linear.absolute_tol=1e-13;
     PhaseFile ff(out/"full.csv",full,l,fz),rr(out/"reduced.csv",reduced,l,rz),rf(out/"replay.csv",full,l,fz);
     ff.row(0,origin,origin,full,l,volumes(full,l));rr.row(0,origin,origin,reduced,l,volumes(reduced,l));
+    AcceptedStateFile accepted(out/"accepted_states.csv",fz);
+    accepted.row(0,0,origin,full,reduced,l);accepted.flush();
     std::ofstream steps(out/"windows.csv"),ports(out/"ports.csv"),domains(out/"domains.csv");
     for(auto* s:{&steps,&ports,&domains}){require(bool(*s),"open raw evidence");s->imbue(std::locale::classic());*s<<std::setprecision(17);}
     steps<<"phase,window,t0_s,t1_s,cfl_full_s,cfl_reduced_s,full_newton,reduced_newton,full_internal,replayed\n";
@@ -253,6 +279,7 @@ int main(int argc,char** argv)try{
                         physical(full,l).values==physical(*replay,l).values,"nonexact restored accepted step");
                 add(vp,d.inward_volume_m3);
             }
+            accepted.row(p,n,target,full,reduced,l);
             steps<<p<<','<<n<<','<<t<<','<<target<<','<<cf<<','<<cr<<','<<a.newton_iterations<<','
                  <<b.newton_iterations<<','<<a.max_scaled_internal_residual<<','<<int(bool(replay))<<'\n';
             for(std::size_t i=0;i<l.dimensions.size();++i){
@@ -284,7 +311,7 @@ int main(int argc,char** argv)try{
             // rows are a real second-half replay on the identical time grid.
             rf.row(0,stop,stop,*replay,l,volumes(*replay,l));
         }
-        steps.flush();ports.flush();domains.flush();require(bool(steps)&&bool(ports)&&bool(domains),"write raw ledger");
+        accepted.flush();steps.flush();ports.flush();domains.flush();require(bool(steps)&&bool(ports)&&bool(domains),"write raw ledger");
         std::cout<<"completed paired phase "<<p<<"/"<<phases<<", accepted windows "<<n<<std::endl;
     }
     require(replay&&serialized(full)==serialized(*replay),"nonexact final checkpoint after mid-beat restart");
