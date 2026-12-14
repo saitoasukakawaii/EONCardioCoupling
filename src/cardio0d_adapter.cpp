@@ -260,6 +260,52 @@ linearization::DomainBlock Cardio0DAdapter::linearize_be(double t,double h,const
     for(std::size_t i=0;i<m;++i)b.volume[i]=dt*m3_per_ml*out[ports_[i]];
     linearization::validate(b);return std::move(z.block);
 }
+FullFieldInitial Cardio0DAdapter::field_initial(double t,double h)const{
+    if(!supports_linear_be()||t!=time_||grid(t,h,max_h_).count!=1)
+        throw std::invalid_argument("Full-field native 0D supports one passive linear BE substep");
+    return {state_.p,Vector(state_.p.size(),100.),Vector(state_.p.size(),1.)};
+}
+linearization::DomainActions Cardio0DAdapter::field_linearization(double t,double h,
+    const Vector& x,const PressureWaveform& w)const{
+    if(w.start_pa.size()!=ports_.size()||(w.kind!=Waveform::held&&w.kind!=Waveform::linear)||
+       (w.kind==Waveform::held&&w.start_pa!=w.end_pa))
+        throw std::invalid_argument("Invalid native 0D full-field waveform");
+    linearization::finite_vector(w.start_pa,"Nonfinite native 0D start pressure");
+    return linearization::make_dense_actions(linearize_be(t,h,x,w.end_pa));
+}
+Vector Cardio0DAdapter::accept_field(double t,double h,const Vector& x,const PressureWaveform& w){
+    using eon::cardio::Activation;
+    // Native passive BE has algebraically eliminated branch flow and
+    // storage update. Reconstruct exactly from the globally solved node
+    // pressures, without calling Network::step or another local Newton.
+    const auto b=field_linearization(t,h,x,w);
+    for(double f:b.residual)if(std::abs(f)>=1e-8)
+        throw TrialFailure("Native 0D full-field residual above BE acceptance tolerance");
+    const auto steps=grid(t,h,max_h_);const double dt=steps.dt(1);
+    auto cfg=cfg_;auto next=state_;
+    for(std::size_t i=0;i<ports_.size();++i)cfg.nodes[ports_[i]].pext=w.end_pa[i]/pa_per_mmhg;
+    const auto edges=links(cfg);Vector out(x.size());
+    next.p=x;
+    for(std::size_t k=0;k<edges.size();++k){
+        const auto [a,z]=edges[k];const auto& e=cfg.branches[k];
+        const double inertia=e.l/dt,q=(x[a]-x[z]+inertia*state_.q[k])/(e.r+inertia);
+        if(!std::isfinite(q))throw TrialFailure("Invalid reconstructed native BE flow");
+        next.q[k]=q;out[a]+=q;out[z]-=q;
+    }
+    for(std::size_t i=0;i<x.size();++i){
+        if(cfg.nodes[i].ep>0.)next.v[i]=state_.v[i]-dt*out[i];
+        if(!std::isfinite(next.v[i])||next.v[i]<-1e-9)
+            throw TrialFailure("Invalid reconstructed native BE volume");
+    }
+    auto sum=[&](const auto& c){double v=0.;for(const auto& entry:c)v+=entry.second*next.q.at(entry.first);return v;};
+    Vector v(ports_.size());
+    for(std::size_t i=0;i<v.size();++i)v[i]=dt*m3_per_ml*sum(crossings_[i]);
+    const double external=external_+dt*m3_per_ml*(supplied_+sum(other_crossings_));
+    linearization::finite_vector(v,"Nonfinite native full-field exchange");
+    if(!std::isfinite(external))throw TrialFailure("Nonfinite native full-field external supply");
+    cfg_=std::move(cfg);state_=std::move(next);external_=external;time_=steps.end;
+    return v;
+}
 Matrix Cardio0DAdapter::volume_jacobian(double t,double h,const PressureWaveform& w) const {
     if(!supports_linear_be())return {};
     if(t!=time_||w.start_pa.size()!=ports_.size()||w.end_pa.size()!=ports_.size()||

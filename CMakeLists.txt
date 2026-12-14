@@ -5,7 +5,7 @@ include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 find_package(Threads REQUIRED)
 
-add_library(eoncardiocoupling STATIC src/coupling.cpp src/reference_models.cpp src/reduced_petsc.cpp)
+add_library(eoncardiocoupling STATIC src/coupling.cpp src/reference_models.cpp src/reduced_petsc.cpp src/full_field.cpp)
 add_library(EON::CardioCoupling ALIAS eoncardiocoupling)
 set_target_properties(eoncardiocoupling PROPERTIES EXPORT_NAME CardioCoupling)
 target_compile_features(eoncardiocoupling PUBLIC cxx_std_17)
@@ -170,6 +170,9 @@ if(BUILD_TESTING)
   add_executable(test_linearization tests/test_linearization.cpp)
   target_link_libraries(test_linearization PRIVATE EON::CardioCoupling)
   add_test(NAME coupling_linearization COMMAND test_linearization)
+  add_executable(test_full_field tests/test_full_field.cpp)
+  target_link_libraries(test_full_field PRIVATE EON::CardioCoupling)
+  add_test(NAME coupling_full_field COMMAND test_full_field)
   add_executable(test_reduced_operator tests/test_reduced_operator.cpp)
   target_link_libraries(test_reduced_operator PRIVATE EON::CardioCoupling)
   add_test(NAME coupling_reduced_operator COMMAND test_reduced_operator)
@@ -206,7 +209,7 @@ endif()
 
 install(TARGETS eoncardiocoupling EXPORT EONCardioCouplingTargets
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-install(FILES include/eoncardiocoupling/coupling.hpp include/eoncardiocoupling/reference_models.hpp include/eoncardiocoupling/domain_adapter.hpp include/eoncardiocoupling/periodic.hpp include/eoncardiocoupling/ale_face.hpp include/eoncardiocoupling/time_exchange.hpp include/eoncardiocoupling/linearization.hpp include/eoncardiocoupling/reduced_operator.hpp include/eoncardiocoupling/reduced_petsc.hpp include/eoncardiocoupling/substep_sensitivity.hpp
+install(FILES include/eoncardiocoupling/coupling.hpp include/eoncardiocoupling/reference_models.hpp include/eoncardiocoupling/domain_adapter.hpp include/eoncardiocoupling/periodic.hpp include/eoncardiocoupling/ale_face.hpp include/eoncardiocoupling/time_exchange.hpp include/eoncardiocoupling/linearization.hpp include/eoncardiocoupling/reduced_operator.hpp include/eoncardiocoupling/reduced_petsc.hpp include/eoncardiocoupling/substep_sensitivity.hpp include/eoncardiocoupling/full_field.hpp
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/eoncardiocoupling)
 set(config_dir "${CMAKE_INSTALL_LIBDIR}/cmake/EONCardioCoupling")
 write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/EONCardioCouplingConfigVersion.cmake"

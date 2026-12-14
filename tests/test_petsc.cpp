@@ -1,5 +1,6 @@
 #include <eoncardiocoupling/reference_models.hpp>
 #include <eoncardiocoupling/reduced_petsc.hpp>
+#include <eoncardiocoupling/full_field.hpp>
 #include <petscsys.h>
 #include <cmath>
 #include <iostream>
@@ -98,6 +99,29 @@ void reduced_tests(){
              <<", flexible "<<fg.iterations<<" iterations; callback and residual checks passed\n";
 }
 
+void full_field_petsc_tests(){
+    namespace li=eon::cardio::coupling::linearization;
+    li::DomainBlock a{{.4,-.2},{.1,-.3},{{2.,.3},{-.5,3.}},{{1.,.2},{.1,-1.}},
+        {{.5,.1},{-.2,.4}},{{3.,-.1},{-.2,2.}}};
+    li::DomainBlock b{{.3},{.2,-.1},{{1.7}},{{.4,-.2}},{{.3},{-.1}},{{2.,.2},{.1,1.5}}};
+    auto aa=li::make_dense_actions(a),bb=li::make_dense_actions(b);
+    // Intentionally inexact inverse for the block PC, so it cannot
+    // silently replace the exact full MatShell solve.
+    aa.solve_A=[](const Vector& x){return Vector{x[0]/2.,x[1]/3.};};
+    li::FullFieldOperator op({aa,bb},{{0,1},{1,0}},2,
+        {{{0.,0.},{2.,.5},{.8,2.}},{{0.},{3.},{.7}}},4.,.2);
+    const auto ref=li::solve_full_field(op);
+    for(bool block:{false,true}){
+        li::FullFieldLinearOptions o;o.method=li::FullFieldLinearSolver::petsc_fgmres;o.block_pc=block;
+        const auto r=li::solve_full_field(op,o);
+        if(!r.iterations||!r.matvecs||(block&&!r.pc_applications))
+            throw std::runtime_error("Full-field FGMRES/PC not exercised");
+        for(std::size_t i=0;i<r.direction.size();++i)
+            if(std::abs(r.direction[i]-ref.direction[i])>1e-9)
+                throw std::runtime_error("Full-field FGMRES differs from assembled oracle");
+    }
+    std::cout<<"Full-field PETSc exact MatShell and approximate block Schur PC passed\n";
+}
 void production_reduced_tests(){
     auto dense=network(),shell=network(),schur=network(),inexact=network(),fd=network();
     Options d;d.abs_flow_tol=1e-14;d.rel_flow_tol=1e-10;
@@ -158,7 +182,7 @@ int main(int argc,char** argv){
     if(PetscInitialize(&argc,&argv,nullptr,nullptr))return 1;
     int status=0;
     try{
-        reduced_tests();production_reduced_tests();
+        reduced_tests();production_reduced_tests();full_field_petsc_tests();
         auto dense=network(),jac=network(),ilu=network(),schur=network();
         Options d;d.abs_flow_tol=1e-14;d.rel_flow_tol=1e-10;
         p=d;p.linear_solver=LinearSolver::petsc_gmres;auto q=p;q.petsc_preconditioner=PetscPreconditioner::ilu;
