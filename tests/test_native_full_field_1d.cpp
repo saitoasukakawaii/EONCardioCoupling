@@ -73,9 +73,20 @@ void actions(bool visco){
     bool rejected=false;try{a.accept_field(t,h,x,w);}catch(const TrialFailure&){rejected=true;}
     require(rejected&&a.checkpoint()==before,"unconverged arbitrary FV acceptance rollback");
 }
-void coupled(bool visco){
+void coupled(bool visco,bool active=false,bool nonlinear=false){
     auto a=std::make_unique<Cardio1DAdapter>(tube(visco),.8,10000);
-    auto b=std::make_unique<Cardio0DAdapter>(circuit(),std::vector<std::string>{"A","B"},.001);
+    auto cfg=circuit();
+    if(active){
+        // Smooth active chamber, cosine pulse wraps the period boundary.
+        // Warm and coupled paths both use native physical time.
+        auto& s=cfg.nodes[1];
+        s.activation=eon::cardio::Activation::cosine;s.ea=.02;s.start=.76;s.rise=.1;s.fall=.1;
+    }
+    if(nonlinear){
+        cfg.branches[0].valve=true;cfg.branches[0].k=.03;
+        cfg.branches[1].k=.02;
+    }
+    auto b=std::make_unique<Cardio0DAdapter>(cfg,std::vector<std::string>{"A","B"},.001);
     Vector p{10030.,9990.};
     for(int k=0;k<8;++k){
         const double t=a->network().time(),h=.15*a->network().maxDt();
@@ -169,6 +180,7 @@ void coupled(bool visco){
     for(std::size_t k=0;k<2;++k)
         require(adaptive.model(k).checkpoint()==manual.model(k).checkpoint(),"Native adaptive accepted trajectory");
     std::cout<<std::setprecision(17)<<"native full-field 0D-1D "<<(visco?"viscoelastic":"elastic")
+        <<(active?" active-elastance":" passive")<<(nonlinear?" inertial-quadratic":" linear")
         <<" max_area_error_m2="<<max_area<<" max_flow_error_m3_s="<<max_flow
         <<" max_exchange_error_m3="<<max_exchange<<'\n';
 }
@@ -251,8 +263,73 @@ network:
     }
     std::cout<<"Native network full-field material "<<material<<", "<<count<<" fixed substeps\n";
 }
+// Same physical predecessor and single-FV-step grid for both independent
+// reduced native trials and simultaneous full-field Newton. The 0D uses
+// multiple BE substeps. Two drives force opposite ideal valve regimes.
+void coupled_ideal_diode(bool open){
+    using namespace eon::cardio;
+    Config cfg;
+    Node a;a.name="A";a.activation=Activation::pressure;a.pext=10000./pa_per_mmhg;
+    Node b;b.name="B";b.activation=Activation::pressure;b.pext=10000./pa_per_mmhg;
+    Node s;s.name="S";s.ep=.05;s.v0=20.;s.vinit=s.v0+(open?9960.:10040.)/pa_per_mmhg/s.ep;
+    cfg.nodes={a,s,b};
+    Branch d;d.name="valve";d.from="A";d.to="S";d.r=.5;d.valve=true;
+    Branch r;r.name="return";r.from="S";r.to="B";r.r=.7;
+    cfg.branches={d,r};
+    auto net=tube(false);const double zero_h=.07*net->maxDt();
+    std::vector<std::unique_ptr<Model>> m;
+    m.push_back(std::make_unique<Cardio0DAdapter>(cfg,std::vector<std::string>{"A","B"},zero_h));
+    m.push_back(std::make_unique<Cardio1DAdapter>(std::move(net)));
+    std::vector<Junction> joints{{"A",{{0,0},{1,0}},10000.},{"B",{{0,1},{1,1}},10000.}};
+    Coupler ref(std::move(m),joints);
+    Options ro;ro.abs_flow_tol=1e-13;ro.rel_flow_tol=1e-9;ro.flow_scale_m3_s=1e-6;
+    for(int k=0;k<8;++k)
+        ref.step(.12*dynamic_cast<const Cardio1DAdapter&>(ref.model(1)).network().maxDt(),ro);
+    for(std::size_t j=0;j<2;++j)joints[j].initial_pressure_pa=ref.pressure_pa()[j];
+    std::vector<std::unique_ptr<Model>> copy;for(std::size_t j=0;j<2;++j)copy.push_back(ref.model(j).clone());
+    FullFieldCoupler full(std::move(copy),joints,ref.time_s());
+    FullFieldOptions fo;fo.internal_tol=1e-11;fo.abs_flow_tol=ro.abs_flow_tol;fo.rel_flow_tol=ro.rel_flow_tol;
+    fo.flow_scale_m3_s=ro.flow_scale_m3_s;fo.linear.relative_tol=1e-10;fo.linear.absolute_tol=1e-13;
+    auto inventory=[](const auto& c){
+        const auto& z=dynamic_cast<const Cardio0DAdapter&>(c.model(0));
+        const auto& a=dynamic_cast<const Cardio1DAdapter&>(c.model(1));
+        return m3_per_ml*std::accumulate(z.state().v.begin(),z.state().v.end(),0.)+a.network().volume();
+    };
+    const double initial=inventory(full);
+    for(int k=0;k<4;++k){
+        const double h=.2*dynamic_cast<const Cardio1DAdapter&>(ref.model(1)).network().maxDt();
+        fo.waveform=ro.waveform=k%2?Waveform::linear:Waveform::held;
+        const auto a=full.step(h,fo);const auto b=ref.step(h,ro);
+        const auto& z=dynamic_cast<const Cardio0DAdapter&>(full.model(0));
+        const auto& rz=dynamic_cast<const Cardio0DAdapter&>(ref.model(0));
+        const auto& v=dynamic_cast<const Cardio1DAdapter&>(full.model(1));
+        const auto& rv=dynamic_cast<const Cardio1DAdapter&>(ref.model(1));
+        require(a.field_state.at(0).size()>8&&v.last_native_substeps()==1&&rv.last_native_substeps()==1,"diode matched grid");
+        require(z.state().q[0]>=0.&&(open?z.state().q[0]>1e-6:z.state().q[0]==0.),"expected ideal valve regime");
+        near(z.state().q[0],std::max(0.,z.state().p[0]-z.state().p[1])/d.r,1e-8,1e-9,"diode law");
+        for(const auto member:{&State::p,&State::v,&State::q})
+            for(std::size_t i=0;i<(z.state().*member).size();++i)
+                near((z.state().*member)[i],(rz.state().*member)[i],1e-7,1e-8,"diode reduced/full native state parity");
+        for(std::size_t j=0;j<2;++j){
+            near(a.pressure_pa[j],b.pressure_pa[j],1e-3,1e-8,"diode reduced/full interface pressure");
+            for(std::size_t i=0;i<2;++i)
+                near(a.inward_volume_m3[i][j],b.inward_volume_m3[i][j],2e-15,1e-7,"diode reduced/full exchange");
+            near(a.inward_volume_m3[0][j]+a.inward_volume_m3[1][j],0.,1e-15,0.,"diode junction mass balance");
+        }
+        const auto vf=v.network().committedFields(),rf=rv.network().committedFields();
+        require(vf.size()==1&&rf.size()==1,"diode tube fields");
+        for(std::size_t i=0;i<vf[0].area.size();++i){
+            near(vf[0].area[i],rf[0].area[i],1e-12,1e-8,"diode native area parity");
+            near(vf[0].flow[i],rf[0].flow[i],1e-10,1e-7,"diode native flow parity");
+        }
+        near(inventory(full),initial,2e-13,0.,"diode closed inventory");
+        require(v.network().time()==full.time_s()&&rv.network().time()==ref.time_s(),"diode synchronized clocks");
+    }
+    std::cout<<"Native 0D-1D ideal diode "<<(open?"conducting":"closed")<<" reduced/full parity passed\n";
+}
 int main()try{
-    actions(false);actions(true);coupled(false);coupled(true);
+    actions(false);actions(true);coupled(false);coupled(true);coupled(false,true);coupled(false,false,true);
+    coupled_ideal_diode(true);coupled_ideal_diode(false);
     network_fields(0);network_fields(1);network_fields(2);
     return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

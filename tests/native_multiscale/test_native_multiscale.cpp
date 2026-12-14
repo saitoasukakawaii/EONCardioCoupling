@@ -48,6 +48,58 @@ network:
   - {label: native_artery, sn: 1, tn: 2, L: 0.3, M: 12, R0: 0.25, E: 100, h0: 0.05, Pd: 0.15, inlet: external, outletType: external}
 )"));
 }
+// Exercise PETSc on exactly one frozen real three-domain Newton system.
+ // The optional dense A factor is only a reference PC, not the exact operator.
+ // No native acceptance, nonlinear solve or reference trajectory is repeated.
+void verify_native_full_field_fgmres(const FullFieldCoupler& full,double h,
+    const NativeFsiFieldScales& fsi_scales,const fs::path& root){
+    namespace li=linearization;
+    const auto p=full.pressure_pa();
+    const double t=full.time_s();
+    const auto& bridge=dynamic_cast<const EonSimFsiFullFieldAdapter&>(full.model(2));
+    EonSimFsiFullFieldAdapter preconditioned(bridge.native(),fsi_scales,true);
+    const auto clone=preconditioned.clone();
+    const auto& fsi=dynamic_cast<const FullFieldModel&>(*clone);
+    const std::array<std::vector<std::size_t>,3> map{{{0,2},{0,1},{1,2}}};
+    std::vector<FullFieldInitial> initials;
+    std::vector<li::DomainActions> blocks;
+    std::ostringstream before;full.save_checkpoint(before);
+    const auto saved=bridge.native().checkpoint();
+    for(std::size_t i=0;i<map.size();++i){
+        const auto& m=i==2?fsi:dynamic_cast<const FullFieldModel&>(full.model(i));
+        auto initial=m.field_initial(t,h);
+        Vector pp;for(auto j:map[i])pp.push_back(p.at(j));
+        auto actions=m.field_linearization(t,h,initial.state,{pp,pp,Waveform::held});
+        require(bool(actions.solve_A),"reference Schur PC needs all three local inverses");
+        initials.push_back(std::move(initial));blocks.push_back(std::move(actions));
+    }
+    li::FullFieldOperator op(std::move(blocks),{{0,2},{0,1},{1,2}},p.size(),initials,1.,h*.01);
+    require(op.size()>p.size()&&li::action_norm(op.residual())>1e-10,
+            "nontrivial frozen native full-field system");
+    li::FullFieldLinearOptions dense;dense.dense_limit=4096;
+    const auto a=li::solve_full_field(op,dense);
+    auto petsc=dense;petsc.method=li::FullFieldLinearSolver::petsc_fgmres;
+    petsc.block_pc=true;petsc.restart=30;petsc.max_iterations=100;
+    const auto b=li::solve_full_field(op,petsc);
+    require(b.iterations>0&&b.matvecs>0&&b.pc_applications>0&&b.direction.size()==a.direction.size(),
+            "native frozen FGMRES/Schur execution missing");
+    Vector difference(a.direction.size());
+    for(std::size_t i=0;i<difference.size();++i)difference[i]=a.direction[i]-b.direction[i];
+    const double error=li::action_norm(difference),reference_norm=li::action_norm(a.direction);
+    require(error<=1e-8+1e-7*reference_norm,"native FGMRES correction differs from dense reference");
+    const auto rhs_norm=li::action_norm(op.residual());
+    const auto limit=std::max(petsc.absolute_tol,petsc.relative_tol*rhs_norm);
+    require(b.true_residual<=limit&&a.true_residual<=limit,"native true linear residual gate");
+    std::ostringstream after;full.save_checkpoint(after);
+    require(after.str()==before.str()&&bridge.native().checkpoint()==saved&&clone->checkpoint()==saved,
+            "frozen reference PC changed accepted model state");
+    std::ofstream receipt(root/"full_field_fgmres.csv");
+    receipt<<std::setprecision(17)<<"unknowns,rhs_norm,dense_true_residual,fgmres_true_residual,linear_limit,"
+        <<"direction_error,dense_direction_norm,fgmres_iterations,matvecs,pc_applications\n"
+        <<op.size()<<','<<rhs_norm<<','<<a.true_residual<<','<<b.true_residual<<','<<limit<<','
+        <<error<<','<<reference_norm<<','<<b.iterations<<','<<b.matvecs<<','<<b.pc_applications<<'\n';
+    receipt.close();require(bool(receipt),"native frozen FGMRES receipt write");
+}
 // New controlled time grid, not a replay of the already qualified four-window
 // adaptive-subcycling ring. Both paths must take exactly one native FV step.
 void native_full_field_ring(MPI_Comm comm,const eonsim::Config& cfg,
@@ -72,7 +124,7 @@ void native_full_field_ring(MPI_Comm comm,const eonsim::Config& cfg,
         auto c=cfg;c.fsi.external_exact_port_tangent=false;c.fsi.external_tangent_block_pc=false;
         auto fsi=std::make_unique<EonSimFsiAdapter>(comm,mesh,c,std::vector<int>{1,7},
             root/(full?"full-field-trials":"condensed-trials"));
-        if(full)m.push_back(std::make_unique<EonSimFsiFullFieldAdapter>(*fsi,scales));
+        if(full)m.push_back(std::make_unique<EonSimFsiFullFieldAdapter>(*fsi,scales,true));
         else m.push_back(std::move(fsi));
         return m;
     };
@@ -123,7 +175,9 @@ void native_full_field_ring(MPI_Comm comm,const eonsim::Config& cfg,
         <<"fsi_work_1,fsi_work_7,one_work_A,one_work_B,"
         <<"newton_iterations,evaluations,linear_iterations,matvecs,internal_residual,"
         <<"zero_field_error,one_field_error,fsi_field_error,fsi_field_update,one_substeps,reference_one_substeps,generations\n";
-    require(bool(raw),"native full-field ring evidence open");
+    std::ofstream linear_raw(root/"full_field_linear_history.csv");
+    linear_raw<<std::setprecision(17)<<"step,correction,solver,rhs_norm,true_residual,relative_tol,absolute_tol,pc_applications,matvecs,linear_iterations\n";
+    require(bool(raw)&&bool(linear_raw),"native full-field ring evidence open");
     double activity_one=0.,activity_fsi=0.;
     int step=0;
     for(const double requested:{.0005,.0004}){
@@ -138,15 +192,38 @@ void native_full_field_ring(MPI_Comm comm,const eonsim::Config& cfg,
                 "full-field FV grid unexpectedly subcycled");
         const auto before_count=count();
         const double zero_before=zero(full).storage_change_m3(),vessel_before=one(full).network().volume();
-        const auto r=full.step(h,o);
+        if(step==0)verify_native_full_field_fgmres(full,h,scales,root);
+        auto window_options=o;
+        // One continuous accepted trajectory: first dense reference window,
+        // then FGMRES after restoring all three accepted models. No fallback
+        // or second nonlinear solution of either window.
+        const bool iterative=step==1;
+        if(iterative){
+            window_options.linear.method=linearization::FullFieldLinearSolver::petsc_fgmres;
+            window_options.linear.block_pc=true;
+            window_options.linear.restart=30;window_options.linear.max_iterations=100;
+        }
+        const auto r=full.step(h,window_options);
         const auto q=reference.step(h,ro); // independent new fixed-grid reference, exactly once
         ++step;
         require(r.start_s==t&&r.end_s==t+h&&q.end_s==r.end_s&&
                 r.newton_iterations>0&&r.linear_iterations>0&&r.matvecs>0&&
-                r.evaluations>=r.newton_iterations+1&&r.pc_applications==0&&
+                r.evaluations>=r.newton_iterations+1&&
+                (iterative?r.pc_applications>0:r.pc_applications==0)&&
                 r.linear_true_residuals.size()==r.newton_iterations&&
+                r.linear_rhs_norms.size()==r.newton_iterations&&
                 r.max_scaled_internal_residual<=o.internal_tol,
                 "three-domain full-field Newton execution");
+        for(std::size_t k=0;k<r.newton_iterations;++k){
+            const auto rhs=r.linear_rhs_norms[k],residual=r.linear_true_residuals[k];
+            require(std::isfinite(rhs)&&rhs>=0.&&std::isfinite(residual)&&residual>=0.&&
+                    residual<=std::max(window_options.linear.absolute_tol,window_options.linear.relative_tol*rhs),
+                    "three-domain nonlinear true linear residual gate");
+            linear_raw<<step<<','<<k+1<<','<<(iterative?"fgmres":"dense")<<','<<rhs<<','<<residual<<','
+                      <<window_options.linear.relative_tol<<','<<window_options.linear.absolute_tol<<','
+                      <<r.pc_applications<<','<<r.matvecs<<','<<r.linear_iterations<<'\n';
+        }
+        require(bool(linear_raw),"three-domain linear history evidence write");
         require(count()==before_count+1&&native(full).accepted_step()==step&&
                 native(full).trial_volume_jacobian().empty()&&native(full).trial_tangent_action_calls()==0,
                 "three-domain acceptance must publish exactly one FSI generation");
@@ -228,7 +305,8 @@ void native_full_field_ring(MPI_Comm comm,const eonsim::Config& cfg,
         full=std::move(resumed);
     }
     require(activity_one>1e-10&&activity_fsi>1e-10,"trivial three-domain full-field transport");
-    raw.close();require(bool(raw),"native full-field ring evidence close");
+    raw.close();linear_raw.close();
+    require(bool(raw)&&bool(linear_raw),"native full-field ring evidence close");
 }
 // 4 ranks, 3 independent physical teams: 0D on rank 0,
 // 1D on rank 1, distributed FSI on ranks 2/3.

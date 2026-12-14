@@ -21,6 +21,10 @@ public:
     // volume/inertial-flow history. Unsupported physics returns {} for FD.
     Matrix volume_jacobian(double t,double h,const PressureWaveform&) const override;
     bool supports_linear_be() const noexcept;
+    // Expanded BE supports independent atrial/ventricular/cosine elastance
+    // and native R/L/K branches with optional unilateral momentum constraint.
+    // The eliminated linear tangent remains restricted to passive linear physics.
+    bool supports_full_field_be() const noexcept;
     // One native BE substep, no subcycling. All native nodal pressures are
     // internal trial variables x (mmHg), external port commands are Pa.
     // Actual native discrete residual and inward integrated volume; pure.

@@ -1,6 +1,7 @@
 #pragma once
 #include <eoncardiocoupling/linearization.hpp>
 #include <functional>
+#include <mutex>
 
 namespace eon::cardio::coupling::linearization {
 
@@ -59,12 +60,31 @@ inline Vector checked_internal_solve(const DomainActions& a,const Vector& rhs){
 // Small dense oracle adapter. Production backends may instead supply native
 // A/solve_A and B/C/D actions without constructing a dense internal block.
 namespace dense_action_detail {
-inline DomainActions dense_actions_impl(DomainBlock block,bool factor_internal){
+enum class InversePolicy { none,eager,lazy_reference };
+struct LazyDenseInverse {
+    std::shared_ptr<const DomainBlock> block;
+    std::once_flag once;
+    std::unique_ptr<const DenseFactor> factor;
+    explicit LazyDenseInverse(std::shared_ptr<const DomainBlock> b):block(std::move(b)){}
+    Vector solve(const Vector& rhs){
+        if(rhs.size()!=block->residual.size())
+            throw std::invalid_argument("Dense reference PC RHS shape");
+        finite_vector(rhs,"Nonfinite dense reference PC RHS");
+        // Construct only on an explicit local inverse request. If A is
+        // singular, failure is local to that request; exact actions survive.
+        std::call_once(once,[this]{factor=std::make_unique<const DenseFactor>(block->A);});
+        return factor->solve(rhs);
+    }
+};
+inline DomainActions dense_actions_impl(DomainBlock block,InversePolicy policy){
     validate(block);
     const auto p=std::make_shared<const DomainBlock>(std::move(block));
     LinearAction inverse;
-    if(factor_internal){
+    if(policy==InversePolicy::eager){
         const auto f=std::make_shared<const DenseFactor>(p->A);
+        inverse=[f](const Vector& x){return f->solve(x);};
+    }else if(policy==InversePolicy::lazy_reference){
+        const auto f=std::make_shared<LazyDenseInverse>(p);
         inverse=[f](const Vector& x){return f->solve(x);};
     }
     auto product=[p](const Matrix DomainBlock::* field,std::size_t cols){
@@ -85,12 +105,21 @@ inline DomainActions dense_actions_impl(DomainBlock block,bool factor_internal){
 }
 } // namespace dense_action_detail
 inline DomainActions make_dense_actions(DomainBlock block){
-    return dense_action_detail::dense_actions_impl(std::move(block),true);
+    return dense_action_detail::dense_actions_impl(std::move(block),dense_action_detail::InversePolicy::eager);
 }
 // Exact dense reference actions only. No factorization or solve_A: the
 // complete full-field system may be invertible even if A is singular.
 inline DomainActions make_dense_full_field_actions(DomainBlock block){
-    return dense_action_detail::dense_actions_impl(std::move(block),false);
+    return dense_action_detail::dense_actions_impl(std::move(block),dense_action_detail::InversePolicy::none);
+}
+// Bounded reference preconditioner only. Exact products retain the same
+// immutable block; A is factored lazily on first solve_A, not on assembly
+// or exact action. This is not a scalable native sparse preconditioner.
+inline DomainActions make_dense_full_field_reference_pc_actions(DomainBlock block){
+    if(block.residual.size()>2048)
+        throw std::invalid_argument("Dense full-field reference PC bound exceeded");
+    return dense_action_detail::dense_actions_impl(std::move(block),
+        dense_action_detail::InversePolicy::lazy_reference);
 }
 
 struct BlockResidual {

@@ -115,6 +115,14 @@ if(TARGET EON::Cardio1D)
     target_link_libraries(test_cardio1d_adapter PRIVATE EON::CardioCoupling1D)
     add_test(NAME coupling_cardio1d_adapter COMMAND test_cardio1d_adapter)
     if(TARGET EON::CardioCoupling0D)
+      add_executable(test_native_impedance_reflection tests/test_impedance_reflection.cpp)
+      target_compile_definitions(test_native_impedance_reflection PRIVATE EON_IMPEDANCE_NATIVE=1)
+      target_link_libraries(test_native_impedance_reflection PRIVATE EON::CardioCoupling0D EON::CardioCoupling1D)
+      add_test(NAME coupling_native_impedance_reflection COMMAND test_native_impedance_reflection
+        "${CMAKE_CURRENT_BINARY_DIR}/native_impedance_reflection.csv")
+      set_tests_properties(coupling_native_impedance_reflection PROPERTIES TIMEOUT 300 FIXTURES_SETUP native_impedance_raw)
+    endif()
+    if(TARGET EON::CardioCoupling0D)
       add_executable(test_native_refinement tests/test_native_refinement.cpp)
       target_link_libraries(test_native_refinement PRIVATE EON::CardioCoupling0D EON::CardioCoupling1D)
       add_test(NAME coupling_native_refinement COMMAND test_native_refinement
@@ -196,6 +204,10 @@ if(BUILD_TESTING)
   add_executable(test_full_field tests/test_full_field.cpp)
   target_link_libraries(test_full_field PRIVATE EON::CardioCoupling)
   add_test(NAME coupling_full_field COMMAND test_full_field)
+  add_executable(test_be_branch tests/test_be_branch.cpp)
+  target_include_directories(test_be_branch PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+  target_compile_features(test_be_branch PRIVATE cxx_std_17)
+  add_test(NAME coupling_be_branch COMMAND test_be_branch)
   add_executable(test_reduced_operator tests/test_reduced_operator.cpp)
   target_link_libraries(test_reduced_operator PRIVATE EON::CardioCoupling)
   add_test(NAME coupling_reduced_operator COMMAND test_reduced_operator)
@@ -214,8 +226,27 @@ if(BUILD_TESTING)
   add_executable(test_extended tests/test_extended.cpp)
   target_link_libraries(test_extended PRIVATE EON::CardioCoupling)
   add_test(NAME coupling_extended COMMAND test_extended)
+  add_executable(test_linear_impedance_reflection tests/test_impedance_reflection.cpp)
+  target_link_libraries(test_linear_impedance_reflection PRIVATE EON::CardioCoupling)
+  add_test(NAME coupling_linear_impedance_reflection COMMAND test_linear_impedance_reflection
+    "${CMAKE_CURRENT_BINARY_DIR}/linear_impedance_reflection.csv")
+  set_tests_properties(coupling_linear_impedance_reflection PROPERTIES TIMEOUT 120 FIXTURES_SETUP linear_impedance_raw)
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)
+    add_test(NAME coupling_impedance_audit_self_test COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tools/verify_impedance_reflection.py" --self-test)
+    add_test(NAME coupling_linear_impedance_audit COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tools/verify_impedance_reflection.py" linear
+      "${CMAKE_CURRENT_BINARY_DIR}/linear_impedance_reflection.csv"
+      "${CMAKE_CURRENT_BINARY_DIR}/linear_impedance_audit.json")
+    set_tests_properties(coupling_linear_impedance_audit PROPERTIES FIXTURES_REQUIRED linear_impedance_raw)
+    if(TARGET test_native_impedance_reflection)
+      add_test(NAME coupling_native_impedance_audit COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tools/verify_impedance_reflection.py" native
+        "${CMAKE_CURRENT_BINARY_DIR}/native_impedance_reflection.csv"
+        "${CMAKE_CURRENT_BINARY_DIR}/native_impedance_audit.json")
+      set_tests_properties(coupling_native_impedance_audit PROPERTIES FIXTURES_REQUIRED native_impedance_raw)
+    endif()
     add_test(NAME coupling_waveform_metrics COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_compare_waveforms.py")
     add_test(NAME coupling_closed_loop COMMAND ${CMAKE_COMMAND}
       "-DEXE=$<TARGET_FILE:eon-closed-loop>" "-DCASE=${CMAKE_CURRENT_SOURCE_DIR}/cases/closed_loop.case"

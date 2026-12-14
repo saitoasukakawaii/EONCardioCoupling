@@ -90,7 +90,11 @@ struct FullFieldReport {
     Vector pressure_pa,junction_volume_residual_m3;
     std::vector<Vector> field_state,inward_volume_m3;
     std::size_t newton_iterations=0,evaluations=0,linear_iterations=0,matvecs=0,pc_applications=0;
+    // Paired per successful Newton correction in the scaled global system:
+    // ||-R||_2 and ||J delta + R||_2, in the same order. Adaptive reports
+    // concatenate coarse, first-half and second-half accepted attempts.
     Vector linear_true_residuals;
+    Vector linear_rhs_norms;
     std::size_t rejected_steps=0;
     double estimated_pressure_error=0.,estimated_volume_error=0.,estimated_field_error=0.;
     // In an adaptive report field_state belongs to the accepted second half.
