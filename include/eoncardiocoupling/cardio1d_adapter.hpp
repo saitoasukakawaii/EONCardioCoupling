@@ -39,7 +39,7 @@ public:
     Cardio1DWindowSensitivity window_sensitivity_reference(double t,double h,
         const PressureWaveform&,const Vector& pressure_steps_pa) const;
     std::size_t last_native_substeps() const noexcept {return last_substeps_;}
-    // Fixed initial-CFL grid, one arterial vessel; state [A,Q] per substep.
+    // Fixed initial-CFL grid, arterial/venous network; all A then all Q per substep.
     FullFieldInitial field_initial(double t,double h)const override;
     FullFieldErrorState accepted_error_state()const override;
     linearization::DomainActions field_linearization(double t,double h,const Vector& x,const PressureWaveform&)const override;

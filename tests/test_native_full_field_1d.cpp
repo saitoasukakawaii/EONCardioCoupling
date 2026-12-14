@@ -172,7 +172,87 @@ void coupled(bool visco){
         <<" max_area_error_m2="<<max_area<<" max_flow_error_m3_s="<<max_flow
         <<" max_exchange_error_m3="<<max_exchange<<'\n';
 }
+// Native network parity uses the original authoritative explicit update
+// on the exact same fixed grid. It exercises a real internal junction.
+void network_fields(int material){
+    auto cfg=YAML::Load(R"(
+blood: {rho: 1060, mu: 0.004, sigma: 0.5}
+solver: {Period: 1.0, Ccfl: 0.5, couplingElasticViscoPorts: true}
+network:
+  - {label: parent, sn: 1, tn: 2, L: 0.055, M: 2, R0: 0.003, E: 700000, h0: 0.0003, Pd: 10000, inlet: external}
+  - {label: daughter1, sn: 2, tn: 3, L: 0.085, M: 2, R0: 0.0024, E: 700000, h0: 0.0003, Pd: 10000, outletType: external, phi_visco: 100}
+  - {label: daughter2, sn: 2, tn: 4, L: 0.115, M: 2, R0: 0.0021, E: 700000, h0: 0.0003, Pd: 10000, outletType: external}
+)");
+    if(material){
+        for(std::size_t k=0;k<3;++k){
+            auto v=cfg["network"][k];v["Pd"]=60.;
+            if(material==1||k!=0){v["vesselType"]="vein";v["Pd"]=0.;v["Pext"]=66.661;v["Pinit"]=60.;}
+        }
+        if(material==2)cfg["network"][1]["R_proximal"]=1e6;
+    }
+    const double base=material?60.:10000.,scale=material?.001:1.;
+    const Vector p{base+90.*scale,base-20.*scale,base-30.*scale};
+    Cardio1DAdapter a(std::make_unique<Net>(cfg),.8,10000);
+    for(int k=0;k<(material?32:16);++k)
+        a.advance(a.network().time(),.25*a.network().maxDt(),p);
+    const auto before=a.checkpoint();
+    const double t=a.network().time(),h=.75*a.network().maxDt(),end=t+h;
+    const auto init=a.field_initial(t,h);
+    const auto count=init.state.size()/12;
+    require(count>1&&init.state.size()==12*count,"Native network full-field layout");
+    Vector p1=p;p1[0]+=10.*scale;p1[1]-=5.*scale;p1[2]-=5.*scale;
+    PressureWaveform w{p,p1,Waveform::linear};
+    auto oracle=a.network().cloneCommitted();Vector x,volume(3);
+    const auto inventory=oracle->volume();
+    for(std::size_t k=0;k<count;++k){
+        const double next=k+1==count?end:t+(end-t)*(double(k+1)/count);
+        const double start=oracle->time(),dt=next-start;
+        const double alpha=((start-t)+.5*dt)/(end-t);
+        std::vector<eon::cardio1d::PortCommand> commands;
+        for(std::size_t j=0;j<3;++j)commands.push_back({oracle->ports()[j].node,eon::cardio1d::Control::pressure,std::lerp(p[j],p1[j],alpha)});
+        const auto r=oracle->trialStep(dt,commands);oracle->commit();
+        for(std::size_t j=0;j<3;++j)volume[j]-=r.ports[j].outwardVolume;
+        const auto f=oracle->committedFields();
+        for(const auto& v:f)x.insert(x.end(),v.area.begin(),v.area.end());
+        for(const auto& v:f)x.insert(x.end(),v.flow.begin(),v.flow.end());
+    }
+    auto d=a.field_linearization(t,h,x,w);
+    for(std::size_t i=0;i<x.size();++i)
+        near(d.residual[i],0.,1e-12,0.,"Native network candidate residual");
+    for(std::size_t j=0;j<3;++j)near(d.volume[j],volume[j],1e-16,1e-8,"Native network exchange");
+    // Independent centered off-solution directional checks in field and
+    // pressure spaces; both directions enter the shared junction root.
+    Vector dx(x.size());for(std::size_t i=0;i<x.size();++i)
+        dx[i]=.001*init.variable_scale[i]*std::sin(double(i+1));
+    const double eps=1e-4;
+    auto xp=x,xm=x;
+    for(std::size_t i=0;i<x.size();++i){xp[i]+=eps*dx[i];xm[i]-=eps*dx[i];}
+    auto hi=a.field_linearization(t,h,xp,w),lo=a.field_linearization(t,h,xm,w);
+    const auto az=d.A(dx),cz=d.C(dx);
+    for(std::size_t i=0;i<x.size();++i)near(az[i],(hi.residual[i]-lo.residual[i])/(2*eps),1e-11,2e-3,"Network A");
+    for(std::size_t i=0;i<3;++i)near(cz[i],(hi.volume[i]-lo.volume[i])/(2*eps),1e-15,2e-3,"Network C");
+    Vector dp{2.*scale,-3.*scale,1.*scale};auto wp=w,wm=w;
+    for(std::size_t i=0;i<3;++i){wp.end_pa[i]+=eps*dp[i];wm.end_pa[i]-=eps*dp[i];}
+    hi=a.field_linearization(t,h,x,wp);lo=a.field_linearization(t,h,x,wm);
+    const auto bz=d.B(dp),dz=d.D(dp);
+    for(std::size_t i=0;i<x.size();++i)near(bz[i],(hi.residual[i]-lo.residual[i])/(2*eps),1e-11,2e-3,"Network B");
+    for(std::size_t i=0;i<3;++i)near(dz[i],(hi.volume[i]-lo.volume[i])/(2*eps),1e-15,2e-3,"Network D");
+    require(a.checkpoint()==before,"Network residual/action modified accepted state");
+    const auto inverse=d.solve_A(az);
+    for(std::size_t i=0;i<x.size();++i)near(inverse[i],dx[i],1e-13,1e-7,"Network chronological inverse");
+    const auto v=a.accept_field(t,h,x,w);
+    require(a.network().time()==end,"Network acceptance clock");
+    for(std::size_t j=0;j<3;++j)near(v[j],volume[j],1e-16,1e-8,"Accepted network exchange");
+    near(a.network().volume()-inventory,std::accumulate(v.begin(),v.end(),0.),1e-15,1e-8,"Network total mass");
+    auto f=a.network().committedFields(),g=oracle->committedFields();
+    for(std::size_t k=0;k<f.size();++k){
+        require(f[k].area==g[k].area&&f[k].flow==g[k].flow&&f[k].previousArea==g[k].previousArea,
+                "Network accepted cells or viscoelastic history differ");
+    }
+    std::cout<<"Native network full-field material "<<material<<", "<<count<<" fixed substeps\n";
+}
 int main()try{
     actions(false);actions(true);coupled(false);coupled(true);
+    network_fields(0);network_fields(1);network_fields(2);
     return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
