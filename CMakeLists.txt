@@ -246,3 +246,21 @@ if(TARGET EON::CardioCoupling0D AND BUILD_TESTING)
   target_link_libraries(test_multiscale_storage PRIVATE EON::CardioCoupling0D)
   add_test(NAME coupling_multiscale_storage COMMAND test_multiscale_storage)
 endif()
+
+# Independent native multiterritory qualification; only available with both native solvers.
+if(BUILD_TESTING AND TARGET EON::CardioCoupling0D AND TARGET EON::CardioCoupling1D)
+  add_executable(test_native_multiterritory tests/test_native_multiterritory.cpp)
+  target_link_libraries(test_native_multiterritory PRIVATE EON::CardioCoupling0D EON::CardioCoupling1D)
+  add_test(NAME coupling_native_multiterritory COMMAND test_native_multiterritory
+    "${CMAKE_CURRENT_BINARY_DIR}/native_multiterritory_ledger.csv"
+    "${CMAKE_CURRENT_BINARY_DIR}/native_multiterritory_fields.csv")
+  set_tests_properties(coupling_native_multiterritory PROPERTIES TIMEOUT 300 FIXTURES_SETUP native_multiterritory_raw)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME coupling_native_multiterritory_audit COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tools/verify_native_multiterritory.py"
+      "${CMAKE_CURRENT_BINARY_DIR}/native_multiterritory_ledger.csv"
+      "${CMAKE_CURRENT_BINARY_DIR}/native_multiterritory_fields.csv"
+      "${CMAKE_CURRENT_BINARY_DIR}/native_multiterritory_audit.json")
+    set_tests_properties(coupling_native_multiterritory_audit PROPERTIES FIXTURES_REQUIRED native_multiterritory_raw)
+  endif()
+endif()
