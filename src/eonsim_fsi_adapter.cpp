@@ -156,6 +156,11 @@ EonSimFsiAdapter::EonSimFsiAdapter(MPI_Comm comm,std::shared_ptr<const eonsim::M
     mpi(MPI_Allgather(&local,1,MPI_UINT64_T,c.signatures.data(),1,MPI_UINT64_T,comm));
 }
 std::size_t EonSimFsiAdapter::port_count() const noexcept{return ctx_->tags.size();}
+bool EonSimFsiAdapter::supports_external_fields()const noexcept{
+    const auto& c=*ctx_;
+    return c.ranks==1&&c.cfg.time_integration.scheme==eonsim::TimeScheme::backward_euler&&
+           c.cfg.fsi.external_normal_axes.empty();
+}
 const std::vector<int>& EonSimFsiAdapter::port_tags()const noexcept{return ctx_->tags;}
 std::unique_ptr<Model> EonSimFsiAdapter::clone() const{
     auto copy=std::make_unique<EonSimFsiAdapter>(*this);
@@ -351,15 +356,17 @@ eonsim::FsiExternalFieldEvaluation EonSimFsiAdapter::evaluate_fields(double t,do
     }
     return e;
 }
-NativeFsiFieldActions EonSimFsiAdapter::evaluate_field_actions(double t,double h,const Vector& p,const Vector& state)const{
+NativeFsiFieldActions EonSimFsiAdapter::evaluate_field_actions(double t,double h,const Vector& p,const Vector& state,bool reference_inverse)const{
     auto e=evaluate_fields(t,h,p,state);
     NativeFsiFieldActions out;
     out.state=std::move(e.state);
     out.field_kinds=std::move(e.field_kinds);
     out.accepted_step=e.accepted_step;out.start_s=e.start_s;out.dt_s=e.dt_s;
-    out.actions=linearization::make_dense_full_field_actions({
-        std::move(e.residual),std::move(e.inward_volume_m3),
-        std::move(e.A),std::move(e.B),std::move(e.C),std::move(e.D)});
+    linearization::DomainBlock block{std::move(e.residual),std::move(e.inward_volume_m3),
+        std::move(e.A),std::move(e.B),std::move(e.C),std::move(e.D)};
+    out.actions=reference_inverse?
+        linearization::make_dense_full_field_reference_pc_actions(std::move(block)):
+        linearization::make_dense_full_field_actions(std::move(block));
     return out;
 }
 FullFieldInitial NativeFsiFieldActions::scaled_initial(const NativeFsiFieldScales& s) const{
@@ -500,4 +507,61 @@ void EonSimFsiAdapter::restore_checkpoint(const std::string& payload){
 void EonSimFsiAdapter::validate_checkpoint_time(double t) const{
     if(t!=time_)throw std::invalid_argument("FSI checkpoint clock differs from coupled clock");
 }
+
+namespace {
+void validate_full_field_wave(const PressureWaveform& w,std::size_t ports,const Vector& state){
+    if(w.kind!=Waveform::held||w.start_pa!=w.end_pa||w.end_pa.size()!=ports||
+       state.empty()||state.size()>2048)
+        throw std::invalid_argument("Native FSI full-field bridge requires held pressures and a nonempty candidate");
+}
+}
+EonSimFsiFullFieldAdapter::EonSimFsiFullFieldAdapter(const EonSimFsiAdapter& model,NativeFsiFieldScales scales,bool reference_inverse):
+    native_(model.clone()),scales_(scales),reference_inverse_(reference_inverse){
+    if(!model.supports_external_fields())
+        throw std::invalid_argument("Native FSI full-field bridge requires single-rank fixed-port BE");
+    for(const auto pair:{scales.fluid_velocity,scales.fluid_pressure,scales.mesh_displacement,scales.solid_velocity})
+        if(!std::isfinite(pair.variable)||pair.variable<=0.||
+           !std::isfinite(pair.residual)||pair.residual<=0.)
+            throw std::invalid_argument("Invalid native FSI full-field bridge scales");
+}
+const EonSimFsiAdapter& EonSimFsiFullFieldAdapter::native()const noexcept{
+    return static_cast<const EonSimFsiAdapter&>(*native_);
+}
+std::size_t EonSimFsiFullFieldAdapter::port_count()const noexcept{return native().port_count();}
+std::unique_ptr<Model> EonSimFsiFullFieldAdapter::clone()const{
+    return std::make_unique<EonSimFsiFullFieldAdapter>(native(),scales_,reference_inverse_);
+}
+Vector EonSimFsiFullFieldAdapter::advance(double,double,const Vector&){
+    throw std::logic_error("Native FSI full-field bridge has no condensed advance");
+}
+FullFieldInitial EonSimFsiFullFieldAdapter::field_initial(double t,double h)const{
+    // The independent initial field is accepted history, independent of
+    // the prescribed pressure. A previous held load (or zero on cold start)
+    // only provides a finite pressure command for the read-only probe.
+    Vector p(port_count(),0.);
+    const auto& history=native().exchanges();
+    if(!history.empty()){
+        if(history.size()!=p.size())throw std::logic_error("Missing native FSI predictor pressure history");
+        for(std::size_t i=0;i<p.size();++i)p[i]=history[i].pressure_pa;
+    }
+    try{
+        auto e=native().evaluate_fields(t,h,p);
+        NativeFsiFieldActions descriptor;
+        descriptor.state=std::move(e.state);descriptor.field_kinds=std::move(e.field_kinds);
+        return descriptor.scaled_initial(scales_);
+    }catch(const eonsim::StepRejected& e){throw TrialFailure(std::string("Native FSI predictor rejected: ")+e.what());}
+}
+linearization::DomainActions EonSimFsiFullFieldAdapter::field_linearization(
+    double t,double h,const Vector& x,const PressureWaveform& w)const{
+    validate_full_field_wave(w,port_count(),x);
+    try{return native().evaluate_field_actions(t,h,w.end_pa,x,reference_inverse_).actions;}
+    catch(const eonsim::StepRejected& e){throw TrialFailure(std::string("Native FSI field trial rejected: ")+e.what());}
+}
+Vector EonSimFsiFullFieldAdapter::accept_field(double t,double h,const Vector& x,const PressureWaveform& w){
+    validate_full_field_wave(w,port_count(),x);
+    return static_cast<EonSimFsiAdapter&>(*native_).accept_fields(t,h,w.end_pa,x);
+}
+std::string EonSimFsiFullFieldAdapter::checkpoint()const{return native().checkpoint();}
+void EonSimFsiFullFieldAdapter::restore_checkpoint(const std::string& s){native_->restore_checkpoint(s);}
+void EonSimFsiFullFieldAdapter::validate_checkpoint_time(double t)const{native_->validate_checkpoint_time(t);}
 }
