@@ -1,0 +1,59 @@
+name: Systemic pulmonary multiterritory periodic qualification
+on:
+  pull_request:
+    paths:
+      - 'examples/multiscale/systemic_pulmonary_multiterritory.eon'
+      - 'validation/audit_systemic_pulmonary.py'
+      - '.github/workflows/systemic-pulmonary-periodic.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  new-closed-loop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONCardio0D
+          ref: 01d285332ca03dda19558f3aeb7b230e3ce13f57
+          path: upstream-cardio0d
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONCardio1D
+          ref: df4f7c765270efc3cefe40e0a614ce08832d5869
+          path: upstream-cardio1d
+          persist-credentials: false
+      - name: Compile registered closed-loop graph
+        run: |
+          mkdir -p evidence
+          git rev-parse HEAD > evidence/coupling-sha.txt
+          git -C upstream-cardio0d rev-parse HEAD > evidence/cardio0d-sha.txt
+          git -C upstream-cardio1d rev-parse HEAD > evidence/cardio1d-sha.txt
+          cp examples/multiscale/systemic_pulmonary_multiterritory.eon evidence/
+          python3 tools/multiscale_graph.py evidence/systemic_pulmonary_multiterritory.eon --out evidence/manifest.json
+          python3 -m py_compile validation/audit_systemic_pulmonary.py
+      - name: Build actual native solvers and Coupler
+        run: |
+          sudo apt-get update && sudo apt-get install -y gfortran libeigen3-dev libfftw3-dev libyaml-cpp-dev libjsoncpp-dev pkg-config
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DEON_CARDIO1D_SOURCE_DIR="$PWD/upstream-cardio1d" -DEON_CARDIO0D_SOURCE_DIR="$PWD/upstream-cardio0d" -DHREATS_NATIVE=OFF -DHREATS_STRICT_FP=ON -DUSE_OpenMP=OFF -DEONCARDIO1D_ALLOW_FETCH_DEPS=OFF
+          cmake --build build --target eon-multiscale --parallel 2
+          sha256sum build/eon-multiscale > evidence/executable-sha256.txt
+      - name: Compute only new four-chamber systemic-pulmonary circuit
+        run: |
+          set +e
+          build/eon-multiscale evidence/manifest.json evidence/native > evidence/native.log 2>&1
+          rc=$?
+          printf '%s\n' "$rc" > evidence/solver.exit
+          tail -n 60 evidence/native.log
+          test "$rc" -eq 0
+      - name: Independent field and beat transport acceptance
+        run: python3 validation/audit_systemic_pulmonary.py evidence/manifest.json evidence/native evidence/qualification.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: systemic-pulmonary-multiterritory-evidence
+          path: evidence/
+          if-no-files-found: warn
