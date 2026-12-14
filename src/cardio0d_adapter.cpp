@@ -473,7 +473,7 @@ Vector Cardio0DAdapter::advance_waveform(double t,double h,const PressureWavefor
         }
     } catch(const TrialFailure&) {throw;}
       catch(const std::runtime_error& e) {throw TrialFailure(std::string("0D integration failed: ")+e.what());}
-    state_=std::move(next_state);cfg_=std::move(cfg);external_=external;time_=end;
+    state_=std::move(next_state);cfg_=std::move(cfg);external_=external;time_=end;last_substeps_=steps.count;
     return vol;
 }
 bool Cardio0DAdapter::supports_full_field_be() const noexcept {
@@ -580,7 +580,7 @@ Vector Cardio0DAdapter::accept_field(double t,double h,const Vector& x,const Pre
         if(!std::isfinite(external))throw TrialFailure("Nonfinite expanded BE external supply");
         auto cfg=cfg_;
         for(std::size_t i=0;i<ports_.size();++i)cfg.nodes[ports_[i]].pext=w.end_pa[i]/pa_per_mmhg;
-        cfg_=std::move(cfg);state_=std::move(next);external_=external;time_=window.end;return v;
+        cfg_=std::move(cfg);state_=std::move(next);external_=external;time_=window.end;last_substeps_=window.count;return v;
     }
     // Native passive BE has algebraically eliminated branch flow and
     // storage update. Reconstruct exactly from the globally solved node
@@ -610,7 +610,7 @@ Vector Cardio0DAdapter::accept_field(double t,double h,const Vector& x,const Pre
     const double external=external_+dt*m3_per_ml*(supplied_+sum(other_crossings_));
     linearization::finite_vector(v,"Nonfinite native full-field exchange");
     if(!std::isfinite(external))throw TrialFailure("Nonfinite native full-field external supply");
-    cfg_=std::move(cfg);state_=std::move(next);external_=external;time_=steps.end;
+    cfg_=std::move(cfg);state_=std::move(next);external_=external;time_=steps.end;last_substeps_=steps.count;
     return v;
 }
 Matrix Cardio0DAdapter::volume_jacobian(double t,double h,const PressureWaveform& w) const {
@@ -672,7 +672,7 @@ void Cardio0DAdapter::restore_checkpoint(const std::string& data) {
     for(auto i:ports_)if(std::abs(next.p[i]-cfg.nodes[i].pext)>1e-6+1e-7*std::abs(cfg.nodes[i].pext))
         throw std::invalid_argument("0D checkpoint boundary mismatch");
     s>>std::ws;if(!s.eof())throw std::invalid_argument("Trailing 0D checkpoint data");
-    cfg_=std::move(cfg);state_=std::move(next);time_=t;external_=ext;
+    cfg_=std::move(cfg);state_=std::move(next);time_=t;external_=ext;last_substeps_=0;
 }
 void Cardio0DAdapter::validate_checkpoint_time(double t)const {
     if(t!=time_)throw std::invalid_argument("0D checkpoint clock differs from coupling clock");
