@@ -11,3 +11,11 @@ endforeach()
 add_executable(test_native_complex_continuation ../test_native_complex_continuation.cpp)
 target_link_libraries(test_native_complex_continuation PRIVATE EON::CardioCoupling0D EON::CardioCoupling1D)
 target_compile_features(test_native_complex_continuation PRIVATE cxx_std_20)
+
+option(EON_COMPLEX_FV_OBSERVER "Build short native flux qualification with diagnostic overlays" OFF)
+if(EON_COMPLEX_FV_OBSERVER)
+  add_executable(test_complex_fv ../test_complex_fv.cpp)
+  target_link_libraries(test_complex_fv PRIVATE EON::CardioCoupling0D EON::CardioCoupling1D)
+  target_compile_features(test_complex_fv PRIVATE cxx_std_20)
+endif()
+
