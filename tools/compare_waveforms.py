@@ -7,6 +7,7 @@ Both input files and provenance are bound by SHA-256 in the case manifest.
 import bisect
 import csv
 import hashlib
+import io
 import json
 import math
 import pathlib
@@ -30,7 +31,7 @@ def read_file(root, spec):
         raise ValueError(f"input digest mismatch: {p}")
     if not spec.get("source"):
         raise ValueError("missing waveform provenance")
-    with p.open(newline="",encoding="utf-8-sig") as stream:
+    with io.StringIO(data.decode("utf-8-sig"), newline="") as stream:
         reader=csv.DictReader(stream)
         fields=reader.fieldnames
         if not fields or len(set(fields))!=len(fields):
@@ -65,7 +66,7 @@ def interpolate(t,v,x):
     a=(x-t[j-1])/(t[j]-t[j-1])
     return (1-a)*v[j-1]+a*v[j]
 
-def compare(t0,v0,t1,v1,period):
+def phase_grid(t0,t1,period):
     # Integrate errors exactly for the union of the piecewise-linear knots.
     # Tiny differences in decimal conversion are snapped only at endpoints.
     for t in (t0,t1):
@@ -76,7 +77,10 @@ def compare(t0,v0,t1,v1,period):
             t[-1]=period
         if t[0]>0 or t[-1]<period or any(b<=a for a,b in zip(t,t[1:])):
             raise ValueError("waveform must cover the declared full phase interval")
-    grid=sorted({0.,period,*[x for x in t0 if 0<x<period],*[x for x in t1 if 0<x<period]})
+    return sorted({0.,period,*[x for x in t0 if 0<x<period],*[x for x in t1 if 0<x<period]})
+
+def compare(t0,v0,t1,v1,period):
+    grid=phase_grid(t0,t1,period)
     a=[interpolate(t0,v0,t) for t in grid]
     b=[interpolate(t1,v1,t) for t in grid]
     e=[y-x for x,y in zip(a,b)]
@@ -92,6 +96,9 @@ def compare(t0,v0,t1,v1,period):
             abserr+=h*(x*x+y*y)/(2*(abs(x)+abs(y)))
         ia+=h*(a[j]+a[j+1])/2
         ib+=h*(b[j]+b[j+1])/2
+    return metrics(grid,a,b,e,period,sq,mean,abserr,ia,ib)
+
+def metrics(grid,a,b,e,period,sq,mean,abserr,ia,ib):
     rmse=math.sqrt(max(0.,sq/period))
     span=max(a)-min(a)
     out={"rmse_si":rmse,"mae_si":abserr/period,"bias_si":mean/period,
@@ -105,8 +112,48 @@ def compare(t0,v0,t1,v1,period):
         raise ValueError("nonfinite metric")
     return out
 
+def compare_means(t0, v0, edges, means, period):
+    """Average the linear reference over complete simulation bins, preserving volume."""
+    grid = phase_grid(t0, edges, period)
+    if edges[0] != 0 or edges[-1] != period or len(means) != len(edges)-1:
+        raise ValueError("mean flow bins must exactly span the period")
+    values = [interpolate(t0, v0, t) for t in grid]
+    widths = [b-a for a,b in zip(edges, edges[1:])]
+    ref = []
+    start = 0
+    for end, width in zip(edges[1:], widths):
+        stop = bisect.bisect_left(grid, end, start)
+        area = math.fsum((grid[j+1]-grid[j]) * (values[j]+values[j+1]) / 2
+                         for j in range(start, stop))
+        ref.append(area/width)
+        start = stop
+
+    def integral(series):
+        return math.fsum(h*x for h,x in zip(widths, series))
+
+    error = [b-a for a,b in zip(ref, means)]
+    out = metrics(edges, ref, means, error, period, integral(x*x for x in error),
+                  integral(error), integral(map(abs, error)), integral(ref), integral(means))
+    for label, series in (("reference", ref), ("simulation", means)):
+        # A peak mean identifies an interval, never an instantaneous peak time.
+        out.pop(label+"_peak_phase_s")
+        k = series.index(max(series))
+        out[label+"_peak_interval_s"] = edges[k:k+2]
+    out["interval_count"] = len(means)
+    return out
+
+def mean_flow(rows, source, channel):
+    start = channel.get("interval_start_column")
+    if not start or start not in rows[0] or rows[0][start] or rows[0][channel["column"]]:
+        raise ValueError("initial mean flow and interval start must both be empty")
+    for prev, row in zip(rows, rows[1:]):
+        if float(row[start]) != float(prev[source["time_column"]]):
+            raise ValueError("gap or overlap in mean flow intervals")
+    return trace(rows[1:], channel, "flow")
+
 def run(manifest):
-    spec=json.loads(manifest.read_text(encoding="utf-8"))
+    raw=manifest.read_bytes()
+    spec=json.loads(raw.decode("utf-8"))
     if spec.get("schema")!=1 or not spec.get("case_id") or not spec.get("reference_doi"):
         raise ValueError("missing case identity or source DOI")
     period=float(spec["period_s"])
@@ -119,8 +166,17 @@ def run(manifest):
         name,kind=ch["name"],ch["kind"]
         if not name or name in results or kind not in UNITS:
             raise ValueError("invalid or duplicate channel")
-        result=compare(t0.copy(),trace(r,ch["reference"],kind),
-                       t1.copy(),trace(s,ch["simulation"],kind),period)
+        ref, sim = ch["reference"], ch["simulation"]
+        sampling = sim.get("sampling", "point")
+        if ref.get("sampling", "point") != "point":
+            raise ValueError("reference must contain point samples")
+        if sampling == "interval_mean" and kind == "flow":
+            result = compare_means(t0.copy(), trace(r,ref,kind), t1.copy(),
+                                   mean_flow(s,spec["simulation"],sim), period)
+        elif sampling == "point":
+            result = compare(t0.copy(),trace(r,ref,kind),t1.copy(),trace(s,sim,kind),period)
+        else:
+            raise ValueError("unsupported channel sampling")
         limits=ch["limits"]
         if not limits:
             raise ValueError("no predeclared metric acceptance limits")
@@ -135,11 +191,13 @@ def run(manifest):
             checks[key]={"limit":limit,"pass":value is not None and abs(value)<=limit}
         results[name]={"kind":kind,"metrics":result,"checks":checks,
                        "pass":all(x["pass"] for x in checks.values())}
+        if sampling == "interval_mean":
+            results[name]["sampling"] = sampling
     if not results:
         raise ValueError("no comparison channels")
     return {"schema":1,"case_id":spec["case_id"],"reference_doi":spec["reference_doi"],
             "reference_sha256":sha0,"simulation_sha256":sha1,
-            "manifest_sha256":hashlib.sha256(manifest.read_bytes()).hexdigest(),
+            "manifest_sha256":hashlib.sha256(raw).hexdigest(),
             "period_s":period,"status":"pass" if all(x["pass"] for x in results.values()) else "fail",
             "channels":results}
 
