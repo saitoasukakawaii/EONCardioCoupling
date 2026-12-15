@@ -5,6 +5,9 @@ on:
       - 'validation/test_native_complex_continuation.cpp'
       - 'validation/audit_complex_continuation.py'
       - 'validation/audit_complex_energy.py'
+      - 'validation/complex_vessel_storage.py'
+      - 'validation/test_complex_vessel_storage.py'
+      - 'tools/fv_energy_math.py'
       - 'validation/complex_continuation/**'
       - '.github/workflows/complex-continuation.yml'
   workflow_dispatch:
@@ -65,6 +68,8 @@ jobs:
           python3 validation/audit_complex_continuation.py --self-test
           python3 -m py_compile validation/audit_complex_energy.py
           python3 validation/audit_complex_energy.py --self-test
+          python3 validation/test_complex_vessel_storage.py
+          python3 tools/fv_energy_math.py
       - run: |
           git -C upstream-cardio1d apply --check "$PWD/patches/cardio1d-state-2515d1f1.patch"
           git -C upstream-cardio1d apply "$PWD/patches/cardio1d-state-2515d1f1.patch"
@@ -140,7 +145,7 @@ jobs:
           test "$rc" -eq 0
       - name: Independent accepted-window, work, phase and checkpoint audit
         run: python3 validation/audit_complex_continuation.py --seed seed --raw evidence/raw --receipt evidence/continuation-qualification.json
-      - name: Independent every-window lumped BE energy and interface work audit
+      - name: Independent every-window BE energy, vessel storage and interface work audit
         run: python3 validation/audit_complex_energy.py --manifest seed/manifest.json --raw evidence/raw --continuation evidence/continuation-qualification.json --receipt evidence/energy-qualification.json
       - uses: actions/upload-artifact@v4
         if: always()

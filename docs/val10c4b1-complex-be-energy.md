@@ -34,7 +34,7 @@ volume linkage gates are 2e-8 J and 2e-15 m3. Record each domain's
 signed energy totals, interface L1 work and separate native FV pressure
 work. The prior full/reduced phase, substep, restart and transport gates
 must also pass. No threshold is relaxed. Run 24 analytic BE fixtures
-and 48 branch/volume corruption checks, and reject four changed actual
+and 48 branch/volume corruption checks, and reject six changed actual
 state archives even when their member hashes are updated.
 
 This is not complete FV discrete energy accounting. FV A/Q endpoints
@@ -46,3 +46,23 @@ and the corrected GUI compiler policy remain separate qualifications.
 The original seed and same native source pins must be accepted before
 new numerical execution. Native compile, controls and actual energy
 receipts are pending; code upload alone is not an energy pass.
+
+## VAL-10c4b2b — seven-vessel accepted storage
+
+For each full and reduced endpoint, integrate kinetic energy density
+rho Q²/(2A) and the wall pressure primitive from reference area to A
+over the 29 cells. The reference pressure contributes Pd (A - A0).
+Use the registered arterial square-root and venous 10 and −3/2 power
+laws with Poisson ratio 0.5. Check each change against the independent
+coordinate-increment gradient and each vessel total against its endpoints.
+The transport check |Q| dt <= A dx is a necessary advection bound only.
+The two additional damaged archives alter area and finite flow after
+the first window.
+
+The vessel_storage section gives separate kinetic and wall changes,
+total 0D plus 1D stored energy change, signed 1D storage minus inward
+pressure work and the sum of absolute per-domain, per-window differences.
+The latter retains differences hidden by cancellation. Both differences
+still include kinetic transport, friction and numerical effects. Neither
+is a dissipation estimate or a closed FV balance. No solver rerun is
+needed to process retained continuation files.

@@ -13,6 +13,7 @@ import json
 import math
 import pathlib
 from itertools import groupby
+from complex_vessel_storage import Storage
 import audit_complex_periodic as base
 import audit_complex_continuation as cont
 
@@ -128,6 +129,7 @@ def audit(manifest,raw,continuation):
     for side in range(2):
         need(all(first[side][k]==phases[side][0][k] for k in l['states']),'initial state not linked')
     need(first[0]==first[1],'initial full/reduced state differs')
+    vessels=[Storage(l,x) for x in first]
     def key(x):return cont.integer(x['phase']),cont.integer(x['window'])
     portgroups=iter(groupby(cont.records(raw['ports.csv'],cont.PORT_HEADER),key))
     domaingroups=iter(groupby(cont.records(raw['domains.csv'],cont.DOMAIN_HEADER),key))
@@ -172,6 +174,7 @@ def audit(manifest,raw,continuation):
             volume_ledger[i]=r
         need(set(volume_ledger)==set(l['ports']),'incomplete domain volume ledger')
         for side,s in enumerate(SIDES):
+            vessels[side].update(current[side],t1-t0,work[side])
             for joint,qs in l['groups'].items():
                 need(all(pressure[side][x]==pressure[side][qs[0]] for x in qs),'junction pressure not shared')
                 mismatch=math.fsum(work[side][x] for x in qs)
@@ -213,9 +216,17 @@ def audit(manifest,raw,continuation):
             du=storage_energy(nodes,local(old[side],i,l),t)-storage_energy(nodes,local(first[side],i,l),initial[1])
             measure('storage_telescoping_j',du-totals[side][i]['storage_delta_j'])
         measure('interface_l1_j',abs(fv_work[side]+lumped_work[side]))
+    storage={}
+    for side,s in enumerate(SIDES):
+        report=vessels[side].report(count,LIMITS['storage_telescoping_j'])
+        measure('storage_identity_j',report['max_cell_gradient_error_j'])
+        measure('interface_l1_j',report['external_pressure_work_j']-fv_work[side])
+        report['coupled_storage_delta_j']=report['storage_delta_j']+math.fsum(
+            x['storage_delta_j'] for x in totals[side].values())
+        storage[s]=report
     need(all(maxima[k]<=v for k,v in LIMITS.items()),'BE energy/pressure-work limits: '+str(maxima))
     need(all(physical_max[k]<=v for k,v in base.LIMITS.items()),'per-window physical laws: '+str(physical_max))
-    return dict(schema=1,status='pass',scope='actual every-window 0D backward-Euler energy and coupled held-pressure work; no complete FV discrete energy or clinical qualification',
+    return dict(schema=1,status='pass',vessel_storage=storage,scope='actual every-window 1D storage, 0D backward-Euler energy and coupled held-pressure work; no complete FV discrete energy or clinical qualification',
                 accepted_windows=count,manifest_sha256=base.sha(manifest),continuation_receipt_sha256=base.sha(continuation),
                 limits=LIMITS,maxima=maxima,physical_maxima=physical_max,
                 domain_totals={s:totals[i] for i,s in enumerate(SIDES)},
@@ -267,6 +278,10 @@ def faults(manifest,raw,continuation):
             change('full/d'+str(i)+'/'+n+'/v','1'),
             change('full/d'+str(i)+'/'+branch+'/q','1'),
             b'\n'.join(raw['accepted_states.csv'].splitlines()[:-1])+b'\n']
+    # First interior endpoint becomes the next accepted predecessor.
+    i=next(iter(l['vessels']))
+    key=f'd{i}/'+next(iter(l['vessels'][i]))+'/0/'
+    trials.extend([change('full/'+key+'a','0'),change('reduced/'+key+'q','1')])
     for data in trials:
         bad=dict(raw,**{'accepted_states.csv':data})
         q=base.strict_json(continuation);q['input_sha256']['accepted_states.csv']=base.sha(data)
@@ -289,3 +304,4 @@ if __name__=='__main__':
         r=audit(manifest,raw,continuation);r['fault_injections_rejected']=faults(manifest,raw,continuation)
         with a.receipt.open('x',encoding='utf-8') as f:json.dump(r,f,sort_keys=True,indent=2,allow_nan=False);f.write('\n')
         print(json.dumps(r,sort_keys=True,indent=2,allow_nan=False))
+
