@@ -1,4 +1,6 @@
 #include <eoncardiocoupling/full_field.hpp>
+#include <eoncardiocoupling/csr_field.hpp>
+#include <eoncardiocoupling/fsi_field_partition.hpp>
 #include <iostream>
 #include <iomanip>
 #include <limits>
@@ -209,7 +211,55 @@ void test_adaptive(){
     bool refused=false;try{failure.step_adaptive(.08,.08,o,a);}catch(const TrialFailure&){refused=true;}
     require(refused&&checkpoint(failure)==before,"Rejected adaptive window changed accepted history");
 }
+void test_fsi_field_partition(){
+    using Group=li::FsiFieldGroup;
+    const auto p=li::make_fsi_field_partition({Group::structure,Group::velocity,Group::pressure,
+        Group::mesh,Group::velocity});
+    li::validate_fsi_field_partition(p,5);
+    require(p[0]==std::vector<std::size_t>({1,4})&&p[1]==std::vector<std::size_t>{2}&&
+            p[2]==std::vector<std::size_t>{3}&&p[3]==std::vector<std::size_t>{0},
+            "interleaved independent FSI row groups");
+    const auto reject=[](li::FsiFieldPartition bad){
+        bool refused=false;
+        try{li::validate_fsi_field_partition(bad,5);}catch(const std::invalid_argument&){refused=true;}
+        require(refused,"invalid FSI field partition must fail closed");
+    };
+    auto bad=p;bad[1].push_back(4);reject(bad);
+    bad=p;bad[0]={4,1};reject(bad);
+    bad=p;bad[0].push_back(5);reject(bad);
+    bad=p;bad[3].clear();reject(bad);
+    bad=p;bad[0].pop_back();reject(bad);
+    bool refused=false;try{(void)li::make_fsi_field_partition({static_cast<Group>(4)});}
+    catch(const std::invalid_argument&){refused=true;}
+    require(refused,"unknown FSI field group");
+    li::validate_fsi_field_partition(li::make_fsi_field_partition({Group::mesh}),1,false);
+}
+void test_csr_field_actions(){
+    const li::CsrFieldMatrix a{{0,1,1,3},{1,0,2},{2.,3.,-4.}};
+    auto x=li::make_csr_full_field_actions({1.,2.,3.},{4.},a,{{5.},{6.},{7.}},{{8.,9.,10.}},{{11.}});
+    require(!x.solve_A&&x.A({1.,2.,3.})==Vector({4.,0.,-9.})&&
+            x.B({2.})==Vector({10.,12.,14.})&&x.C({1.,2.,3.})==Vector({56.})&&
+            x.D({2.})==Vector({22.}),"CSR exact action or zero row mismatch");
+    const auto rejects=[&](li::CsrFieldMatrix invalid){
+        bool refused=false;
+        try{(void)li::make_csr_full_field_actions({1.,2.,3.},{4.},std::move(invalid),
+            {{5.},{6.},{7.}},{{8.,9.,10.}},{{11.}});}
+        catch(const std::invalid_argument&){refused=true;}
+        require(refused,"invalid CSR structure must fail closed");
+    };
+    auto bad=a;bad.row_offsets[1]=4;rejects(bad);
+    bad=a;bad.column_indices[2]=0;rejects(bad);
+    bad=a;bad.column_indices[0]=3;rejects(bad);
+    bad=a;bad.values[0]=0.;rejects(bad);
+    bad=a;bad.values[0]=std::numeric_limits<double>::quiet_NaN();rejects(bad);
+    bad=a;bad.row_offsets.pop_back();rejects(bad);
+    bad=a;bad.column_indices.pop_back();rejects(bad);
+    bool refused=false;try{(void)x.A({1.});}catch(const std::invalid_argument&){refused=true;}
+    require(refused,"CSR action must reject wrong direction length");
+}
 int main()try{
+    test_fsi_field_partition();
+    test_csr_field_actions();
     test_committed_ledger();
     test_adaptive();
     test_restart_retry();

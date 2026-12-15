@@ -304,6 +304,149 @@ linear dense-vs-FGMRES correction test remains as the independent
 linear comparison. Native and core CI must qualify the new trajectory;
 this does not establish scalable sparse or MPI-distributed FSI.
 
+### MONO-17h3a: direct native sparse tangent receipt
+
+An opt-in read-only probe assembles the native independent A block
+directly into sorted sparse row accumulators and canonical zero-free CSR,
+using the same exact local element tangent and eliminated row/column
+weights as the dense reference. No dense n-by-n A allocation occurs on
+that path. B/C/D retain their bounded port-block representation.
+The adapter validates offsets, ordered unique column indices, shape and
+finite coefficients and exposes an immutable CSR A product. The default
+dense probe, convergence replay, and accepted-state paths are unchanged.
+The CSR helper deliberately provides no local inverse yet.
+
+The existing single-rank fixture compares every sparse coefficient
+(including structural zeros), residual, exchange and port block to the
+same dense candidate at a perturbed initial field and a restarted
+predictor; it also checks CSR directional action and unchanged accepted
+descriptor. Core synthetic tests reject malformed and nonfinite CSR and
+verify singular/empty rows remain legal for exact full-field action.
+No additional native nonlinear solve is required. The original native
+2048-row reference limit and fixed-port BE scope remain; this is not
+yet a PETSc sparse inverse, field-split PC, or distributed sparse matrix.
+CI qualification is required before enabling it in the nonlinear bridge.
+
+### MONO-17h3b: native CSR/PETSc AIJ local sparse inverse
+
+The new opt-in sparse LU policy creates a sequential PETSc AIJ matrix
+directly from the same immutable canonical CSR used by exact A actions.
+Preallocation uses the per-row nonzero count. A lazy, shared KSPPREONLY
+and PCLU/MUMPS factor is initialized on the first inverse request only;
+all later RHS reuse it, and failed setup does not publish a factor.
+The helper checks input shape, finite values, KSP convergence and an
+independently computed CSR true residual with 1e-12 absolute plus
+1e-9 relative tolerance. MUMPS is required explicitly (no dense or
+alternative solver fallback). PETSc ownership remains on the caller
+thread and all receipts must be destroyed before PetscFinalize.
+
+The native off-root initial and restarted reference probes compare
+direction and pressure-column RHS against the existing dense A factor,
+check zero RHS and repeated/copied action receipts, and retain raw
+sparse inverse evidence. The FullFieldModel bridge exposes explicit
+dense-exact, dense-reference-LU, sparse-exact and sparse-PETSc-LU
+policies. It preserves the policy through clone and uses CSR even in
+the sparse predictor. The controlled three-domain FGMRES path now
+uses CSR/AIJ local inverse instead of the dense A inverse; the first
+global dense reference correction still assembles the full global
+matrix from exact actions. No extra nonlinear trajectory is added.
+The same 2048-row reference bound remains. This is a single-rank
+sparse direct reference PC, not yet native four-field approximate
+FieldSplit/GAMG or a distributed solver. CI qualification is required.
+
+### MONO-17h3c: native four-field index sets and opt-in nested FieldSplit
+
+The read-only native probe independently checks semantic field membership
+against the native owned row sets before returning. The coupling header
+builds sorted disjoint velocity, pressure, ALE mesh displacement and
+solid velocity index sets, with full coverage and explicit empty-field
+rejection for the PC. Interface aliases are classified only once by
+their native independent representatives.
+
+A separate sparse-native-FieldSplit policy reuses EONSim's existing
+`configure_schur_solver` on the directly assembled serial AIJ A block.
+It uses the native multiplicative flow/mesh/structure split, nested
+velocity/pressure FULL Schur with SELFP, and native default GAMG child
+PCs. Local FGMRES solves to a strict original-CSR residual gate, with
+a distinct `eon_coupling_fsi_local_` PETSc prefix and no automatic
+MUMPS/dense fallback. The PC is lazy; exact actions never request it.
+The established sparse LU trajectory remains the default reference.
+
+The existing initial and restarted sparse probes compare the optional
+local FieldSplit inverse on the same direction/pressure-column/zero
+RHS against the already built dense factor; evidence records all four
+row counts, nonzeros and true residual/correction parity. No additional
+native nonlinear solve or duplicated reference trajectory is required.
+Core tests cover malformed field partitions. This is a bounded serial
+reference and native PC reuse; the actual iterative convergence and
+GAMG behavior require CI, and no MPI or large-scale performance claim
+is made.
+
+### MONO-17h3d: independent raw sparse inverse reconstruction
+
+Export the actual canonical CSR coefficients, independent physical field
+labels and two pressure load columns, plus the original RHS and all
+three solution vectors (dense reference, sparse LU and native FieldSplit)
+for each already executed initial/restarted probe. The independent
+standard-library Python oracle reconstructs the directional, pressure
+column and zero RHS commands; computes original-matrix true residuals
+and reference correction differences; checks the four field counts,
+canonical sparse structure, and all eight required RHS cases for both
+inverse methods. It compares the raw reconstructions to the original
+summary receipts and hashes all five inputs. No PETSc, native assembly,
+additional RHS solve or nonlinear trajectory is invoked by the audit.
+Synthetic tests include corrupt coefficients, fields, vectors, limits,
+and missing or duplicate rows. Actual native CI remains required before
+enabling the FieldSplit nonlinear trajectory.
+
+### MONO-17h3e1: sparse inverse lifecycle and work receipts
+
+Each opt-in sparse inverse receipt now exposes owner-thread diagnostic
+snapshots, shared with its copied solve callback. Snapshots report
+successful setup and RHS counts, last/cumulative PETSc iterations,
+steady-clock setup and cumulative solve durations (including the
+original CSR residual gate), and raw CSR/dense payload bytes. Reading
+statistics or applying exact actions must not initialize the factor.
+Each initial/restarted probe checks exactly one setup per solver, five
+LU calls (including the existing repeated RHS) and four FieldSplit
+calls, and verifies malformed RHS rejection does not increment those
+counts. A separate CSV records the actual work per call. No additional
+RHS or nonlinear solve is introduced. Payload bytes exclude PETSc,
+factor, allocator, and process memory; timings are observational only
+and do not establish a performance speedup. Native integration CI
+must qualify the instrumentation before further trajectory changes.
+
+A companion independent Python profile gate validates the complete call
+schedule, one-time setup, cumulative iteration arithmetic, invariant
+setup duration, nondecreasing solve duration, raw matrix dimensions
+and payload arithmetic, and original-CSR residual receipts. It checks
+both solver summaries and hashes the inputs. The profile has no
+minimum-speed or timing-ratio gate. The synthetic self-tests reject
+corrupted counters, bytes, durations, residuals and incomplete traces.
+
+### MONO-17h3f: continuous sparse FieldSplit nonlinear restart
+
+Extend the controlled ring by one new 0.35 ms window, following the
+existing 0.5 and 0.4 ms windows. The first window applies exact CSR
+actions with no local inverse and dense global Newton correction. The
+second restores the accepted state with sparse LU and uses global
+FGMRES; the third restores again with native nested FieldSplit and
+uses global FGMRES. The selected local operator policy is checked
+before the step, after clone-owned acceptance and after restore.
+The same physical checkpoint round-trips exactly across policy
+changes; no PC factor is persisted or implicitly substituted.
+
+The existing condensed reference trajectory advances once per each
+of the three windows, with no separate trajectory replay or relaxed
+acceptance tolerances. The linear receipt records the local inverse
+policy independently of the outer method. The two audits now require
+all three windows, the original physical-field and conservation gates,
+a nonzero iterative-PC application count, and the original scaled
+true-residual gate. Synthetic corruption tests reject missing third
+windows and incorrectly reported local inverse policy. This is a new
+serial qualification gate, not an already validated result, nor a
+claim of distributed scalability or relative performance.
+
 The existing single-rank BE tangent test now checks off-root centered
 directional A/C, independent pressure perturbations B/D, and no
 checkpoint publication. This does NOT constitute the 0D-1D-3D full-field

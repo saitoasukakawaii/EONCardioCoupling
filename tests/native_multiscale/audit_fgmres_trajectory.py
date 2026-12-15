@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Audit paired scaled Newton RHS/true residual norms for a dense-to-FGMRES restart."""
+"""Audit scaled Newton true residuals through dense, LU and FieldSplit restarts."""
 import csv
 import hashlib
 import json
@@ -8,9 +8,10 @@ import sys
 import unittest
 from pathlib import Path
 
-HEADER = ("step", "correction", "solver", "rhs_norm", "true_residual",
+HEADER = ("step", "correction", "solver", "local_inverse", "rhs_norm", "true_residual",
           "relative_tol", "absolute_tol", "pc_applications", "matvecs", "linear_iterations")
 RTOL, ATOL = 1e-10, 1e-13
+SCHEDULE = (("dense", "none"), ("fgmres", "lu"), ("fgmres", "fieldsplit"))
 
 
 def require(ok, message):
@@ -31,11 +32,11 @@ def integer(row, key):
 
 
 def verify(windows, history):
-    require(len(windows) == 2, "expected two accepted windows")
+    require(len(windows) == len(SCHEDULE), "expected three accepted windows")
     counts = {}
     max_ratio = 0.
     offset = 0
-    for step, solver, window in zip((1, 2), ("dense", "fgmres"), windows):
+    for step, ((solver, inverse), window) in enumerate(zip(SCHEDULE, windows), 1):
         require(integer(window, "step") == step, "incorrect window order")
         n = integer(window, "newton_iterations")
         matvecs = integer(window, "matvecs")
@@ -46,7 +47,8 @@ def verify(windows, history):
         for k, row in enumerate(history[offset:offset+n], 1):
             require(integer(row, "step") == step and integer(row, "correction") == k,
                     "noncontiguous correction ledger")
-            require(row["solver"] == solver, "wrong linear solver for window")
+            require(row["solver"] == solver and row["local_inverse"] == inverse,
+                    "wrong linear solver or local inverse for window")
             require(number(row, "relative_tol") == RTOL and number(row, "absolute_tol") == ATOL,
                     "unexpected linear tolerances")
             rhs = number(row, "rhs_norm")
@@ -60,11 +62,12 @@ def verify(windows, history):
             pc_count = pc
             require(integer(row, "matvecs") == matvecs and
                     integer(row, "linear_iterations") == iterations, "linear work count mismatch")
-        counts[solver] = {"corrections": n, "pc_applications": pc_count,
-                          "matvecs": matvecs, "linear_iterations": iterations}
+        counts[str(step)] = {"solver": solver, "local_inverse": inverse,
+                             "corrections": n, "pc_applications": pc_count,
+                             "matvecs": matvecs, "linear_iterations": iterations}
         offset += n
     require(offset == len(history), "unexpected trailing correction rows")
-    return {"status": "pass", "scope": "reported scaled true residual norms, dense-to-FGMRES continuation",
+    return {"status": "pass", "scope": "reported scaled true residual norms, dense/LU/FieldSplit continuation",
             "windows": counts, "max_true_residual_over_limit": max_ratio}
 
 
@@ -84,14 +87,23 @@ def audit(windows, linear):
 class Tests(unittest.TestCase):
     def fixture(self):
         w = [{"step": str(i), "newton_iterations": "2", "matvecs": "8",
-              "linear_iterations": "2"} for i in (1, 2)]
-        h = [dict(zip(HEADER, (str(i), str(k), solver, "1e-2", "1e-13", "1e-10", "1e-13",
+              "linear_iterations": "2"} for i in (1, 2, 3)]
+        h = [dict(zip(HEADER, (str(i), str(k), solver, inverse, "1e-2", "1e-13", "1e-10", "1e-13",
                               str(0 if i == 1 else 2), "8", "2")))
-             for i, solver in ((1, "dense"), (2, "fgmres")) for k in (1, 2)]
+             for i, (solver, inverse) in enumerate(SCHEDULE, 1) for k in (1, 2)]
         return w, h
 
     def test_valid(self):
-        self.assertEqual(verify(*self.fixture())["status"], "pass")
+        report = verify(*self.fixture())
+        self.assertEqual(report["status"], "pass")
+        self.assertEqual(report["windows"]["3"]["local_inverse"], "fieldsplit")
+
+    def test_wrong_local_inverse(self):
+        for row, invalid in ((0, "lu"), (2, "fieldsplit"), (4, "lu")):
+            w, h = self.fixture()
+            h[row]["local_inverse"] = invalid
+            with self.assertRaises(ValueError):
+                verify(w, h)
 
     def test_corrupt_correction(self):
         for key, value in (("true_residual", "1e-8"), ("pc_applications", "0"),
@@ -105,7 +117,7 @@ class Tests(unittest.TestCase):
 
     def test_missing_and_extra(self):
         w, h = self.fixture()
-        for rows in (h[:-1], h+[h[-1]], h[1:]):
+        for rows in (h[:-1], h+[h[-1]], h[1:], h[:4]):
             with self.assertRaises(ValueError):
                 verify(w, rows)
 

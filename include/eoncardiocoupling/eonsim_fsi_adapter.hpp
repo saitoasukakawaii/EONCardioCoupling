@@ -1,8 +1,10 @@
 #pragma once
 #include <eoncardiocoupling/coupling.hpp>
 #include <eoncardiocoupling/full_field.hpp>
+#include <eoncardiocoupling/fsi_field_partition.hpp>
 #include <eonsim/fsi.hpp>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -14,15 +16,30 @@ struct NativeFsiScalePair { double variable=0.,residual=0.; };
 struct NativeFsiFieldScales {
     NativeFsiScalePair fluid_velocity,fluid_pressure,mesh_displacement,solid_velocity;
 };
+enum class NativeFsiSparseInverse { none,petsc_lu,native_fieldsplit };
+// Snapshot of one frozen, owner-thread sparse inverse receipt. Counters
+// describe successful work only; no factorization is triggered by reading.
+// Storage counts are payload bytes, not allocator/PC/factor/peak RSS memory.
+struct NativeFsiSparseInverseStats {
+    NativeFsiSparseInverse policy=NativeFsiSparseInverse::none;
+    std::size_t unknowns=0,nnz=0,csr_payload_bytes=0,dense_payload_bytes=0;
+    std::size_t setups=0,solves=0,last_iterations=0,total_iterations=0;
+    double setup_seconds=0.,solve_seconds=0.,last_true_residual=0.;
+};
 struct NativeFsiFieldActions {
     Vector state;
     std::vector<eonsim::FsiExternalFieldKind> field_kinds;
     int accepted_step=0;
     double start_s=0.,dt_s=0.;
     linearization::DomainActions actions;
+    // Empty for exact-only or dense actions; shares the solve_A receipt's
+    // lifetime. Query on the PETSc owner thread, before finalization.
+    std::function<NativeFsiSparseInverseStats()> sparse_inverse_stats;
     // Freeze these scales once at the window predictor and reuse during
     // Newton and line search. Does not accept the field or rerun assembly.
     FullFieldInitial scaled_initial(const NativeFsiFieldScales&) const;
+    // Native independent row groups, in canonical storage order.
+    linearization::FsiFieldPartition field_partition() const;
 };
 // Native MPI-collective, ordered fixed/fixed-normal ALE pressure ports.
 // BE, variable-step BDF2 and generalized-alpha discrete transport histories.
@@ -60,7 +77,7 @@ public:
     // independent field coordinates. Empty state selects accepted history.
     // No inner solve, no new checkpoint generation, no committed mutation.
     eonsim::FsiExternalFieldEvaluation evaluate_fields(double t,double h,const Vector& pressure_pa,
-        const Vector& state={},bool assess_convergence=false) const;
+        const Vector& state={},bool assess_convergence=false,bool sparse_tangent=false) const;
     // When requested, convergence uses native SolverConfig and accepted-field
     // predictor at the same prescribed pressure. No physical-step acceptance.
     // Frozen exact A/B/C/D products, with their candidate and clock.
@@ -70,6 +87,14 @@ public:
     // for the optional outer reference PC. The default has no solve_A.
     NativeFsiFieldActions evaluate_field_actions(double t,double h,const Vector& pressure_pa,
         const Vector& state={},bool reference_inverse=false) const;
+    // Read-only exact sparse A with dense port blocks. Opt-in PETSc AIJ/MUMPS
+    // inverse is a bounded serial reference PC; exact A is never replaced.
+    // The caller must retain PETSc initialization until all action receipts
+    // are destroyed and execute their callbacks on the owner thread.
+    NativeFsiFieldActions evaluate_sparse_field_actions(double t,double h,const Vector& pressure_pa,
+        const Vector& state={},bool petsc_inverse=false) const;
+    NativeFsiFieldActions evaluate_sparse_field_actions(double t,double h,const Vector& pressure_pa,
+        const Vector& state,NativeFsiSparseInverse) const;
     Matrix trial_volume_jacobian() const override {return trial_jacobian_;}
     double trial_tangent_residual() const noexcept {return trial_tangent_residual_;}
     std::size_t trial_tangent_action_calls() const noexcept {return trial_action_calls_;}
@@ -98,14 +123,17 @@ private:
     std::size_t trial_action_calls_=0,trial_pc_calls_=0,trial_iterations_=0;
 };
 
-// Explicit opt-in FullFieldModel bridge. Preserve the legacy condensed
-// adapter unchanged. Single-rank fixed-port held-pressure BE reference;
-// exact frozen dense actions; optional lazy dense local inverse for a
-// bounded Schur reference PC, no adaptive error state yet. The caller
-// supplies physical variable/residual scales.
+// Operator storage and optional local inverse are solver choices, not
+// accepted-state physics. The original bool constructor remains compatible.
+enum class NativeFsiFieldOperator { dense_exact, dense_reference_lu, sparse_exact, sparse_petsc_lu,
+                                    sparse_native_fieldsplit };
+// Explicit opt-in FullFieldModel bridge. Single-rank fixed-port held-pressure
+// BE reference; exact dense or CSR actions, optional bounded local inverse.
+// No adaptive endpoint error state or distributed nonlinear capability.
 class EonSimFsiFullFieldAdapter final : public FullFieldModel {
 public:
     EonSimFsiFullFieldAdapter(const EonSimFsiAdapter&,NativeFsiFieldScales,bool reference_inverse=false);
+    EonSimFsiFullFieldAdapter(const EonSimFsiAdapter&,NativeFsiFieldScales,NativeFsiFieldOperator);
     std::size_t port_count()const noexcept override;
     bool supports_parallel_trials()const noexcept override{return false;}
     std::unique_ptr<Model> clone()const override;
@@ -118,9 +146,11 @@ public:
     void restore_checkpoint(const std::string&)override;
     void validate_checkpoint_time(double t)const override;
     const EonSimFsiAdapter& native()const noexcept;
+    // The numerical policy is independent of the serialized physical state.
+    NativeFsiFieldOperator operator_policy()const noexcept{return operator_policy_;}
 private:
     std::unique_ptr<Model> native_;
     NativeFsiFieldScales scales_;
-    bool reference_inverse_=false;
+    NativeFsiFieldOperator operator_policy_=NativeFsiFieldOperator::dense_exact;
 };
 }

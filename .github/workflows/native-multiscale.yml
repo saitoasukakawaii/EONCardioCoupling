@@ -3,6 +3,11 @@ on:
   pull_request:
     paths:
       - 'tests/native_multiscale/**'
+      - 'src/fsi_sparse_inverse.hpp'
+      - 'src/eonsim_fsi_adapter.cpp'
+      - 'include/eoncardiocoupling/eonsim_fsi_adapter.hpp'
+      - 'include/eoncardiocoupling/csr_field.hpp'
+      - 'include/eoncardiocoupling/fsi_field_partition.hpp'
       - 'src/cardio0d_adapter.cpp'
       - 'src/cardio1d_adapter.cpp'
       - 'include/eoncardiocoupling/cardio1d_adapter.hpp'
