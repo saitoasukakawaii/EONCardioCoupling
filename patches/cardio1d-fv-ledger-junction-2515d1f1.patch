@@ -1,0 +1,114 @@
+diff --git a/include/eoncardio1d/CoupledNetwork.hpp b/include/eoncardio1d/CoupledNetwork.hpp
+--- a/include/eoncardio1d/CoupledNetwork.hpp
++++ b/include/eoncardio1d/CoupledNetwork.hpp
+@@ -23,4 +23,8 @@
+     Vector areaBefore,flowBefore,areaAfter,flowAfter;
+     Vector faceAreaFlux,faceMomentumFlux,rhsArea,rhsMomentum;
+     Vector predictorArea,predictorFlow;
++    // Actual numerical boundary star states, in vessel axial orientation.
++    std::size_t leftNode=0,rightNode=0;
++    bool leftExternal=false,rightExternal=false;
++    double leftArea=0.,rightArea=0.,leftPressure=0.,rightPressure=0.,leftFlow=0.,rightFlow=0.;
+ };
+diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
+--- a/CoupledNetwork.cpp
++++ b/CoupledNetwork.cpp
+@@ -576,23 +576,35 @@
+ #endif
+         const auto& vessels=i.plan->view();
+         if(subcycle||linearize||startPressure||recordJunctions||i.parallel||vessels.empty()||
+-           i.ports.size()!=2*vessels.size()||i.vesselIds.size()!=i.ports.size())
+-            throw std::invalid_argument("FV ledger requires serial disconnected uniform elastic vessels with two pressure ports each");
+-        std::vector<std::array<unsigned,2>> ends(vessels.size());
+-        for(std::size_t k=0;k<i.ports.size();++k){
+-            const int id=i.vesselIds[k];
+-            if(id<0||static_cast<std::size_t>(id)>=vessels.size()||
+-               i.ports[k].vessel!=vessels[id]->name)
+-                throw std::logic_error("FV ledger port/vessel identity");
+-            ++ends[id][i.ports[k].end==End::inlet?0:1];
+-        }
+-        const auto constant=[](const auto& x,double y){
+-            return std::all_of(x.begin(),x.end(),[&](double z){return z==y;});
+-        };
+-        for(std::size_t k=0;k<vessels.size();++k){
+-            const auto& v=*vessels[k];
+-            if(ends[k][0]!=1||ends[k][1]!=1)
+-                throw std::invalid_argument("FV ledger does not qualify internal junctions");
++           i.vesselIds.size()!=i.ports.size())
++            throw std::invalid_argument("FV ledger requires a serial single uniform elastic step");
++        std::vector<std::array<unsigned,2>> ends(vessels.size());
++        // The native topology, not the external-port count, defines coverage.
++        for(const auto& node:i.nodes){
++            for(int id:node.fatherArteries){
++                if(id<0||static_cast<std::size_t>(id)>=vessels.size())
++                    throw std::logic_error("FV ledger father identity");
++                ++ends[id][1];
++            }
++            for(int id:node.daughterArteries){
++                if(id<0||static_cast<std::size_t>(id)>=vessels.size())
++                    throw std::logic_error("FV ledger daughter identity");
++                ++ends[id][0];
++            }
++        }
++        for(std::size_t k=0;k<i.ports.size();++k){
++            const int id=i.vesselIds[k];
++            if(id<0||static_cast<std::size_t>(id)>=vessels.size()||
++               i.ports[k].vessel!=vessels[id]->name)
++                throw std::logic_error("FV ledger external port/vessel identity");
++        }
++        const auto constant=[](const auto& x,double y){
++            return std::all_of(x.begin(),x.end(),[&](double z){return z==y;});
++        };
++        for(std::size_t k=0;k<vessels.size();++k){
++            const auto& v=*vessels[k];
++            if(ends[k][0]!=1||ends[k][1]!=1)
++                throw std::invalid_argument("FV ledger requires unique native endpoints");
+             if(v.visco||v.pressurization||v.M<2||v.R_proximal!=0.||v.R_distal!=0.)
+                 throw std::invalid_argument("FV ledger does not qualify viscoelastic, pressurization or terminal resistance");
+             if(!constant(v.A0,v.A0[0])||!constant(v.A0Interface,v.A0[0])||
+@@ -780,14 +792,37 @@
+                     receipt.areaBefore.assign(v.Aold.begin(),v.Aold.end());
+                     receipt.flowBefore.assign(v.Qold.begin(),v.Qold.end());
+                 }
+-                i.plan->advanceOneStepSerialObserved(h,boundaries,[&](const Artery& a,const Workspace::Euler& w){
+-                    const auto it=std::find(vessels.begin(),vessels.end(),&a);
+-                    if(it==vessels.end())throw std::logic_error("Unexpected FV ledger vessel");
+-                    const auto k=static_cast<std::size_t>(it-vessels.begin());
+-                    if(observed[k])throw std::logic_error("Duplicate FV ledger vessel");
+-                    observed[k]=true;
+-                    auto& receipt=receipts[k];
+-                    const auto n=static_cast<std::size_t>(a.M);
++                for(std::size_t node=0;node<i.nodes.size();++node){
++                    const auto& n=i.nodes[node];
++                    const bool external=n.boundaryType==NodeBase::COUPLED;
++                    for(int id:n.fatherArteries){
++                        auto& r=receipts.at(id);
++                        r.rightNode=node+1;r.rightExternal=external;
++                    }
++                    for(int id:n.daughterArteries){
++                        auto& r=receipts.at(id);
++                        r.leftNode=node+1;r.leftExternal=external;
++                    }
++                }
++                i.plan->advanceOneStepSerialObserved(h,boundaries,[&](const Artery& a,const Workspace::Euler& w){
++                    const auto it=std::find(vessels.begin(),vessels.end(),&a);
++                    if(it==vessels.end())throw std::logic_error("Unexpected FV ledger vessel");
++                    const auto k=static_cast<std::size_t>(it-vessels.begin());
++                    if(observed[k])throw std::logic_error("Duplicate FV ledger vessel");
++                    observed[k]=true;
++                    auto& receipt=receipts[k];
++                    const auto n=static_cast<std::size_t>(a.M);
++                    // The Euler boundary fluxes use these exact star states.
++                    receipt.leftArea=a.A0Star;receipt.rightArea=a.AMStar;
++                    receipt.leftFlow=a.Q0Star;receipt.rightFlow=a.QMStar;
++                    receipt.leftPressure=vessels.at(k)->getPressure(a.A0Star,a.A0Interface[0],a.betaInterface[0],a.Pext[0],a.Pdiastole);
++                    receipt.rightPressure=vessels.at(k)->getPressure(a.AMStar,a.A0Interface[n],a.betaInterface[n],a.Pext[n-1],a.Pdiastole);
++                    if(!receipt.leftNode||!receipt.rightNode||
++                       !std::isfinite(receipt.leftArea)||!std::isfinite(receipt.rightArea)||
++                       receipt.leftArea<=0.||receipt.rightArea<=0.||
++                       !std::isfinite(receipt.leftPressure)||!std::isfinite(receipt.rightPressure)||
++                       receipt.leftFlow!=w.fluxA[0]||receipt.rightFlow!=w.fluxA[n])
++                        throw std::logic_error("Invalid actual FV endpoint receipt");
+                     receipt.areaAfter.assign(a.Aold.begin(),a.Aold.end());
+                     receipt.flowAfter.assign(a.Qold.begin(),a.Qold.end());
+                     receipt.faceAreaFlux.assign(w.fluxA.begin(),w.fluxA.begin()+n+1);
