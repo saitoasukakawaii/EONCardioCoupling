@@ -40,13 +40,13 @@ def chamber(rows, volume, totals):
                           end_s=row['t_s'], signed_difference_j=errors[peak]))
 
 
-def compare(root, short=False):
+def compare(root, short=False, chamber_dir=None):
     def read(name):
         return (root/name).read_bytes()
     raw = read('raw/accepted_states.csv')
     manifest = read('manifest.json')
     receipt = read('qualification.json' if short else 'continuation-qualification.json')
-    summary = read('chamber-work/summary.json')
+    summary = ((chamber_dir or root/'chamber-work')/'summary.json').read_bytes()
     q, s = map(base.strict_json, (receipt, summary))
     scope = 'short interval' if short else 'retained whole beat'
     need(s['scope']==scope and q['status']==s['status']=='pass' and q['schema']==s['schema']==1,

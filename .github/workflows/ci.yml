@@ -36,6 +36,7 @@ jobs:
           python3 tools/test_compare_waveforms.py
           python3 validation/test_periodic_waveforms.py
           python3 validation/test_compare_chamber_work.py
+          python3 validation/test_coupled_evidence.py
   cardio0d:
     # Keep dependency-bearing jobs on the same supported image as 1D/PETSc.
     runs-on: ubuntu-24.04
