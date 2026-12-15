@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>EONCardioCoupling · 周期波形</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1160px;padding:3vw;background:#f2f5f7;color:#17354b;font:15px/1.6 system-ui,sans-serif}
+small,footer{color:#526b7b;overflow-wrap:anywhere}small{letter-spacing:.1em;font-weight:600}
+h1{margin:6px 0;font-size:clamp(24px,3vw,35px)}section,aside{padding:18px;background:white;border:1px solid #dae3e8;border-radius:14px}
+aside,header{display:flex;align-items:center;gap:14px;flex-wrap:wrap}aside{margin:20px 0}input{flex:1;accent-color:#077e76}
+main{display:grid;grid-template-columns:1fr 1fr;gap:16px}select{font:inherit;padding:5px;border:1px solid #bdd0da;border-radius:6px;color:inherit;background:white}
+b,output{font-variant-numeric:tabular-nums}header{justify-content:space-between}svg{display:block;width:100%;font-size:14px;fill:#486579}
+footer{margin-top:18px;font-size:13px}p{margin:14px 0 0}strong{color:#00786e}
+@media(max-width:780px){main{grid-template-columns:1fr}section{padding:12px}}
+</style>
+<small>EONCardioCoupling　 /　 VAL-10c3a</small>
+<h1>七血管闭环 · 末周期波形</h1>
+合成网络　·　29 个有限体积单元　·　22.4–23.2 s　·　40 个等时区间
+<aside><label for="phase">周期内时间</label><input id="phase" type="range" min="0" max="40" value="10"><output id="clock"></output></aside>
+<main>
+<section><header><select id="site" aria-label="观测端口"></select><b id="net"></b></header>
+<p>端点压力　<strong id="pressure"></strong></p><div id="p"></div>
+<p>区间平均轴向流量　<b id="flow"></b></p><div id="q"></div></section>
+<section><header><select id="heart" aria-label="心腔"><option value="LV">左心室</option><option value="RV">右心室</option><option value="LA">左心房</option><option value="RA">右心房</option></select><b>压力–容积轨迹</b></header>
+<p>压力 (mmHg)　<strong id="state"></strong></p><div id="pv"></div>
+<p>按时间顺序连接采样点，末点与起点未强制闭合。橙色标记对应所选时刻。</p></section>
+</main>
+<footer>流量沿血管起点到终点为正，阶梯高度表示前 20 ms 的平均值。起点仅提供状态。采样曲线不能用于判定原生子步峰值、整周期降阶等价性或临床结论。<br>
+GitHub Actions 49450674242 · artifact 16849409030 · qualification.json SHA-256 <span id="hash"></span></footer>
+<script>
+const data=/*DATA*/;
+const el=id=>document.getElementById(id), rows=data.rows;
+const labels={systemic_out:'主动脉入口',region1_in:'区域 1 动脉出口',region2_in:'区域 2 动脉出口',
+ region1_return:'区域 1 静脉出口',region2_return:'区域 2 静脉出口',pulmonary_out:'肺动脉入口',
+ pulmonary_distal:'肺动脉出口',pulmonary_venous_in:'肺静脉入口',pulmonary_return:'肺静脉出口'};
+for(const [key,name] of Object.entries(labels)) el('site').add(new Option(name,key));
+el('hash').textContent=data.receipt;
+function plot(id,xs,ys,index){
+ const step=id==='q', pv=id==='pv', bottom=pv?353:151;
+ const low=Math.min(...ys.slice(step?1:0)),high=Math.max(...ys.slice(step?1:0));
+ const left=Math.min(...xs),right=Math.max(...xs);
+ const X=x=>63+395*(x-left)/(right-left||1), Y=y=>bottom-(bottom-17)*(y-low)/(high-low||1);
+ let svg='<svg viewBox="0 0 490 '+(bottom+48)+'">';
+ for(let k=0;k<=4;k++){
+   const y=low+(high-low)*k/4,x=left+(right-left)*k/4;
+   svg+='<path stroke="#deeaef" d="M63 '+Y(y)+'h395"/><text x="54" y="'+(Y(y)+5)+'" text-anchor="end">'+y.toFixed(1)+'</text>';
+   svg+='<text x="'+X(x)+'" y="'+(bottom+19)+'" text-anchor="middle">'+x.toFixed(pv?1:0)+'</text>';
+ }
+ const points=[];
+ for(let i=step?1:0;i<xs.length;i++){
+   if(step) points.push([X(xs[i-1]),Y(ys[i])]);
+   points.push([X(xs[i]),Y(ys[i])]);
+ }
+ svg+='<polyline fill="none" stroke="'+(step?'#315eae':'#007e76')+'" stroke-width="2.6" points="'+points.join(' ')+'"/>';
+ if(pv) for(const [x,y] of points) svg+='<circle fill="#007e76" r="2.5" cx="'+x+'" cy="'+y+'"/>';
+ if(!step||index) svg+='<circle fill="#e06824" stroke="white" stroke-width="2" r="6" cx="'+X(xs[index])+'" cy="'+Y(ys[index])+'"/>';
+ el(id).innerHTML=svg+'<text x="260" y="'+(bottom+40)+'" text-anchor="middle">'+(pv?'容积 (mL)':'时间 (ms)')+'</text></svg>';
+}
+function render(){
+ const s=el('site').value,h=el('heart').value,i=+el('phase').value;
+ const series=k=>rows.map(r=>r[k]), t=series('elapsed_ms'),p=series(s+'_mmHg'),q=series(s+'_mean_mL_s');
+ const v=series(h+'_mL'),a=series(h+'_mmHg');
+ el('clock').textContent=t[i].toFixed(0)+' / 800 ms';
+ el('net').textContent='净输运 '+data.net[s].toFixed(4)+' mL';
+ el('pressure').textContent=p[i].toFixed(2)+' mmHg';
+ el('flow').textContent=i?q[i].toFixed(2)+' mL/s':'起点无区间';
+ el('state').textContent=a[i].toFixed(2)+' mmHg · '+v[i].toFixed(2)+' mL';
+ plot('p',t,p,i);plot('q',t,q,i);plot('pv',v,a,i);
+}
+document.addEventListener('input',render);
+render();
+</script>
+</html>
