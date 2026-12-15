@@ -1,0 +1,452 @@
+{
+  "archives": {
+    "chambers": {
+      "id": 16855387712,
+      "sha256": "5ed7a1d73acbb64e8f6548d098cbd15dbe7fbbf268816f36d6b958762befe982"
+    },
+    "fv": {
+      "id": 16855631408,
+      "sha256": "dfe314501eba8999edd9a7b3f8d0cb27e1f2a50af796bb39f7b927872ba61827"
+    },
+    "periodic": {
+      "id": 16849409030,
+      "sha256": "cd390a11c49c84c98735fdd4814dd37119b5a5195b14e1fa9687b9e6224caa62"
+    },
+    "retained": {
+      "id": 16855602310,
+      "sha256": "32de40bd6aaae687955f0f5a846ede586647ab3974ce19089c3edb3e5f60d5c1"
+    }
+  },
+  "chamber_summary_sha256": "df95a373a9f88c86a59232166ded25b9b0d88acc1678bd6119873901779b2983",
+  "chambers": {
+    "LA": {
+      "absolute_difference_sum_j": 1.2802320074280191e-11,
+      "full_j": 0.007000413311008349,
+      "peak": {
+        "end_s": 23.803900000000038,
+        "phase": 31,
+        "signed_difference_j": -2.5783602446290913e-14,
+        "window": 26
+      },
+      "pressure_contribution_j": -7.910159282446752e-15,
+      "reduced_j": 0.007000413309285523,
+      "rounding_residual_j": 2.1327587492273042e-20,
+      "signed_difference_j": 1.7228258058115814e-12,
+      "volume_increment_contribution_j": 1.7307359437664407e-12
+    },
+    "LV": {
+      "absolute_difference_sum_j": 9.653037566874036e-12,
+      "full_j": 0.2920434673862839,
+      "peak": {
+        "end_s": 23.43920000000018,
+        "phase": 12,
+        "signed_difference_j": 3.793954083189388e-14,
+        "window": 128
+      },
+      "pressure_contribution_j": -7.653192953460898e-13,
+      "reduced_j": 0.29204346738200554,
+      "rounding_residual_j": 2.5926292454784353e-19,
+      "signed_difference_j": 4.278334279561293e-12,
+      "volume_increment_contribution_j": 5.043653315644458e-12
+    },
+    "RA": {
+      "absolute_difference_sum_j": 1.424069035147909e-12,
+      "full_j": 0.0027576132653544367,
+      "peak": {
+        "end_s": 23.803900000000038,
+        "phase": 31,
+        "signed_difference_j": -4.19170040525345e-15,
+        "window": 26
+      },
+      "pressure_contribution_j": 1.5149333620538454e-13,
+      "reduced_j": 0.0027576132655499452,
+      "rounding_residual_j": 4.2309528753698946e-20,
+      "signed_difference_j": -1.9550845047162882e-13,
+      "volume_increment_contribution_j": -3.470018289865421e-13
+    },
+    "RV": {
+      "absolute_difference_sum_j": 1.5982334948838404e-12,
+      "full_j": 0.06217146342154173,
+      "peak": {
+        "end_s": 23.469900000000095,
+        "phase": 14,
+        "signed_difference_j": 3.443692385796755e-15,
+        "window": 66
+      },
+      "pressure_contribution_j": -1.7466572763617446e-13,
+      "reduced_j": 0.06217146342157453,
+      "rounding_residual_j": 1.9137670364714237e-19,
+      "signed_difference_j": -3.2803981973552106e-14,
+      "volume_increment_contribution_j": 1.418615542859187e-13
+    }
+  },
+  "channels": {
+    "junction_pressure": 10,
+    "port_flow": 21,
+    "state": 126
+  },
+  "clock_s": [
+    23.2,
+    23.599999999999998,
+    24.0
+  ],
+  "comparisons": 841520,
+  "conservation_maxima": {
+    "domain_m3": 1.3965372999794022e-19,
+    "inventory_m3": 2.7928180601488606e-14,
+    "junction_m3": 2.660280844216889e-17,
+    "native_work_j": 8.131516293641283e-20,
+    "phase_exchange_m3": 1.0587911840678754e-22,
+    "phase_volume_m3": 5.421010862427522e-20
+  },
+  "continuation_error": 0.6898643575702257,
+  "coupling_revision": "764c08e69a80d1133e3f03e921275823d7d4b914",
+  "energy_maxima": {
+    "branch_work_j": 1.6263032587282567e-19,
+    "cumulative_0d_balance_j": 8.83296481781154e-15,
+    "interface_l1_j": 1.7268875218690027e-10,
+    "interface_work_j": 2.927115743799752e-13,
+    "native_work_j": 8.131516293641283e-20,
+    "node_mass_m3": 3.9277844206467966e-20,
+    "port_exchange_m3": 1.6543612251060553e-24,
+    "state_volume_m3": 1.0842021724855044e-19,
+    "step_0d_balance_j": 6.235788795050379e-16,
+    "storage_identity_j": 1.8192658344422588e-16,
+    "storage_telescoping_j": 1.5959455978986625e-15
+  },
+  "faces": {
+    "aorta/in": {
+      "absolute_flow_difference_m3": 4.039996237397842e-15,
+      "full": {
+        "forward_m3": 2.7791602752822465e-05,
+        "hidden_reverse_m3": 0.0,
+        "net_m3": 2.7791602752822465e-05,
+        "reverse_duration_s": 0.0,
+        "reverse_from_mean_m3": 0.0,
+        "reverse_m3": 0.0
+      },
+      "reduced": {
+        "forward_m3": 2.779160275686215e-05,
+        "hidden_reverse_m3": 0.0,
+        "net_m3": 2.779160275686215e-05,
+        "reverse_duration_s": 0.0,
+        "reverse_from_mean_m3": 0.0,
+        "reverse_m3": 0.0
+      }
+    },
+    "aorta/out": {
+      "absolute_flow_difference_m3": 4.016743450641622e-15,
+      "full": {
+        "forward_m3": 2.779160316880217e-05,
+        "hidden_reverse_m3": 0.0,
+        "net_m3": 2.779160316880217e-05,
+        "reverse_duration_s": 0.0,
+        "reverse_from_mean_m3": 0.0,
+        "reverse_m3": 0.0
+      },
+      "reduced": {
+        "forward_m3": 2.7791603172818904e-05,
+        "hidden_reverse_m3": 0.0,
+        "net_m3": 2.7791603172818904e-05,
+        "reverse_duration_s": 0.0,
+        "reverse_from_mean_m3": 0.0,
+        "reverse_m3": 0.0
+      }
+    },
+    "artery1/in": {
+      "absolute_flow_difference_m3": 2.610459045886351e-15,
+      "full": {
+        "forward_m3": 1.7738598686276988e-05,
+        "hidden_reverse_m3": 0.0,
+        "net_m3": 1.7738598686276988e-05,
+        "reverse_duration_s": 0.0,
+        "reverse_from_mean_m3": 0.0,
+        "reverse_m3": 0.0
+      },
+      "reduced": {
+        "forward_m3": 1.7738598688887442e-05,
+        "hidden_reverse_m3": 0.0,
+        "net_m3": 1.7738598688887442e-05,
+        "reverse_duration_s": 0.0,
+        "reverse_from_mean_m3": 0.0,
+        "reverse_m3": 0.0
+      }
+    },
+    "artery1/out": {
+      "absolute_flow_difference_m3": 2.601202697282891e-15,
+      "full": {
+        "forward_m3": 1.7738598381581452e-05,
+        "hidden_reverse_m3": 0.0,
+        "net_m3": 1.7738598381581452e-05,
+        "reverse_duration_s": 0.0,
+        "reverse_from_mean_m3": 0.0,
+        "reverse_m3": 0.0
+      },
+      "reduced": {
+        "forward_m3": 1.7738598384180177e-05,
+        "hidden_reverse_m3": 0.0,
+        "net_m3": 1.7738598384180177e-05,
+        "reverse_duration_s": 0.0,
+        "reverse_from_mean_m3": 0.0,
+        "reverse_m3": 0.0
+      }
+    },
+    "artery2/in": {
+      "absolute_flow_difference_m3": 1.4062892759570472e-15,
+      "full": {
+        "forward_m3": 1.0053004482491659e-05,
+        "hidden_reverse_m3": 0.0,
+        "net_m3": 1.0053004482491659e-05,
+        "reverse_duration_s": 0.0,
+        "reverse_from_mean_m3": 0.0,
+        "reverse_m3": 0.0
+      },
+      "reduced": {
+        "forward_m3": 1.0053004483897942e-05,
+        "hidden_reverse_m3": 0.0,
+        "net_m3": 1.0053004483897942e-05,
+        "reverse_duration_s": 0.0,
+        "reverse_from_mean_m3": 0.0,
+        "reverse_m3": 0.0
+      }
+    },
+    "artery2/out": {
+      "absolute_flow_difference_m3": 1.397737158338676e-15,
+      "full": {
+        "forward_m3": 1.0053004308903418e-05,
+        "hidden_reverse_m3": 0.0,
+        "net_m3": 1.0053004308903418e-05,
+        "reverse_duration_s": 0.0,
+        "reverse_from_mean_m3": 0.0,
+        "reverse_m3": 0.0
+      },
+      "reduced": {
+        "forward_m3": 1.0053004310299484e-05,
+        "hidden_reverse_m3": 0.0,
+        "net_m3": 1.0053004310299484e-05,
+        "reverse_duration_s": 0.0,
+        "reverse_from_mean_m3": 0.0,
+        "reverse_m3": 0.0
+      }
+    },
+    "pulmArtery/in": {
+      "absolute_flow_difference_m3": 1.1689910046808888e-14,
+      "full": {
+        "forward_m3": 2.7789580322432962e-05,
+        "hidden_reverse_m3": 0.0,
+        "net_m3": 2.7789580322432962e-05,
+        "reverse_duration_s": 0.0,
+        "reverse_from_mean_m3": 0.0,
+        "reverse_m3": 0.0
+      },
+      "reduced": {
+        "forward_m3": 2.778958033349799e-05,
+        "hidden_reverse_m3": 0.0,
+        "net_m3": 2.778958033349799e-05,
+        "reverse_duration_s": 0.0,
+        "reverse_from_mean_m3": 0.0,
+        "reverse_m3": 0.0
+      }
+    },
+    "pulmArtery/out": {
+      "absolute_flow_difference_m3": 1.2031172157536008e-14,
+      "full": {
+        "forward_m3": 2.7789592250616165e-05,
+        "hidden_reverse_m3": 0.0,
+        "net_m3": 2.7789592250616165e-05,
+        "reverse_duration_s": 0.0,
+        "reverse_from_mean_m3": 0.0,
+        "reverse_m3": 0.0
+      },
+      "reduced": {
+        "forward_m3": 2.778959226151443e-05,
+        "hidden_reverse_m3": 0.0,
+        "net_m3": 2.778959226151443e-05,
+        "reverse_duration_s": 0.0,
+        "reverse_from_mean_m3": 0.0,
+        "reverse_m3": 0.0
+      }
+    },
+    "pulmVein/in": {
+      "absolute_flow_difference_m3": 6.005606813891444e-15,
+      "full": {
+        "forward_m3": 2.7790261682034345e-05,
+        "hidden_reverse_m3": 0.0,
+        "net_m3": 2.7790261682034345e-05,
+        "reverse_duration_s": 0.0,
+        "reverse_from_mean_m3": 0.0,
+        "reverse_m3": 0.0
+      },
+      "reduced": {
+        "forward_m3": 2.7790261686272125e-05,
+        "hidden_reverse_m3": 0.0,
+        "net_m3": 2.7790261686272125e-05,
+        "reverse_duration_s": 0.0,
+        "reverse_from_mean_m3": 0.0,
+        "reverse_m3": 0.0
+      }
+    },
+    "pulmVein/out": {
+      "absolute_flow_difference_m3": 5.981044233742641e-15,
+      "full": {
+        "forward_m3": 2.779027204937247e-05,
+        "hidden_reverse_m3": 0.0,
+        "net_m3": 2.779027204937247e-05,
+        "reverse_duration_s": 0.0,
+        "reverse_from_mean_m3": 0.0,
+        "reverse_m3": 0.0
+      },
+      "reduced": {
+        "forward_m3": 2.779027205355416e-05,
+        "hidden_reverse_m3": 0.0,
+        "net_m3": 2.779027205355416e-05,
+        "reverse_duration_s": 0.0,
+        "reverse_from_mean_m3": 0.0,
+        "reverse_m3": 0.0
+      }
+    },
+    "vein1/in": {
+      "absolute_flow_difference_m3": 2.593584045705203e-16,
+      "full": {
+        "forward_m3": 1.7737046689303306e-05,
+        "hidden_reverse_m3": 0.0,
+        "net_m3": 1.7737046689303306e-05,
+        "reverse_duration_s": 0.0,
+        "reverse_from_mean_m3": 0.0,
+        "reverse_m3": 0.0
+      },
+      "reduced": {
+        "forward_m3": 1.7737046689266978e-05,
+        "hidden_reverse_m3": 0.0,
+        "net_m3": 1.7737046689266978e-05,
+        "reverse_duration_s": 0.0,
+        "reverse_from_mean_m3": 0.0,
+        "reverse_m3": 0.0
+      }
+    },
+    "vein1/out": {
+      "absolute_flow_difference_m3": 2.9746850988695683e-16,
+      "full": {
+        "forward_m3": 1.7737041924319376e-05,
+        "hidden_reverse_m3": 0.0,
+        "net_m3": 1.7737041924319376e-05,
+        "reverse_duration_s": 0.0,
+        "reverse_from_mean_m3": 0.0,
+        "reverse_m3": 0.0
+      },
+      "reduced": {
+        "forward_m3": 1.7737041924288934e-05,
+        "hidden_reverse_m3": 0.0,
+        "net_m3": 1.7737041924288934e-05,
+        "reverse_duration_s": 0.0,
+        "reverse_from_mean_m3": 0.0,
+        "reverse_m3": 0.0
+      }
+    },
+    "vein2/in": {
+      "absolute_flow_difference_m3": 1.6508194389851868e-16,
+      "full": {
+        "forward_m3": 1.0052027577289742e-05,
+        "hidden_reverse_m3": 0.0,
+        "net_m3": 1.0052027577289742e-05,
+        "reverse_duration_s": 0.0,
+        "reverse_from_mean_m3": 0.0,
+        "reverse_m3": 0.0
+      },
+      "reduced": {
+        "forward_m3": 1.0052027577411064e-05,
+        "hidden_reverse_m3": 0.0,
+        "net_m3": 1.0052027577411064e-05,
+        "reverse_duration_s": 0.0,
+        "reverse_from_mean_m3": 0.0,
+        "reverse_m3": 0.0
+      }
+    },
+    "vein2/out": {
+      "absolute_flow_difference_m3": 1.7282218873943687e-16,
+      "full": {
+        "forward_m3": 1.0052023639510425e-05,
+        "hidden_reverse_m3": 0.0,
+        "net_m3": 1.0052023639510425e-05,
+        "reverse_duration_s": 0.0,
+        "reverse_from_mean_m3": 0.0,
+        "reverse_m3": 0.0
+      },
+      "reduced": {
+        "forward_m3": 1.005202363963663e-05,
+        "hidden_reverse_m3": 0.0,
+        "net_m3": 1.005202363963663e-05,
+        "reverse_duration_s": 0.0,
+        "reverse_from_mean_m3": 0.0,
+        "reverse_m3": 0.0
+      }
+    }
+  },
+  "fv_totals": {
+    "full": {
+      "absolute_cell_correction_j": 8.651126690017997e-15,
+      "absolute_coupled_residual_j": 6.579083635936838e-13,
+      "absolute_fv_residual_j": 1.2488172957048303e-14,
+      "acceptance_correction_j": -1.1806354505150554e-15,
+      "active_input_j": 0.3640895149650112,
+      "be_dissipation_j": 0.00017618732539755573,
+      "coupled_residual_j": -7.404560775162624e-15,
+      "energy_residual_j": -7.87005723397726e-15,
+      "external_pressure_j": 0.09605966774123688,
+      "flux_defect_j": 0.0011505895153721061,
+      "friction_j": 0.09042437526945497,
+      "internal_energy_j": 3.4620903099479983e-13,
+      "kinetic_j": -0.003905374384297332,
+      "port_work_j": -0.09605966774123643,
+      "pressure_j": 0.09553316377260294,
+      "residual_j": 1.9676280007116546e-17,
+      "resistive_dissipation_j": 0.26784829442717056,
+      "source_difference_j": -5.2918311052730824e-05,
+      "storage_delta_j": 5.365471198851002e-06,
+      "storage_j": -9.370757535381043e-08
+    },
+    "reduced": {
+      "absolute_cell_correction_j": 0.0,
+      "absolute_coupled_residual_j": 1.7312008317634231e-10,
+      "absolute_fv_residual_j": 1.2454944982521568e-14,
+      "acceptance_correction_j": 0.0,
+      "active_input_j": 0.36408951495788017,
+      "be_dissipation_j": 0.00017618732538974627,
+      "coupled_residual_j": 1.726905008029227e-10,
+      "energy_residual_j": 1.2460111940368486e-15,
+      "external_pressure_j": 0.09605966777249654,
+      "flux_defect_j": 0.0011505895157210208,
+      "friction_j": 0.09042437529562622,
+      "internal_energy_j": 3.462096034670995e-13,
+      "kinetic_j": -0.0039053743866630814,
+      "port_work_j": -0.09605966759980736,
+      "pressure_j": 0.0955331638035747,
+      "residual_j": 7.020703514054795e-17,
+      "resistive_dissipation_j": 0.26784829443505076,
+      "source_difference_j": -5.291831106783124e-05,
+      "storage_delta_j": 5.365597633519292e-06,
+      "storage_j": -9.370550338691597e-08
+    }
+  },
+  "head_sha": "8b59ddc45f270a062b126d3158a84c3d007d82e3",
+  "paired_worst": {
+    "channel": "q/d0/p0",
+    "full": -3.8090381761807763e-05,
+    "phase": 12,
+    "reduced": -3.809038159686238e-05,
+    "scale": 3.909038176180777e-08,
+    "scaled_error": 4.219589952311697e-06,
+    "t0_s": 23.426750000000062,
+    "t1_s": 23.426900000000064,
+    "window": 46
+  },
+  "phase_pair_error": 3.1808709226598853e-06,
+  "qualification_sha256": "235d3a9be76527b91989173f44a12f2c6b49e5710b6d550c7942776ec6517134",
+  "replay_sha256": "582693c1ad7d8d721163d0c9e108000f8a550fc79de5009e2c22def03554fc21",
+  "replayed_windows": 2680,
+  "run_id": 49478730666,
+  "schema": 1,
+  "scope": "synthetic seven-vessel retained beat, numerical replay",
+  "seed_run_id": 49450674242,
+  "windows": 5360
+}
