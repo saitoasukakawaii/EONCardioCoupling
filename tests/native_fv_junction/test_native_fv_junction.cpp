@@ -50,7 +50,7 @@ int main(int argc,char** argv)try{
     faces<<"window,vessel,end,node,external,area,pressure,axial_flow,replay_in_m3,replay_work_j,accepted_in_m3,accepted_work_j,coupled_0d_in_m3\n";
     steps<<"window,t0_s,t1_s,cfl_s,full_newton,full_internal,volume_before_m3,volume_after_m3\n";
     auto seed=make();Options ro;ro.waveform=Waveform::held;ro.abs_flow_tol=1e-13;ro.rel_flow_tol=1e-9;ro.flow_scale_m3_s=1e-6;
-    for(int k=0;k<8;++k)seed.step(std::min(2e-5,.15*one(seed).network().maxDt()),ro);
+    for(int k=0;k<800;++k)seed.step(std::min(2e-5,.15*one(seed).network().maxDt()),ro);
     std::vector<std::unique_ptr<Model>> m;std::vector<Junction> j;
     for(std::size_t i=0;i<4;++i)m.push_back(seed.model(i).clone());
     for(std::size_t i=0;i<3;++i)j.push_back({"Y"+std::to_string(i),{{i,0},{3,i}},seed.pressure_pa()[i]});

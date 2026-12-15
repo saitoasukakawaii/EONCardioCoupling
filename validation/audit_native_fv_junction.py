@@ -106,6 +106,7 @@ def audit(raw):
     maxima=dict.fromkeys(LIMITS,0.)
     totals={n:dict.fromkeys(TERMS,0.) for n in VESSELS}
     initial={};previous={};last_t=None;iterations=0;nonzero=False
+    peak_internal={n:0. for n in VESSELS}
     outer_l1={1:0.,3:0.,4:0.};internal_l1=internal_signed=internal_bound=0.
     internal_volume=0.;max_mass=max_head=0.;max_mass_ratio=max_head_ratio=0.
     contraction_l1=correction_l1=0.
@@ -159,7 +160,9 @@ def audit(raw):
                 need(abs(q/a)<c,'supercritical endpoint')
                 v=sign*dt*q;pw=p*v;kw=.5*RHO*(q/a)**2*v
                 pwork.append(pw);kinetic.append(kw)
-                if node==2:internal.append((-sign,face))
+                if node==2:
+                    internal.append((-sign,face))
+                    peak_internal[name]=max(peak_internal[name],abs(q)*dt)
                 else:
                     measure('boundary_volume_m3',face['replay_in_m3']-v)
                     measure('pressure_work_j',face['replay_work_j']-pw)
@@ -192,6 +195,7 @@ def audit(raw):
         # node volume defect is retained in the volume reconciliation.
         measure('accepted_inventory_m3',(math.fsum(va)-math.fsum(vb))-math.fsum(outer)-j['volume_into_vessels_m3'])
     need(iterations>0 and nonzero,'trivial diagnostic run')
+    need(min(peak_internal.values())>1e-14,'insufficient transport on an internal leg')
     measure('fv_contraction_l1_j',contraction_l1);measure('acceptance_correction_l1_j',correction_l1)
     for v in outer_l1.values():measure('outer_interface_l1_j',v)
     for name,(M,L,R,H,_,__) in VESSELS.items():
@@ -204,7 +208,7 @@ def audit(raw):
     return dict(schema=1,status='pass' if not failed else 'fail',failed=failed,
                 scope='short 3-vessel native full-field arterial internal-junction FV evidence; not whole-beat or conservative-policy/clinical qualification',
                 accepted_windows=WINDOWS,newton_iterations=iterations,limits=LIMITS,maxima=maxima,vessels=totals,
-                internal_junction=dict(max_mass_m3_s=max_mass,max_head_spread_m2_s2=max_head,
+                internal_junction=dict(peak_absolute_window_volume_m3=peak_internal,max_mass_m3_s=max_mass,max_head_spread_m2_s2=max_head,
                     max_mass_limit_ratio=max_mass_ratio,max_head_limit_ratio=max_head_ratio,
                     signed_volume_into_vessels_m3=internal_volume,signed_energy_j=internal_signed,
                     energy_l1_j=internal_l1,energy_bound_sum_j=internal_bound),

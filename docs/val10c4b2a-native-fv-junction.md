@@ -13,7 +13,9 @@ nonuniform coefficients, terminal resistance, ramps, subcycling and
 parallel observation. No production default or GUI policy is changed.
 
 Use a new three-vessel 3/4/5-cell arterial Y, with three native BE RCR
-loads. Eight short reduced preparation windows and sixteen new
+loads. Use 800 reduced preparation windows (16 ms at the nominal step) so the
+inlet disturbance reaches the bifurcation. Require peak absolute window
+volume above 1e-14 m³ on each internal leg. Audit sixteen new
 simultaneous full-field windows; single native FV step per window,
 max 20 microseconds with a 0.15 CFL cap. Diagnostic clones start from the
 actual accepted predecessor, use the accepted pressure commands, and
