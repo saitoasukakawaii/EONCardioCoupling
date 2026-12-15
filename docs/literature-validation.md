@@ -29,3 +29,27 @@ Manifest schema (example fields are placeholders to be replaced with verified da
 ```
 
 Example period and tolerance above are illustrative, not paper-derived acceptance criteria. Set and document actual limits before looking at the results. Metrics include exact integrals of the piecewise-linear error over the union of the two time grids, RMSE, MAE, bias, maximum error, extrema, peak phase and net integrated flow. Constant-reference peak-to-peak normalized RMSE is undefined and cannot silently pass an NRMSE acceptance gate. Use absolute pressure/flow thresholds for that case.
+
+## Comparing interval-mean simulated flow
+
+For a point-sampled reference and a simulation such as the
+[VAL-10c3a export](../validation/reports/val10c3a/waveforms.csv), set
+the simulation time column to `endpoint_s`, time unit to `s`, phase
+origin to 22.4 s and period to 0.8 s. Use this channel-level simulation
+object for the aortic inlet.
+
+```json
+{"column":"systemic_out_mean_mL_s","unit":"mL/s","sign":1,
+ "sampling":"interval_mean","interval_start_column":"interval_start_s"}
+```
+
+The first row must have empty start and flow fields. Each subsequent
+start must equal the previous endpoint in the same file units. Supply
+one complete simulated period. Point pressure channels can share the CSV.
+The comparator integrates the linear reference over each simulation
+interval, including interior reference knots. All error norms use those
+means with duration weights. Peak intervals identify the first maximum
+mean on each side. No instantaneous peak time can be recovered. These
+errors omit within-bin fluctuations, so register the bin grid and
+appropriate tolerances before comparing. The default point mode is
+unchanged. The example is a synthetic regression case only.
