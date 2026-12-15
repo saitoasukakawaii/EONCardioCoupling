@@ -2,6 +2,8 @@ name: Native complex retained-seed continuation
 on:
   pull_request:
     paths:
+      - 'validation/audit_chamber_work.py'
+      - 'validation/test_chamber_work.py'
       - 'validation/replay_complex_fv.cpp'
       - 'validation/replay_complex_fv.py'
       - 'validation/test_complex_fv.cpp'
@@ -79,6 +81,7 @@ jobs:
           python3 validation/audit_complex_energy.py --self-test
           python3 validation/test_complex_vessel_storage.py
           python3 validation/test_complex_pair.py
+          python3 validation/test_chamber_work.py
           python3 tools/fv_energy_math.py
       - run: |
           git -C upstream-cardio1d apply --check "$PWD/patches/cardio1d-state-2515d1f1.patch"
@@ -234,6 +237,10 @@ jobs:
           test "$rc" -eq 0
       - run: python3 validation/audit_complex_fv.py evidence/manifest.json evidence/raw evidence/qualification.json
       - run: python3 validation/check_vessel_roundoff.py evidence
+      - name: Check short chamber pressure-volume work and refusal cases
+        run: |
+          python3 validation/test_chamber_work.py evidence
+          python3 validation/audit_chamber_work.py evidence --short
       - name: Compare restored offline native replay with the live short observer
         run: |
           python3 validation/replay_complex_fv.py evidence short.txt --short --prepare
@@ -318,3 +325,24 @@ jobs:
           path: evidence/
           if-no-files-found: warn
 
+  whole-beat-chamber-work:
+    needs: continuation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-complex-continuation-evidence
+          path: retained
+      - name: Check chamber work on both retained trajectories
+        run: |
+          test "$(git rev-parse HEAD)" = "$(cat retained/coupling-continuation-sha.txt)"
+          python3 validation/audit_chamber_work.py retained
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-complex-whole-beat-chambers
+          path: retained/chamber-work/
+          if-no-files-found: error
