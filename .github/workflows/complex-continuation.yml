@@ -2,6 +2,8 @@ name: Native complex retained-seed continuation
 on:
   pull_request:
     paths:
+      - 'validation/replay_complex_fv.cpp'
+      - 'validation/replay_complex_fv.py'
       - 'validation/test_complex_fv.cpp'
       - 'validation/audit_complex_fv.py'
       - 'validation/test_native_complex_continuation.cpp'
@@ -81,10 +83,10 @@ jobs:
           cmake -S validation/complex_continuation -B build-continuation -DCMAKE_BUILD_TYPE=Release -DEON_CARDIO1D_SOURCE_DIR="$PWD/upstream-cardio1d" -DEON_CARDIO0D_SOURCE_DIR="$PWD/upstream-cardio0d" -DHREATS_NATIVE=OFF -DHREATS_STRICT_FP=ON -DUSE_OpenMP=OFF -DUSE_TRANSPORT=OFF -DEONCARDIO1D_ALLOW_FETCH_DEPS=OFF
           cmake --build build-continuation --target test_native_complex_continuation --parallel 2
   continuation:
-    needs: [seed-readiness, build-and-controls]
+    needs: [seed-readiness, build-and-controls, short-seven-vessel-fv]
     if: needs.seed-readiness.outputs.ready == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 210
     steps:
       - uses: actions/checkout@v4
         with:
@@ -137,7 +139,7 @@ jobs:
       - name: Matched-grid whole beat and actual mid-beat restore
         run: |
           set +e
-          timeout --signal=TERM --kill-after=60s 120m build-continuation/test_native_complex_continuation seed/manifest.json seed/raw/full-converged.chk evidence/raw 2>&1 |
+          timeout --signal=TERM --kill-after=60s 180m build-continuation/test_native_complex_continuation seed/manifest.json seed/raw/full-converged.chk evidence/raw 2>&1 |
             LC_ALL=C awk '/^(construct .* (artery|vein)!|Arteries number is:|Every node num of arteries is:)/ {next} {print; fflush()}' > evidence/solver.log
           status=("${PIPESTATUS[@]}")
           rc=${status[0]}
@@ -213,7 +215,7 @@ jobs:
       - name: Build only the new short native target
         run: |
           cmake -S validation/complex_continuation -B build-junction -DCMAKE_BUILD_TYPE=Release -DEON_CARDIO1D_SOURCE_DIR="$PWD/upstream-cardio1d" -DEON_CARDIO0D_SOURCE_DIR="$PWD/upstream-cardio0d" -DEON_COMPLEX_FV_OBSERVER=ON -DHREATS_NATIVE=OFF -DHREATS_STRICT_FP=ON -DUSE_OpenMP=OFF -DUSE_TRANSPORT=OFF -DEONCARDIO1D_ALLOW_FETCH_DEPS=OFF
-          cmake --build build-junction --target test_complex_fv --parallel 2
+          cmake --build build-junction --target test_complex_fv replay_complex_fv --parallel 2
           sha256sum build-junction/test_complex_fv > evidence/executable-sha256.txt
       - name: Eight paired windows on the seven-vessel synthetic graph
         run: |
@@ -224,6 +226,16 @@ jobs:
           tail -n 80 evidence/solver.log
           test "$rc" -eq 0
       - run: python3 validation/audit_complex_fv.py evidence/manifest.json evidence/raw evidence/qualification.json
+      - name: Compare restored offline native replay with the live short observer
+        run: |
+          python3 validation/replay_complex_fv.py evidence short.txt --short --prepare
+          timeout 120s build-junction/replay_complex_fv evidence/manifest.json evidence/raw/seed.chk short.txt evidence/replayed
+          python3 validation/replay_complex_fv.py evidence evidence/replayed --short
+          head -n -1 short.txt > truncated.txt
+          if build-junction/replay_complex_fv evidence/manifest.json evidence/raw/seed.chk truncated.txt rejected; then
+            echo '::error::Replay accepted a missing endpoint'
+            exit 1
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -231,3 +243,69 @@ jobs:
           path: evidence/
           if-no-files-found: warn
 
+  whole-beat-fv:
+    needs: continuation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONCardio1D
+          ref: 2515d1f1d9487499c12ac8f14ae8bebbd9868ba6
+          path: upstream-cardio1d
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONCardio0D
+          ref: 01d285332ca03dda19558f3aeb7b230e3ce13f57
+          path: upstream-cardio0d
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 29efeba76f05bce90e58bea61fba1a4431abd146
+          path: junction-baseline
+          persist-credentials: false
+          sparse-checkout: |
+            patches
+            validation
+      - name: Register pins and apply diagnostic-only overlays
+        run: |
+          mkdir evidence
+          git rev-parse HEAD > evidence/coupling-sha.txt
+          git -C upstream-cardio1d rev-parse HEAD > evidence/cardio1d-sha.txt
+          git -C upstream-cardio0d rev-parse HEAD > evidence/cardio0d-sha.txt
+          cp junction-baseline/patches/cardio1d-fv-ledger-junction-2515d1f1.patch patches/
+          cp junction-baseline/validation/audit_native_fv_junction.py validation/
+          for p in cardio1d-state-2515d1f1.patch cardio1d-fv-ledger-2515d1f1.patch cardio1d-fv-ledger-multivessel-2515d1f1.patch cardio1d-fv-ledger-junction-2515d1f1.patch; do
+            sha256sum "patches/$p" >> evidence/overlays-sha256.txt
+            git -C upstream-cardio1d apply --check "$PWD/patches/$p"
+            git -C upstream-cardio1d apply "$PWD/patches/$p"
+          done
+      - run: bash tools/ci/install_ubuntu_packages.sh gfortran libeigen3-dev libfftw3-dev libyaml-cpp-dev libjsoncpp-dev pkg-config
+      - name: Build isolated native FV replay
+        run: |
+          cmake -S validation/complex_continuation -B build-junction -DCMAKE_BUILD_TYPE=Release -DEON_CARDIO1D_SOURCE_DIR="$PWD/upstream-cardio1d" -DEON_CARDIO0D_SOURCE_DIR="$PWD/upstream-cardio0d" -DEON_COMPLEX_FV_OBSERVER=ON -DHREATS_NATIVE=OFF -DHREATS_STRICT_FP=ON -DUSE_OpenMP=OFF -DUSE_TRANSPORT=OFF -DEONCARDIO1D_ALLOW_FETCH_DEPS=OFF
+          cmake --build build-junction --target replay_complex_fv --parallel 2
+          sha256sum build-junction/replay_complex_fv > evidence/executable-sha256.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-complex-continuation-evidence
+          path: retained
+      - name: Reconcile both accepted trajectories without a coupled rerun
+        run: |
+          for name in coupling-continuation cardio0d cardio1d; do
+            cmp "retained/$name-sha.txt" "evidence/${name%-continuation}-sha.txt"
+          done
+          python3 validation/replay_complex_fv.py retained inputs.txt --prepare
+          sha256sum inputs.txt > evidence/input-sha256.txt
+          timeout 1200s build-junction/replay_complex_fv retained/manifest.json retained/source-converged.chk inputs.txt evidence/replayed
+          python3 validation/replay_complex_fv.py retained evidence/replayed
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-complex-whole-beat-fv
+          path: evidence/
+          if-no-files-found: warn

@@ -23,7 +23,7 @@ HEADERS = {
 need = be.need
 
 
-def indexed(data, name, per_step):
+def indexed(data, name, per_step, count=N):
     rows = csv.DictReader(io.StringIO(data.decode()), strict=True)
     need(rows.fieldnames == HEADERS[name].split(','), name+' schema')
     result = {}
@@ -36,7 +36,7 @@ def indexed(data, name, per_step):
             key += (r.pop('vessel'), r.pop('end') if name == 'faces.csv' else integer(r.pop('j')))
         need(key not in result, 'duplicate FV row')
         result[key] = {k: (None if k == 'w' and v == '' else number(v)) for k,v in r.items()}
-    need(len(result) == 2*N*per_step, 'FV evidence coverage')
+    need(len(result) == 2*count*per_step, 'FV evidence coverage')
     return result
 
 
@@ -114,6 +114,14 @@ def audit(manifest, raw):
     states = list(be.state_rows(raw['accepted_states.csv'],l))
     need(len(states)==N+1 and states[0][0]==(0,0) and states[0][2][0]==states[0][2][1], 'common start')
     cells, faces, ports = (indexed(raw[n],n,count) for n,count in zip(HEADERS,(29,14,len(l['incidence']))))
+    results,maxima,physics = reconcile(l,states,cells,faces,ports,1,0)
+    return dict(schema=1,status='pass',scope='short seven-vessel diagnostic only',windows=N,
+                trajectories=results,maxima=maxima,physical_maxima=physics,
+                manifest_sha256=base.sha(manifest),input_sha256={k:base.sha(v) for k,v in raw.items()})
+
+
+def reconcile(l, states, cells, faces, ports, phase, offset):
+    """Check one contiguous block with globally numbered flux rows."""
     limits = {**y.LIMITS, **be.LIMITS}
     maxima = defaultdict(float)
     physics = dict.fromkeys(base.LIMITS,0.)
@@ -124,12 +132,13 @@ def audit(manifest, raw):
     for side,s in enumerate(be.SIDES):
         storage = Storage(l,states[0][2][side])
         total = defaultdict(float)
-        for k in range(1,N+1):
-            _, t0, prev = states[k-1]
-            index, t1, now = states[k]
+        for local in range(1,len(states)):
+            k = offset+local
+            _, t0, prev = states[local-1]
+            index, t1, now = states[local]
             old,new = prev[side],now[side]
             dt = t1-t0
-            need(index==(1,k) and 0<dt<=.00015+16*math.ulp(t1), 'window order or interval')
+            need(index==(phase,local) and 0<dt<=.00015+16*math.ulp(t1), 'window order or interval')
             work,volume,press = {},{},{}
             for i,qs in l['ports'].items():
                 for j,q in enumerate(qs):
@@ -186,16 +195,14 @@ def audit(manifest, raw):
             for terms in (zero,fv):
                 for term,value in terms.items():
                     total[term] += value
-        report = storage.report(N,limits['storage_telescoping_j'])
+        report = storage.report(len(states)-1,limits['storage_telescoping_j'])
         measure('storage_telescoping_j',report['storage_delta_j']-total['storage_j'])
         measure('fv_contraction_l1_j',total['absolute_fv_residual_j'])
         measure('cumulative_0d_balance_j',total['absolute_coupled_residual_j'])
         need(total['friction_j']>0 and total['resistive_dissipation_j']>0, 'trivial transport')
         results[s] = dict(totals=total,storage=report)
     need(all(physics[k]<=v for k,v in base.LIMITS.items()), 'physical state laws')
-    return dict(schema=1,status='pass',scope='short seven-vessel diagnostic only',windows=N,
-                trajectories=results,maxima=maxima,physical_maxima=physics,
-                manifest_sha256=base.sha(manifest),input_sha256={k:base.sha(v) for k,v in raw.items()})
+    return results,maxima,physics
 
 
 def faults(manifest, raw):

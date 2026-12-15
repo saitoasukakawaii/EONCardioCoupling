@@ -1,4 +1,4 @@
-#include "complex_continuation/fixture.hpp"
+#include "complex_continuation/flux.hpp"
 
 namespace {
 constexpr int windows = 8;
@@ -28,17 +28,7 @@ void observe(const auto& before, const auto& accepted, const auto& report,
                     std::abs(r.ports[p].outwardPressureWork+one(accepted,i).last_inward_pressure_work_j().at(p))<=1e-12,
                     "native exchange mismatch");
         }
-        for(const auto& f:r.fvLedger) {
-            const auto prefix=std::to_string(window)+","+side+","+std::to_string(i)+","+f.label+",";
-            const auto m=l.cells[i].at(f.label);
-            for(std::size_t j=0;j<m;++j)
-                cells<<prefix<<j<<','<<f.areaBefore.at(j)<<','<<f.flowBefore.at(j)<<','
-                     <<f.areaAfter.at(j)<<','<<f.flowAfter.at(j)<<','<<f.predictorArea.at(j)<<','<<f.predictorFlow.at(j)<<','
-                     <<f.faceAreaFlux.at(j)<<','<<f.faceMomentumFlux.at(j)<<','<<f.faceAreaFlux.at(j+1)<<','
-                     <<f.faceMomentumFlux.at(j+1)<<','<<f.rhsArea.at(j)<<','<<f.rhsMomentum.at(j)<<'\n';
-            faces<<prefix<<"in,"<<f.leftNode<<','<<int(f.leftExternal)<<','<<f.leftArea<<','<<f.leftPressure<<','<<f.leftFlow<<'\n'
-                 <<prefix<<"out,"<<f.rightNode<<','<<int(f.rightExternal)<<','<<f.rightArea<<','<<f.rightPressure<<','<<f.rightFlow<<'\n';
-        }
+        write_flux(r,l,i,window,side,cells,faces);
         net.rollback();
         require(!net.hasTrial() && saved==net.checkpointCommitted(),"FV observer changed predecessor");
     }
@@ -67,8 +57,8 @@ int main(int argc,char** argv)try {
     states.row(0,0,full.time_s(),full,reduced,l);
     std::ofstream cells(out/"cells.csv"),faces(out/"faces.csv"),ports(out/"ports.csv");
     for(auto* s:{&cells,&faces,&ports}){s->imbue(std::locale::classic());*s<<std::setprecision(17);}
-    cells<<"window,side,domain,vessel,j,a0,q0,a1,q1,ap,qp,al,ql,ar,qr,ra,rq\n";
-    faces<<"window,side,domain,vessel,end,node,external,a,p,q\n";
+    headers(cells,faces);
+    save(out/"seed.chk",serialized(full));
     ports<<"window,side,domain,port,p,v,w\n";
     for(int k=1;k<=windows;++k) {
         const auto t=full.time_s(),h=std::min(max_dt,.4*std::min(cfl(full,l),cfl(reduced,l)));
