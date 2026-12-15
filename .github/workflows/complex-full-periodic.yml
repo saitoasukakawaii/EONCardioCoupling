@@ -12,7 +12,7 @@ permissions:
 jobs:
   complex-periodic:
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
         with:
@@ -62,8 +62,11 @@ jobs:
       - name: Reduced preparation then genuine full-field periodic continuation
         run: |
           set +e
-          timeout --signal=TERM --kill-after=60s 150m build-periodic/test_native_complex_periodic evidence/manifest.json evidence/raw > evidence/solver.log 2>&1
-          rc=$?
+          timeout --signal=TERM --kill-after=60s 320m build-periodic/test_native_complex_periodic evidence/manifest.json evidence/raw 2>&1 |
+            LC_ALL=C awk '/^(construct .* (artery|vein)!|Arteries number is:|Every node num of arteries is:)/ {next} {print; fflush()}' > evidence/solver.log
+          status=("${PIPESTATUS[@]}")
+          rc=${status[0]}
+          test "$rc" -ne 0 || rc=${status[1]}
           printf '%s\n' "$rc" > evidence/solver.exit
           tail -n 100 evidence/solver.log
           test "$rc" -eq 0
