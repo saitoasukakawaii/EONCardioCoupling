@@ -9,6 +9,8 @@ on:
       - 'validation/test_native_complex_continuation.cpp'
       - 'validation/audit_complex_continuation.py'
       - 'validation/audit_complex_energy.py'
+      - 'validation/complex_pair.py'
+      - 'validation/test_complex_pair.py'
       - 'validation/complex_vessel_storage.py'
       - 'validation/test_complex_vessel_storage.py'
       - 'tools/fv_energy_math.py'
@@ -73,6 +75,7 @@ jobs:
           python3 -m py_compile validation/audit_complex_energy.py
           python3 validation/audit_complex_energy.py --self-test
           python3 validation/test_complex_vessel_storage.py
+          python3 validation/test_complex_pair.py
           python3 tools/fv_energy_math.py
       - run: |
           git -C upstream-cardio1d apply --check "$PWD/patches/cardio1d-state-2515d1f1.patch"

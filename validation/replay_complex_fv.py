@@ -12,6 +12,7 @@ import audit_complex_energy as be
 import audit_complex_fv as fv
 import audit_complex_periodic as base
 from audit_complex_continuation import integer, number, need
+from complex_pair import compare_records
 
 
 def digest(path):
@@ -151,7 +152,9 @@ def run(root, target, short, prepare):
                  'whole-beat storage or work mismatch')
         receipt.update(continuation_sha256=digest(root/'continuation-qualification.json'),
                        energy_sha256=digest(root/'energy-qualification.json'),source_run_id=cont.RUN)
-    receipt.update(schema=1,status='pass',scope='short replay control' if short else 'paired whole-beat FV and BE accounting',
+    paired = compare_records(layout,states,ports,1 if short else base.N)
+    need(paired==(prior if short else e)['paired_windows'], 'paired window receipt mismatch')
+    receipt.update(paired_windows=paired,schema=1,status='pass',scope='short replay control' if short else 'paired whole-beat FV and BE accounting',
                    manifest_sha256=base.sha(manifest),seed_sha256=digest(raw/'seed.chk' if short else root/'source-converged.chk'),
                    flux_sha256={name:digest(target/name) for name in ('cells.csv','faces.csv')})
     output = json.dumps(receipt,sort_keys=True,indent=2,allow_nan=False)

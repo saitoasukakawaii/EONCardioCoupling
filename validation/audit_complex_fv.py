@@ -12,6 +12,7 @@ import audit_complex_periodic as base
 import audit_native_fv_junction as y
 from audit_complex_continuation import number, integer
 from complex_vessel_storage import Storage
+from complex_pair import compare_records
 from fv_energy_math import cell, energy, pressure
 
 N = 8
@@ -117,6 +118,7 @@ def audit(manifest, raw):
     results,maxima,physics = reconcile(l,states,cells,faces,ports,1,0)
     return dict(schema=1,status='pass',scope='short seven-vessel diagnostic only',windows=N,
                 trajectories=results,maxima=maxima,physical_maxima=physics,
+                paired_windows=compare_records(l,states,ports,1),
                 manifest_sha256=base.sha(manifest),input_sha256={k:base.sha(v) for k,v in raw.items()})
 
 

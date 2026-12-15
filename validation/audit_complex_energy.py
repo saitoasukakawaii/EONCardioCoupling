@@ -14,6 +14,7 @@ import math
 import pathlib
 from itertools import groupby
 from complex_vessel_storage import Storage
+from complex_pair import PairComparison
 import audit_complex_periodic as base
 import audit_complex_continuation as cont
 
@@ -130,6 +131,7 @@ def audit(manifest,raw,continuation):
         need(all(first[side][k]==phases[side][0][k] for k in l['states']),'initial state not linked')
     need(first[0]==first[1],'initial full/reduced state differs')
     vessels=[Storage(l,x) for x in first]
+    pair=PairComparison(l,t)
     def key(x):return cont.integer(x['phase']),cont.integer(x['window'])
     portgroups=iter(groupby(cont.records(raw['ports.csv'],cont.PORT_HEADER),key))
     domaingroups=iter(groupby(cont.records(raw['domains.csv'],cont.DOMAIN_HEADER),key))
@@ -165,6 +167,7 @@ def audit(manifest,raw,continuation):
                     W=p*v;lumped_work[side]+=W
                 work[side][port]=W
         need(all(set(x)==set(l['incidence']) for x in exchange),'incomplete pressure/volume evidence')
+        pair.add(k,t0,t1,current,pressure,exchange)
         volume_ledger={}
         for r in dg[1]:
             i=cont.integer(r['domain'])
@@ -226,7 +229,8 @@ def audit(manifest,raw,continuation):
         storage[s]=report
     need(all(maxima[k]<=v for k,v in LIMITS.items()),'BE energy/pressure-work limits: '+str(maxima))
     need(all(physical_max[k]<=v for k,v in base.LIMITS.items()),'per-window physical laws: '+str(physical_max))
-    return dict(schema=1,status='pass',vessel_storage=storage,scope='actual every-window 1D storage, 0D backward-Euler energy and coupled held-pressure work; no complete FV discrete energy or clinical qualification',
+    return dict(schema=1,status='pass',vessel_storage=storage,
+                paired_windows=pair.report(count,base.N,q['end_s']),scope='actual every-window 1D storage, 0D backward-Euler energy and coupled held-pressure work; no complete FV discrete energy or clinical qualification',
                 accepted_windows=count,manifest_sha256=base.sha(manifest),continuation_receipt_sha256=base.sha(continuation),
                 limits=LIMITS,maxima=maxima,physical_maxima=physical_max,
                 domain_totals={s:totals[i] for i,s in enumerate(SIDES)},
