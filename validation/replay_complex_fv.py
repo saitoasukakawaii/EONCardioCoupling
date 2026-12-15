@@ -10,6 +10,7 @@ from itertools import groupby, islice
 import audit_complex_continuation as cont
 import audit_complex_energy as be
 import audit_complex_fv as fv
+import complex_vessel_balance as balance
 import audit_complex_periodic as base
 from audit_complex_continuation import integer, number, need
 from complex_pair import compare_records
@@ -100,7 +101,8 @@ def audit(directory, layout, states, ports, phases):
             result,maxima,physics = fv.reconcile(layout,part,block(cells,'cells.csv',29,n),
                                                  block(faces,'faces.csv',14,n),ports,p,offset)
             summaries.append(dict(phase=p,windows=n,maxima=maxima,physics=physics,
-                                  totals={s:result[s]['totals'] for s in be.SIDES}))
+                                  totals={s:result[s]['totals'] for s in be.SIDES},
+                                  vessels={s:result[s]['vessel_budgets'] for s in be.SIDES}))
             offset += n
         need(not cells.read(1) and not faces.read(1),'extra replay rows')
     need(len(summaries)==phases and offset==len(states)-1,'missing phase')
@@ -111,7 +113,9 @@ def audit(directory, layout, states, ports, phases):
         need(t['absolute_fv_residual_j']<=fv.y.LIMITS['fv_contraction_l1_j'] and
              t['absolute_coupled_residual_j']<=be.LIMITS['cumulative_0d_balance_j'],'aggregate energy residual')
         totals[side] = t
-    return dict(windows=offset,phases=summaries,totals=totals)
+    budgets = {s:{name:balance.combine(name,[r['vessels'][s][name] for r in summaries],offset)
+                  for name in base.CELLS} for s in be.SIDES}
+    return dict(windows=offset,phases=summaries,totals=totals,vessel_budgets=budgets)
 
 
 def run(root, target, short, prepare):
@@ -142,11 +146,14 @@ def run(root, target, short, prepare):
         for name in ('cells.csv','faces.csv'):
             need(digest(target/name)==prior['input_sha256'][name], 'live and replayed flux bytes differ: '+name)
         for s in be.SIDES:
+            need(receipt['vessel_budgets'][s]==prior['trajectories'][s]['vessel_budgets'],
+                 'live and replayed vessel budgets differ')
             for key,value in receipt['totals'][s].items():
                 need(math.isclose(value,prior['trajectories'][s]['totals'][key],abs_tol=1e-12,rel_tol=1e-9),
                      'live and replayed short ledger disagree: '+key)
     else:
         for side,t in receipt['totals'].items():
+            balance.verify(receipt['vessel_budgets'][side],e['vessel_storage'][side]['vessels'],t)
             need(abs(t['storage_j']-e['vessel_storage'][side]['storage_delta_j'])<=be.LIMITS['storage_telescoping_j']
                  and abs(t['external_pressure_j']-e['native_fv_pressure_work_j'][side])<=be.LIMITS['interface_l1_j'],
                  'whole-beat storage or work mismatch')
@@ -171,3 +178,4 @@ if __name__=='__main__':
     parser.add_argument('--prepare',action='store_true')
     args = parser.parse_args()
     run(args.root,args.target,args.short,args.prepare)
+

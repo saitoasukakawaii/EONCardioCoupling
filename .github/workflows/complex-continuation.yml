@@ -11,6 +11,8 @@ on:
       - 'validation/audit_complex_energy.py'
       - 'validation/complex_pair.py'
       - 'validation/test_complex_pair.py'
+      - 'validation/complex_vessel_balance.py'
+      - 'validation/test_complex_vessel_balance.py'
       - 'validation/complex_vessel_storage.py'
       - 'validation/test_complex_vessel_storage.py'
       - 'tools/fv_energy_math.py'
@@ -214,6 +216,7 @@ jobs:
           python3 tools/multiscale_graph.py evidence/coarse-graph.eon --out evidence/manifest.json
           python3 -m py_compile validation/audit_complex_fv.py
           python3 validation/audit_native_fv_junction.py --self-test
+          python3 validation/test_complex_vessel_balance.py
       - run: bash tools/ci/install_ubuntu_packages.sh gfortran libeigen3-dev libfftw3-dev libyaml-cpp-dev libjsoncpp-dev pkg-config
       - name: Build only the new short native target
         run: |
@@ -312,3 +315,4 @@ jobs:
           name: native-complex-whole-beat-fv
           path: evidence/
           if-no-files-found: warn
+
