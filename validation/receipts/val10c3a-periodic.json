@@ -1,0 +1,165 @@
+{
+  "archive_sha256": "cd390a11c49c84c98735fdd4814dd37119b5a5195b14e1fa9687b9e6224caa62",
+  "artifact_id": 16849409030,
+  "head_sha": "b5368531d3f5cb5c5e1304f4eae9d7e8bdaa5e02",
+  "member_sha256": {
+    "cardio0d-sha.txt": "f0024622d8a9c91d5daadb13531306a19f787b85a3cb5f87687b473363666256",
+    "cardio1d-sha.txt": "698299d5cd340a8f41173a37931422aeabf7f9654f2ff69e961addeecb84139e",
+    "coupling-sha.txt": "e4b4e4342e236187dd3941c608e9a725f43303a06b57c272a892b71849c53a2c",
+    "manifest.json": "5cee6bd5d35c3527b4653e9647d2267b31321546c4f517be05fe6e5c1afb8517",
+    "overlay-sha256.txt": "69240b4d09ee655befc911471995150c08ae00e9576f713ab73cadaad2ac0522",
+    "qualification.json": "80c4cd80bd8ec575bc2a8ef4d4fe1cc89749d5b2bebaca742f137e208aff581c",
+    "raw/full-converged.chk": "944425af2c06d8ce4e3480ca9ef17b3ef2daf79e232b2f3146e5455c31545d5a",
+    "raw/full-start.chk": "b501d1174641301583fbee7b381a7012be088b36e9a9ea2b7f6c4a9e21a7f3d0",
+    "raw/full/beats.csv": "e4b4af05bd49a9cea5ff492b7007288e8cb1b12b8d6dcf0fe5f367aecbd2ade1",
+    "raw/full/history.csv": "fe68bddef39169aea84d0b2363e68b3419a8a66963bd4482bd697aa093784e63",
+    "raw/preparation/beats.csv": "b3def1e81b42ad53b6608af956419a23df8b252cfae7971886135da6b95651bc",
+    "raw/preparation/history.csv": "315b526302a9bb23e3834755afb99137527d4440327a461f8bde9e3e12f80aad"
+  },
+  "periodic_qualification": {
+    "fault_injections_rejected": 6,
+    "full_field": {
+      "accepted_steps": 21440,
+      "comparisons": [
+        2.5808082286053393,
+        0.20847908161429116,
+        0.139285387816123
+      ],
+      "cycles": 4,
+      "maxima": {
+        "branch_flow_m3_s": 5.827586677109586e-19,
+        "domain_bin_m3": 1.2094980529625095e-17,
+        "external_m3": 0.0,
+        "global_m3": 1.494030593685025e-16,
+        "junction_bin_mean_m3_s": 5.183841637196318e-19,
+        "massless_volume_m3": 0.0,
+        "native_volume_m3": 1.6940658945086007e-21,
+        "node_pressure_pa": 3.637978807091713e-12,
+        "port_pressure_pa": 1.8189894035458565e-12
+      },
+      "rejected_steps": 0,
+      "stable_cycles": 2,
+      "transport_errors_m3": {
+        "LV": 1.4467231217532312e-10,
+        "RV": 3.5053937798857075e-09,
+        "pulmonary_distal": 2.3725381712788325e-09,
+        "pulmonary_out": 2.3899298127573e-09,
+        "pulmonary_return": 1.4223444593140463e-09,
+        "pulmonary_venous_in": 1.436771061808184e-09,
+        "regional_in": 3.5844791253290906e-12,
+        "regional_return": 3.534627737262965e-09
+      },
+      "transport_limit_m3": 3.389606018814341e-07,
+      "transport_m3": {
+        "pulmonary_distal": 2.7789747838115535e-05,
+        "pulmonary_out": 2.7789730446474056e-05,
+        "pulmonary_return": 2.77906980318275e-05,
+        "pulmonary_venous_in": 2.7790683605225005e-05,
+        "region1_in": 1.7738947779282044e-05,
+        "region1_return": 1.7736720524378887e-05,
+        "region2_in": 1.0053169012525644e-05,
+        "region2_return": 1.0051865224170661e-05,
+        "systemic_out": 2.7792120376286813e-05
+      },
+      "ventricular_excursion_m3": {
+        "LV": 2.779226504859899e-05,
+        "RV": 2.7788614982506928e-05
+      }
+    },
+    "input_sha256": {
+      "full-converged.chk": "944425af2c06d8ce4e3480ca9ef17b3ef2daf79e232b2f3146e5455c31545d5a",
+      "full-start.chk": "b501d1174641301583fbee7b381a7012be088b36e9a9ea2b7f6c4a9e21a7f3d0",
+      "full/beats.csv": "e4b4af05bd49a9cea5ff492b7007288e8cb1b12b8d6dcf0fe5f367aecbd2ade1",
+      "full/history.csv": "fe68bddef39169aea84d0b2363e68b3419a8a66963bd4482bd697aa093784e63",
+      "preparation/beats.csv": "b3def1e81b42ad53b6608af956419a23df8b252cfae7971886135da6b95651bc",
+      "preparation/history.csv": "315b526302a9bb23e3834755afb99137527d4440327a461f8bde9e3e12f80aad"
+    },
+    "limits": {
+      "branch_flow_m3_s": 1e-13,
+      "domain_bin_m3": 1e-11,
+      "external_m3": 0.0,
+      "global_m3": 1e-09,
+      "junction_bin_mean_m3_s": 1e-10,
+      "massless_volume_m3": 1e-15,
+      "native_volume_m3": 2e-15,
+      "node_pressure_pa": 1.3332238741500002e-06,
+      "port_pressure_pa": 1.3332238741500002e-06
+    },
+    "manifest_sha256": "5cee6bd5d35c3527b4653e9647d2267b31321546c4f517be05fe6e5c1afb8517",
+    "period_s": 0.8,
+    "phase_bins": 40,
+    "preparation": {
+      "accepted_steps": 25000,
+      "comparisons": [
+        1796.609742799619,
+        636.2656240680782,
+        639.2905914827465,
+        540.305873938306,
+        317.95017103757436,
+        209.04295564861462,
+        141.9578863553552,
+        95.83298670270001,
+        64.0135970896363,
+        41.95565311621562,
+        28.044474713448235,
+        18.6052967618712,
+        13.730841099781435,
+        11.118680012792668,
+        8.585538313177771,
+        6.3551773714369295,
+        4.502700945339284,
+        3.252079208523674,
+        2.590271785729195,
+        1.9749680715550921,
+        1.4465402447705458,
+        1.0181515896361857,
+        0.7058169093493084,
+        0.5229511799936387
+      ],
+      "cycles": 25,
+      "maxima": {
+        "branch_flow_m3_s": 4.0657581468206416e-19,
+        "domain_bin_m3": 9.325224854237682e-17,
+        "external_m3": 0.0,
+        "global_m3": 1.1035009711557464e-15,
+        "junction_bin_mean_m3_s": 1.1206775287766427e-18,
+        "massless_volume_m3": 0.0,
+        "native_volume_m3": 1.6940658945086007e-21,
+        "node_pressure_pa": 5.4569682106375694e-12,
+        "port_pressure_pa": 1.8189894035458565e-12
+      },
+      "rejected_steps": 0,
+      "stable_cycles": 2,
+      "transport_errors_m3": {
+        "LV": 2.185564377073972e-09,
+        "RV": 8.206302389915919e-09,
+        "pulmonary_distal": 4.414147376415598e-09,
+        "pulmonary_out": 4.4704973355484386e-09,
+        "pulmonary_return": 1.5297893152879671e-09,
+        "pulmonary_venous_in": 1.5699842419529249e-09,
+        "regional_in": 2.5288091329885975e-11,
+        "regional_return": 1.0813968043725346e-08
+      },
+      "transport_limit_m3": 3.389748811762756e-07,
+      "transport_m3": {
+        "pulmonary_distal": 2.7790562087878707e-05,
+        "pulmonary_out": 2.7790505737919574e-05,
+        "pulmonary_return": 2.7793446445939834e-05,
+        "pulmonary_venous_in": 2.779340625101317e-05,
+        "region1_in": 1.774102973447578e-05,
+        "region1_return": 1.7733399628215917e-05,
+        "region2_in": 1.0053921212688009e-05,
+        "region2_return": 1.0050762638995482e-05,
+        "systemic_out": 2.7794976235255122e-05
+      },
+      "ventricular_excursion_m3": {
+        "LV": 2.7797161799632196e-05,
+        "RV": 2.7786769932865206e-05
+      }
+    },
+    "schema": 1,
+    "scope": "29-cell seven-vessel sampled full-field periodic orbit; no full/reduced whole-beat equivalence, independent native substep, restart or energy qualification",
+    "status": "pass"
+  },
+  "run_id": 49450674242
+}
