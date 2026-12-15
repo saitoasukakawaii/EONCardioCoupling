@@ -4,6 +4,7 @@
 #include <cmath>
 #include <iostream>
 #include <sstream>
+#include <limits>
 using namespace eon::cardio::coupling;
 void req(bool b,const char* s){if(!b)throw std::runtime_error(s);}
 void near(double a,double b,double t,const char* s){req(std::isfinite(a)&&std::abs(a-b)<=t,s);}
@@ -39,6 +40,54 @@ void adaptive(){auto a=rc();AdaptiveOptions tol;tol.pressure_abs_pa=.01;tol.pres
     auto r=a.step_adaptive(.2,1e-5,{},tol);req(r.rejected_steps>0&&r.estimated_interface_error<=1&&r.end_s<.2,"adaptive reduction");
     auto b=rc();b.step(r.end_s/2);b.step(r.end_s-b.time_s());near(a.pressure_pa()[0],b.pressure_pa()[0],0,"accepted half path");
 }
+// Midpoint flow reverses at t=.5. Both half steps satisfy relative
+// balance, but a small same-sign defect survives their cancellation.
+class ReversingPort final:public Model {
+    bool second_;
+public:
+    int advances=0;
+    explicit ReversingPort(bool second):second_(second){}
+    std::size_t port_count()const noexcept override{return 1;}
+    std::unique_ptr<Model> clone()const override{return std::make_unique<ReversingPort>(*this);}
+    Vector advance(double t,double h,const Vector&)override{
+        ++advances;
+        const double q=4e-4*(.5-t-.5*h);
+        return {h*(second_ ? -q+1e-6*std::abs(q) : q)};
+    }
+};
+void adaptive_balance(){
+    std::vector<std::unique_ptr<Model>> models;
+    models.push_back(std::make_unique<ReversingPort>(false));
+    models.push_back(std::make_unique<ReversingPort>(true));
+    Coupler c(std::move(models),{{"reversal",{{0,0},{1,0}},10000.}});
+    Options o;o.abs_flow_tol=1e-12;o.rel_flow_tol=1e-6;
+    AdaptiveOptions a;a.volume_abs_m3=1e-9;a.volume_rel=0;
+    bool rejected=false;
+    try{c.step_adaptive(1.,1.,o,a);}
+    catch(const TrialFailure& e){rejected=std::string(e.what()).find("reversal")!=std::string::npos;}
+    req(rejected,"accepted unbalanced aggregate after reversal");
+    req(c.time_s()==0.&&c.pressure_pa()[0]==10000.&&
+        dynamic_cast<const ReversingPort&>(c.model(0)).advances==0,"failed aggregate mutated state");
+    const auto r=c.step_adaptive(1.,.5,o,a);
+    req(r.rejected_steps==1&&r.end_s==.5&&c.time_s()==.5&&
+        dynamic_cast<const ReversingPort&>(c.model(1)).advances==2,"adaptive balance retry");
+    const double x=r.inward_volume_m3[0][0],y=r.inward_volume_m3[1][0];
+    near(r.junction_volume_residual_m3[0],x+y,0.,"committed port sum");
+    req(std::abs(x+y)<=.5*o.abs_flow_tol+o.rel_flow_tol*(std::abs(x)+std::abs(y)),
+        "retried aggregate outside tolerance");
+    // An overflowed normalization scale must not make the estimate look zero.
+    a.pressure_rel=std::numeric_limits<double>::max();
+    rejected=false;
+    try{c.step_adaptive(.25,.25,o,a);}
+    catch(const TrialFailure& e){rejected=std::string(e.what())=="Nonfinite adaptive estimate";}
+    req(rejected&&c.time_s()==.5&&dynamic_cast<const ReversingPort&>(c.model(1)).advances==2,
+        "nonfinite scale advanced adaptive state");
+    rejected=false;
+    const double tiny=std::nextafter(.5,1.)-.5;
+    try{c.step_adaptive(tiny,tiny,o,{});}
+    catch(const TrialFailure& e){rejected=std::string(e.what())=="Unrepresentable adaptive half step";}
+    req(rejected&&c.time_s()==.5,"collapsed adaptive midpoint advanced state");
+}
 class Mock final:public DomainBackend{
 public: std::unique_ptr<DomainBackend> clone()const override{return std::make_unique<Mock>(*this);}NativeExchange advance(double,double h,const PressureWaveform& p)override{++calls;Vector q{h*p.end_pa[0]/1e8,h*p.end_pa[1]/1e8};return {q,Vector{p.end_pa[0]*q[0],p.end_pa[1]*q[1]}};}int calls=0;};
 void adapter(){DomainAdapter a(std::make_unique<Mock>(),{{"proximal",1},{"distal",-1}});auto q=a.advance(0,.01,{10000,5000});near(q[0],1e-6,1e-20,"proximal sign");near(q[1],-5e-7,1e-20,"distal sign");near(a.last_exchange().pressure_work_j->at(1),-.0025,1e-17,"native work sign");auto traction=pressure_traction(5000,{0,1,0});near(traction[1],-5000,0,"outward pressure traction");}
@@ -53,4 +102,4 @@ void serial_backend(){
     req(refused&&c.time_s()==0.,"collective/thread-affine model must reject async dispatch");
     o.parallel_models=1;c.step(.01,o);req(c.time_s()==.01,"serial backend still usable");
 }
-int main()try{waveform();sparse();restart();adaptive();adapter();serial_backend();std::cout<<"6 extended test groups passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+int main()try{waveform();sparse();restart();adaptive();adaptive_balance();adapter();serial_backend();std::cout<<"7 extended test groups passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
