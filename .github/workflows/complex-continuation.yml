@@ -12,6 +12,7 @@ on:
       - 'validation/complex_pair.py'
       - 'validation/test_complex_pair.py'
       - 'validation/complex_vessel_balance.py'
+      - 'validation/check_vessel_roundoff.py'
       - 'validation/test_complex_vessel_balance.py'
       - 'validation/complex_vessel_storage.py'
       - 'validation/test_complex_vessel_storage.py'
@@ -232,6 +233,7 @@ jobs:
           tail -n 80 evidence/solver.log
           test "$rc" -eq 0
       - run: python3 validation/audit_complex_fv.py evidence/manifest.json evidence/raw evidence/qualification.json
+      - run: python3 validation/check_vessel_roundoff.py evidence
       - name: Compare restored offline native replay with the live short observer
         run: |
           python3 validation/replay_complex_fv.py evidence short.txt --short --prepare

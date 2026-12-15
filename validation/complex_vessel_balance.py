@@ -28,11 +28,15 @@ def window(key, v, faces, old, new, dt, terms, phase, local):
     after = endpoint(new,i,name,v)
     inlet = dt*faces[key+('in',)]['q']
     outlet = dt*faces[key+('out',)]['q']
-    residual = check_mass(name,after-before,inlet-outlet,
+    # Subtract paired areas before integration. The absolute vessel volume
+    # can exceed the change during a window by many orders of magnitude.
+    keys = (f'd{i}/{name}/{j}/a' for j in range(v['M']))
+    delta = (v['L']/v['M'])*math.fsum(new[x]-old[x] for x in keys)
+    residual = check_mass(name,delta,inlet-outlet,
                           f'{side} phase {phase} window {local}')
     return dict(windows=1, start_m3=before, end_m3=after,
                 peak=dict(absolute_m3=abs(residual),phase=phase,window=local,global_window=k),
-                sums=dict(inlet_m3=inlet,outlet_m3=outlet,
+                sums=dict(inlet_m3=inlet,outlet_m3=outlet,signed_volume_residual_m3=residual,
                           inlet_reverse_m3=max(-inlet,0.),outlet_reverse_m3=max(-outlet,0.),
                           absolute_volume_residual_m3=abs(residual),
                           absolute_energy_residual_j=abs(terms['residual_j']),**terms))
@@ -45,8 +49,10 @@ def combine(name, blocks, expected):
         need(a['end_m3']==b['start_m3'],name+' discontinuous inventory')
     totals = {term:math.fsum(b['sums'][term] for b in blocks) for term in blocks[0]['sums']}
     start,end = blocks[0]['start_m3'],blocks[-1]['end_m3']
-    residual = check_mass(name,end-start,totals['inlet_m3']-totals['outlet_m3'],'cumulative')
+    residual = check_mass(name,totals['signed_volume_residual_m3'],0.,'cumulative')
+    endpoint_error = check_mass(name,end-start,totals['inlet_m3']-totals['outlet_m3'],'endpoints')
     return dict(windows=expected,start_m3=start,end_m3=end,volume_residual_m3=residual,
+                endpoint_residual_m3=endpoint_error,
                 peak=max((b['peak'] for b in blocks),key=lambda p:p['absolute_m3']),sums=totals)
 
 

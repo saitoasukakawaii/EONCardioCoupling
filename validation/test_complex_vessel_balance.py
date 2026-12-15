@@ -26,6 +26,15 @@ class TestBalance(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'aorta: local volume'):
                 row(1,1.,1.,sign*2*b.VOLUME,0.)
 
+    def test_small_change_on_large_inventory(self):
+        key = (1,'full',5,'aorta')
+        faces = {key+('in',):dict(q=1.),key+('out',):dict(q=0.)}
+        old = {'d5/aorta/0/a':1.e16,'d5/aorta/1/a':1.}
+        new = dict(old,**{'d5/aorta/1/a':2.})
+        # The rounded sums differ by two, but the area change is one.
+        r = b.window(key,dict(L=2.,M=2),faces,old,new,1.,dict(residual_j=0.),1,1)
+        self.assertEqual(r['peak']['absolute_m3'],0.)
+
     def test_cumulative_drift(self):
         rows = [row(i,1.,1.,.6*b.VOLUME,0.) for i in (1,2)]
         with self.assertRaisesRegex(ValueError,'cumulative'):

@@ -4,9 +4,12 @@ The paired FV audit reports separate volume and energy budgets for each
 of the seven vessels. All volumes are in m³ and energy terms in joules.
 A vessel's start and end inventory use the accepted area fields and the
 registered uniform cell length. Signed axial flow is positive from the
-start node to the terminal node. The volume residual equals inventory
-change minus the time integral of inlet flow minus outlet flow, including
-internal junction faces. Reverse inlet and outlet volumes are positive
+start node to the terminal node. Compute each window residual as
+ΔV − Δt (Qin − Qout), including internal junction faces. Integrate
+cellwise area differences before summing to reduce cancellation.
+The cumulative residual sums the signed window errors. A separate
+endpoint residual checks final minus initial inventory against integrated
+net flow. Reverse inlet and outlet volumes are positive
 magnitudes accumulated only during negative axial flow.
 
 Each accepted window and each contiguous block, including the complete
@@ -26,3 +29,9 @@ in domain 5. The control requires failure specifically at the local
 volume check. Run the focused controls using
 `python3 validation/test_complex_vessel_balance.py` with the #90 audit
 module available as in the diagnostic workflow.
+
+The short CI run also recomputes inventories using 50-digit arithmetic on
+the parsed binary64 inputs. This independent check compares the signed,
+absolute, peak and reverse transport summaries with a 32-ulp roundoff
+allowance based on local transport and cell changes. This numerical
+precision check is separate from the physical volume tolerance.
