@@ -103,6 +103,53 @@ int main()try{
     auto retried=make(.006);const auto rr=run_full_field_periodic(retried,one_p,observe,o);
     require(lr.rejected_steps==0&&rr.rejected_steps>0&&lr.accepted_steps>=20&&
         limited.time_s()==.2&&retried.time_s()==.2,"full-field step limiter and retry");
+    // Recover phase means from actual accepted steps. Each nominal window
+    // is split by the step cap or by retries, without changing the indices.
+    for(bool cap:{false,true}){
+        auto traced=make(.006);
+        auto options=one_p;options.phases=10;
+        Matrix volumes(options.phases,Vector(2,0.));
+        Vector durations(options.phases,0.);
+        double clock=0.;
+        std::size_t calls=0,rejections=0;
+        FullFieldPeriodicStepLimit limit;
+        const std::size_t splits=cap?3:2;
+        if(cap)limit=[](const FullFieldCoupler&){return .004;};
+        const auto trace=run_full_field_periodic(traced,options,observe,o,limit,{},
+            [&](const FullFieldCoupler& trial,const FullFieldReport& step,
+                std::size_t beat,std::size_t phase,std::size_t window){
+                require(beat==1&&phase==calls/(2*splits)+1&&window==(calls/splits)%2+1,"accepted step indices");
+                require(step.start_s==clock&&step.end_s==trial.time_s()&&step.end_s>clock&&
+                        trial.pressure_pa()==step.pressure_pa&&traced.time_s()==0.,"provisional step clock");
+                for(std::size_t m=0;m<2;++m)
+                    volumes.at(phase-1)[m]+=step.inward_volume_m3.at(m).at(0);
+                durations.at(phase-1)+=step.end_s-clock;
+                clock=step.end_s;++calls;rejections+=step.rejected_steps;
+            });
+        require(calls==20*splits&&calls==trace.accepted_steps&&rejections==trace.rejected_steps&&
+                (cap?rejections==0:rejections>0)&&clock==traced.time_s(),"accepted callback counts");
+        for(std::size_t j=0;j<options.phases;++j)
+            for(std::size_t m=0;m<2;++m)
+                require(std::abs(volumes[j][m]/durations[j]-trace.last_cycle[j][1+m])<1e-16,
+                        "accepted volume reconstruction");
+    }
+    auto interrupted=make();refused=false;
+    std::size_t commits=0;
+    try{run_full_field_periodic(interrupted,p,observe,o,{},[&](const PeriodicReport&){++commits;},
+        [](const FullFieldCoupler&,const FullFieldReport&,std::size_t beat,std::size_t phase,std::size_t){
+            if(beat==2&&phase==3)throw TrialFailure("window observer fault");
+        });}catch(const TrialFailure& e){refused=std::string(e.what())=="window observer fault";}
+    require(refused&&commits==1&&interrupted.time_s()==one.time_s()&&
+            interrupted.pressure_pa()==one.pressure_pa()&&observe(interrupted)==observe(one),
+            "window observer rollback to last committed beat");
+
+    auto blocked=make(.001);auto blocked_p=one_p;blocked_p.min_step_s=.009;
+    refused=false;
+    try{run_full_field_periodic(blocked,blocked_p,observe,o);}
+    catch(const TrialFailure& e){
+        refused=std::string(e.what()).find("Full-field periodic beat 1 phase 1 subwindow 1")==0;
+    }
+    require(refused&&blocked.time_s()==0.,"step failure context and rollback");
     auto invalid=make();refused=false;
     try{run_full_field_periodic(invalid,p,observe,o,[](const FullFieldCoupler& z){
         return z.time_s()>.1?std::numeric_limits<double>::quiet_NaN():.006;
