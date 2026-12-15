@@ -72,7 +72,9 @@ def expand_networks(doc):
         c=p["config"]
         require(set(c)<= {"project_name","blood","solver","network"},"unsupported native network configuration field")
         blood=c.get("blood",{});solver=c.get("solver",{})
-        require(isinstance(blood,dict) and set(blood)<= {"rho","mu","sigma"} and isinstance(solver,dict) and set(solver)<= {"Period","Ccfl"},"unsupported native solver or blood field")
+        require(isinstance(blood,dict) and set(blood)<= {"rho","mu","sigma"} and isinstance(solver,dict) and set(solver)<= {"Period","Ccfl","couplingConservativeJunctions"},"unsupported native solver or blood field")
+        require(solver.get("couplingConservativeJunctions") is True,
+                "Network1D requires explicit solver.couplingConservativeJunctions=true; review and migrate legacy junction settings before import")
         for key in ("rho","mu"):
             require(math.isclose(number(blood.get(key,settings[key]),key,True),settings[key],rel_tol=1e-12),"imported "+key+" differs from graph settings")
         require(number(blood.get("sigma",.5),"sigma")==.5,"import supports sigma=.5")
@@ -302,7 +304,8 @@ def compile_graph(doc):
             for native,j in sorted(terminals):
                 jp[j].append({"model":k,"port":len(ports)});ports.append(native)
             cfg={"blood":{"rho":settings["rho"],"mu":settings["mu"],"sigma":.5},
-                 "solver":{"Period":60/settings["hr"],"Ccfl":settings["cfl"]},"network":network}
+                 "solver":{"Period":60/settings["hr"],"Ccfl":settings["cfl"],
+                           "couplingConservativeJunctions":True},"network":network}
             compiled.append({"dimension":d,"config":cfg,"ports":ports})
     if "periodic" in settings:
         raw=settings["periodic"]

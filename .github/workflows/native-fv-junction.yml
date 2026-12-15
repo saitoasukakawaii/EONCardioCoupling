@@ -1,0 +1,65 @@
+name: Native internal-junction FV energy ledger
+on:
+  pull_request:
+    paths:
+      - 'patches/cardio1d-fv-ledger-junction-2515d1f1.patch'
+      - 'tests/native_fv_junction/**'
+      - 'validation/audit_native_fv_junction.py'
+      - '.github/workflows/native-fv-junction.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fv-junction:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONCardio1D
+          ref: 2515d1f1d9487499c12ac8f14ae8bebbd9868ba6
+          path: upstream-cardio1d
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONCardio0D
+          ref: 01d285332ca03dda19558f3aeb7b230e3ce13f57
+          path: upstream-cardio0d
+          persist-credentials: false
+      - name: Register pins and apply diagnostic-only overlays
+        run: |
+          mkdir evidence
+          git rev-parse HEAD > evidence/coupling-sha.txt
+          git -C upstream-cardio1d rev-parse HEAD > evidence/cardio1d-sha.txt
+          git -C upstream-cardio0d rev-parse HEAD > evidence/cardio0d-sha.txt
+          for p in cardio1d-state-2515d1f1.patch cardio1d-fv-ledger-2515d1f1.patch cardio1d-fv-ledger-multivessel-2515d1f1.patch cardio1d-fv-ledger-junction-2515d1f1.patch; do
+            sha256sum "patches/$p" >> evidence/overlays-sha256.txt
+            git -C upstream-cardio1d apply --check "$PWD/patches/$p"
+            git -C upstream-cardio1d apply "$PWD/patches/$p"
+          done
+          python3 -m py_compile validation/audit_native_fv_junction.py
+          python3 validation/audit_native_fv_junction.py --self-test
+      - run: bash tools/ci/install_ubuntu_packages.sh gfortran libeigen3-dev libfftw3-dev libyaml-cpp-dev libjsoncpp-dev pkg-config
+      - name: Build only the new short native target
+        run: |
+          cmake -S tests/native_fv_junction -B build-junction -DCMAKE_BUILD_TYPE=Release -DEON_CARDIO1D_SOURCE_DIR="$PWD/upstream-cardio1d" -DEON_CARDIO0D_SOURCE_DIR="$PWD/upstream-cardio0d" -DEON_CARDIO0D_NUMERIC_ONLY=ON -DHREATS_NATIVE=OFF -DHREATS_STRICT_FP=ON -DUSE_OpenMP=OFF -DUSE_TRANSPORT=OFF -DEONCARDIO1D_ALLOW_FETCH_DEPS=OFF
+          cmake --build build-junction --target test_native_fv_junction --parallel 2
+          sha256sum build-junction/test_native_fv_junction > evidence/executable-sha256.txt
+      - name: New 16-window native full-field bifurcation and observed/ordinary parity
+        run: |
+          set +e
+          timeout 180s build-junction/test_native_fv_junction evidence/raw > evidence/solver.log 2>&1
+          rc=$?
+          printf '%s\n' "$rc" > evidence/solver.exit
+          tail -n 80 evidence/solver.log
+          test "$rc" -eq 0
+      - run: python3 validation/audit_native_fv_junction.py evidence/raw evidence/qualification.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-fv-junction-energy-evidence
+          path: evidence/
+          if-no-files-found: warn

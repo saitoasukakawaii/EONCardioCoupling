@@ -10,6 +10,7 @@ on:
       - 'validation/audit_complex_fv.py'
       - 'validation/test_native_complex_continuation.cpp'
       - 'validation/audit_complex_continuation.py'
+      - 'validation/receipts/val10c3a-periodic.json'
       - 'validation/audit_complex_energy.py'
       - 'validation/complex_pair.py'
       - 'validation/test_complex_pair.py'
@@ -117,6 +118,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > source.zip
           python3 validation/audit_complex_continuation.py --extract-seed source.zip --metadata source-artifact.json --seed seed
           sha256sum -c seed/overlay-sha256.txt
+          cp validation/receipts/val10c3a-periodic.json evidence/registered-periodic.json
           cp seed/manifest.json seed/qualification.json seed/archive-identity.json seed/coupling-sha.txt evidence/
           cp seed/raw/full-converged.chk evidence/source-converged.chk
           cp source-artifact.json evidence/

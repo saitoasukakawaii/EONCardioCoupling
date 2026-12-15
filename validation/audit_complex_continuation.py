@@ -36,6 +36,13 @@ def need(ok,msg):
 
 def sha(b):return hashlib.sha256(b).hexdigest()
 
+def accepted_source():
+    path=pathlib.Path(__file__).parent/'receipts'/'val10c3a-periodic.json'
+    source=base.strict_json(path.read_bytes())
+    need(source['run_id']==RUN and source['head_sha']==HEAD and
+         set(source['member_sha256'])==set(SEED_NAMES),'wrong periodic source registration')
+    return source
+
 def extract_seed(zip_path,metadata,destination):
     """Authenticate exact original workflow artifact, extract only bound files."""
     m=base.strict_json(metadata.read_bytes())
@@ -45,7 +52,9 @@ def extract_seed(zip_path,metadata,destination):
     digest=m['digest'];need(isinstance(digest,str) and digest.startswith('sha256:'),
                             'missing provider artifact digest')
     with zip_path.open('rb') as f: actual=hashlib.file_digest(f,'sha256').hexdigest()
-    need(digest=='sha256:'+actual,'source artifact digest mismatch')
+    source=accepted_source()
+    need(m['id']==source['artifact_id'] and actual==source['archive_sha256'] and
+         digest=='sha256:'+actual,'source artifact identity or digest mismatch')
     need(not destination.exists() and not destination.is_symlink(),'new seed directory required')
     with zipfile.ZipFile(zip_path) as z:
         entries=z.infolist()
@@ -68,7 +77,11 @@ def extract_seed(zip_path,metadata,destination):
     print('qualified original source bytes and every bound member verified')
 
 def validate_seed(seed):
+    source=accepted_source()
+    need({k:sha(seed[k]) for k in SEED_NAMES}==source['member_sha256'],
+         'accepted periodic member changed')
     q=base.strict_json(seed['qualification.json'])
+    need(q==source['periodic_qualification'],'registered periodic receipt mismatch')
     need(q['schema']==1 and q['status']=='pass' and q['phase_bins']==base.N and q['period_s']==base.T
          and q['full_field']['stable_cycles']>=2 and q['fault_injections_rejected']==6,
          'source periodic orbit not independently qualified')
@@ -281,3 +294,4 @@ if __name__=='__main__':
         r=audit(seed,raw);r['fault_injections_rejected']=faults(seed,raw)
         with a.receipt.open('x',encoding='utf-8') as f:json.dump(r,f,sort_keys=True,indent=2,allow_nan=False);f.write('\n')
         print(json.dumps(r,sort_keys=True,indent=2,allow_nan=False))
+

@@ -36,7 +36,8 @@
           },
           "solver": {
             "Period": 0.8,
-            "Ccfl": 0.5
+            "Ccfl": 0.5,
+            "couplingConservativeJunctions": true
           },
           "network": [
             {

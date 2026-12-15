@@ -42,6 +42,8 @@ jobs:
       - run: cmake --build build --target eon-multiscale test_multiscale_storage --parallel 2
       - run: ctest --test-dir build -R '^coupling_multiscale_storage$' --output-on-failure
       - run: python3 tests/test_multiscale_gui_controls.py build/eon-multiscale
+      - name: Audit conservative and legacy internal junction budgets (short bifurcation)
+        run: python3 tests/test_multiscale_gui_conservative.py build/eon-multiscale conservative-junction-output
       - run: python3 tools/multiscale_graph.py examples/multiscale/artery.eon --out manifest.json
       - run: build/eon-multiscale manifest.json output
       - run: python3 tests/audit_multiscale_gui.py output
@@ -67,6 +69,7 @@ jobs:
           name: multiscale-native-evidence
           path: |
             manifest.json
+            conservative-junction-output/
             output/
             bifurcation.json
             bifurcation-output/
