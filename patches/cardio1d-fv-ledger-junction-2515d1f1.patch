@@ -101,8 +101,8 @@ diff --git a/CoupledNetwork.cpp b/CoupledNetwork.cpp
 +                    // The Euler boundary fluxes use these exact star states.
 +                    receipt.leftArea=a.A0Star;receipt.rightArea=a.AMStar;
 +                    receipt.leftFlow=a.Q0Star;receipt.rightFlow=a.QMStar;
-+                    receipt.leftPressure=a.getPressure(a.A0Star,a.A0Interface[0],a.betaInterface[0],a.Pext[0],a.Pdiastole);
-+                    receipt.rightPressure=a.getPressure(a.AMStar,a.A0Interface[n],a.betaInterface[n],a.Pext[n-1],a.Pdiastole);
++                    receipt.leftPressure=vessels.at(k)->getPressure(a.A0Star,a.A0Interface[0],a.betaInterface[0],a.Pext[0],a.Pdiastole);
++                    receipt.rightPressure=vessels.at(k)->getPressure(a.AMStar,a.A0Interface[n],a.betaInterface[n],a.Pext[n-1],a.Pdiastole);
 +                    if(!receipt.leftNode||!receipt.rightNode||
 +                       !std::isfinite(receipt.leftArea)||!std::isfinite(receipt.rightArea)||
 +                       receipt.leftArea<=0.||receipt.rightArea<=0.||
