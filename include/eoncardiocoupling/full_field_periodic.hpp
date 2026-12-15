@@ -1,4 +1,6 @@
 #pragma once
+#include <sstream>
+#include <iomanip>
 #include <eoncardiocoupling/full_field.hpp>
 #include <eoncardiocoupling/periodic.hpp>
 
@@ -10,6 +12,14 @@ namespace eon::cardio::coupling {
 using FullFieldPeriodicObserver=std::function<Vector(const FullFieldCoupler&)>;
 using FullFieldPeriodicStepLimit=std::function<double(const FullFieldCoupler&)>;
 
+// One notification per accepted step, never for rejected attempts. Indices
+// are one-based. Limiting or retry can split one nominal window, so use the
+// report start/end times to distinguish its steps. References are borrowed
+// only for the call. Buffer external observations until on_completed_beat:
+// throwing here rolls back the provisional beat, not external side effects.
+using FullFieldPeriodicWindowObserver=std::function<void(const FullFieldCoupler&,
+    const FullFieldReport&,std::size_t beat,std::size_t phase,std::size_t nominal_window)>;
+
 // A completed-beat callback runs AFTER the beat is committed. A failure of
 // that external callback does not roll back a successful numerical beat.
 // A failure in a trial, step limiter or state observer leaves c at its last
@@ -17,7 +27,8 @@ using FullFieldPeriodicStepLimit=std::function<double(const FullFieldCoupler&)>;
 inline PeriodicReport run_full_field_periodic(
     FullFieldCoupler& c,const PeriodicOptions& p,const FullFieldPeriodicObserver& observe,
     const FullFieldOptions& o={},const FullFieldPeriodicStepLimit& step_limit={},
-    const std::function<void(const PeriodicReport&)>& on_completed_beat={}){
+    const std::function<void(const PeriodicReport&)>& on_completed_beat={},
+    const FullFieldPeriodicWindowObserver& on_accepted_window={}){
     const auto positive=[](double x){return std::isfinite(x)&&x>0.;};
     const auto finite=[](const Vector& x){
         return std::all_of(x.begin(),x.end(),[](double v){return std::isfinite(v);});
@@ -72,7 +83,15 @@ inline PeriodicReport run_full_field_periodic(
                     }
                     if(!positive(h)||t+h<=t||t+h>stop)
                         throw TrialFailure("Unrepresentable full-field periodic step");
-                    const auto r=trial.step_with_retry(h,std::min(h,p.min_step_s),o);
+                    FullFieldReport r;
+                    try{r=trial.step_with_retry(h,std::min(h,p.min_step_s),o);}
+                    catch(const TrialFailure& e){
+                        std::ostringstream message;
+                        message<<"Full-field periodic beat "<<k+1<<" phase "<<j+1<<" subwindow "<<w+1
+                               <<std::setprecision(std::numeric_limits<double>::max_digits10)
+                               <<" t="<<t<<" dt="<<h<<": "<<e.what();
+                        throw TrialFailure(message.str());
+                    }
                     if(r.start_s!=t||!(r.end_s>t)||r.end_s>stop||trial.time_s()!=r.end_s)
                         throw TrialFailure("Invalid full-field periodic accepted clock");
                     ++steps;rejected+=r.rejected_steps;
@@ -86,6 +105,7 @@ inline PeriodicReport run_full_field_periodic(
                     if(shape!=layout||flat.size()!=volumes.size())
                         throw std::logic_error("Full-field periodic port layout changed");
                     for(std::size_t i=0;i<flat.size();++i)volumes[i]+=flat[i];
+                    if(on_accepted_window)on_accepted_window(trial,r,k+1,j+1,w+1);
                 }
             }
             Vector row=trial.pressure_pa();
