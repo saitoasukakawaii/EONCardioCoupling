@@ -4,7 +4,7 @@ namespace {
 constexpr int windows = 8;
 
 void observe(const auto& before, const auto& accepted, const auto& report,
-             const Layout& l, double h, int window, const char* side,
+             const Layout& l, int window, const char* side,
              std::ostream& cells, std::ostream& faces) {
     for(std::size_t i=0;i<l.dimensions.size();++i) {
         if(l.dimensions[i]!="1d") continue;
@@ -19,7 +19,9 @@ void observe(const auto& before, const auto& accepted, const auto& report,
             require(commands.size()==n+1,"unique native command");
         }
         const auto saved=net.checkpointCommitted();
-        const auto r=net.trialStepWithFvLedger(h,commands);
+        // Match the adapter's represented single native interval, including
+        // rounding at a nonzero origin, instead of the requested macro step.
+        const auto r=net.trialStepWithFvLedger(report.end_s-report.start_s,commands);
         require(r.startTime==report.start_s && r.endTime==report.end_s && r.substeps==1 &&
                 r.fvLedger.size()==l.cells[i].size(),"native FV observation coverage");
         for(std::size_t p=0;p<commands.size();++p) {
@@ -69,7 +71,7 @@ int main(int argc,char** argv)try {
         require(a.max_scaled_internal_residual<=fo.internal_tol,"full-field convergence");
         states.row(1,k,t+h,full,reduced,l);
         auto record=[&](const auto& prev,const auto& c,const auto& report,const char* side){
-            observe(prev,c,report,l,h,k,side,cells,faces);
+            observe(prev,c,report,l,k,side,cells,faces);
             for(std::size_t j=0;j<l.joints.size();++j)for(const auto& e:l.joints[j].ports){
                 ports<<k<<','<<side<<','<<e.model<<','<<e.port<<','<<report.pressure_pa[j]<<','
                      <<report.inward_volume_m3[e.model][e.port]<<',';

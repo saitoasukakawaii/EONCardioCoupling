@@ -35,6 +35,8 @@ python3 validation/replay_complex_fv.py retained replayed
 ```
 
 The short job independently compares eight live and restored windows and
-requires rejection of truncated input. Its receipt cannot stand in for a
+requires byte-identical cell and boundary records plus rejection of
+truncated input. Both observers use the difference between the accepted
+end and start clocks, matching the single native substep. Its receipt cannot stand in for a
 whole-beat pass. If only the offline job fails, rerun that failed job using
 the existing successful continuation artifact.

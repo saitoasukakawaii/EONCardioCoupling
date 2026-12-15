@@ -136,6 +136,10 @@ def run(root, target, short, prepare):
     if short:
         prior = base.strict_json((root/'qualification.json').read_bytes())
         need(prior['status']=='pass','short baseline did not pass')
+        for name in (*fv.HEADERS, 'accepted_states.csv'):
+            need(prior['input_sha256'][name]==digest(raw/name),'changed live evidence')
+        for name in ('cells.csv','faces.csv'):
+            need(digest(target/name)==prior['input_sha256'][name], 'live and replayed flux bytes differ: '+name)
         for s in be.SIDES:
             for key,value in receipt['totals'][s].items():
                 need(math.isclose(value,prior['trajectories'][s]['totals'][key],abs_tol=1e-12,rel_tol=1e-9),
