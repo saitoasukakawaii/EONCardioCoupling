@@ -414,16 +414,41 @@ StepReport Coupler::step_adaptive(double h,double min_h,const Options& o,const A
         throw std::invalid_argument("Invalid adaptive step controls");
     for(std::size_t k=0;;++k){
         try{
-            if(time_+h/2<=time_||time_+h/2>=time_+h)throw TrialFailure("Unrepresentable adaptive half step");
-            auto full=clone(),half=clone();auto r=full.step(h,o);auto f=half.step(h/2,o);
-            auto g=half.step(r.end_s-half.time_s(),o);double err=0;
-            auto compare=[&](double x,double y,double at,double rt){const double d=std::abs(x-y)/(at+rt*std::max(std::abs(x),std::abs(y)));if(!finite(d))throw TrialFailure("Nonfinite adaptive estimate");err=std::max(err,d);};
+            const double end=time_+h,mid=time_+(end-time_)*.5;
+            if(!finite(end)||mid<=time_||mid>=end)
+                throw TrialFailure("Unrepresentable adaptive half step");
+            auto full=clone(),half=clone();
+            const auto r=full.step(end-time_,o);
+            const auto f=half.step(mid-time_,o);
+            auto g=half.step(end-half.time_s(),o);
+            if(r.end_s!=end||f.end_s!=mid||g.end_s!=end)
+                throw TrialFailure("Adaptive clock mismatch");
+            double err=0.;
+            auto compare=[&](double x,double y,double at,double rt){
+                const double scale=at+rt*std::max(std::abs(x),std::abs(y));
+                const double d=std::abs(x-y)/scale;
+                if(!positive(scale)||!finite(d))throw TrialFailure("Nonfinite adaptive estimate");
+                err=std::max(err,d);
+            };
             for(std::size_t j=0;j<r.pressure_pa.size();++j)compare(r.pressure_pa[j],g.pressure_pa[j],a.pressure_abs_pa,a.pressure_rel);
             for(std::size_t i=0;i<g.inward_volume_m3.size();++i)for(std::size_t j=0;j<g.inward_volume_m3[i].size();++j){
                 g.inward_volume_m3[i][j]+=f.inward_volume_m3[i][j];compare(r.inward_volume_m3[i][j],g.inward_volume_m3[i][j],a.volume_abs_m3,a.volume_rel);
             }
             if(err>1)throw TrialFailure("Adaptive interface error above tolerance");
-            for(std::size_t j=0;j<g.junction_volume_residual_m3.size();++j)g.junction_volume_residual_m3[j]+=f.junction_volume_residual_m3[j];
+            // The relative scale contracts when flow reverses. Check the
+            // volumes we actually publish, in the ordinary junction order.
+            for(std::size_t j=0;j<junctions_.size();++j){
+                double balance=0.,magnitude=0.;
+                for(const auto& port:junctions_[j].ports){
+                    const double v=g.inward_volume_m3[port.model][port.port];
+                    balance+=v;
+                    magnitude+=std::abs(v);
+                }
+                const double tol=(end-time_)*o.abs_flow_tol+o.rel_flow_tol*magnitude;
+                if(!finite(tol)||!finite(balance)||std::abs(balance)>tol)
+                    throw TrialFailure("Adaptive committed volume imbalance at junction "+junctions_[j].name);
+                g.junction_volume_residual_m3[j]=balance;
+            }
             g.start_s=time_;g.estimated_interface_error=err;g.rejected_steps=k;
             g.newton_iterations+=r.newton_iterations+f.newton_iterations;g.trial_evaluations+=r.trial_evaluations+f.trial_evaluations;
             g.model_trials+=r.model_trials+f.model_trials;g.linear_iterations+=r.linear_iterations+f.linear_iterations;
