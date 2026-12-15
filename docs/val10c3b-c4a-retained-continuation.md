@@ -1,9 +1,15 @@
 # VAL-10c3b / VAL-10c4a — retained periodic seed, whole-beat comparison and restart
 
+Run 49313231296 expired at 150 minutes with only one stable comparison.
+Its partial evidence cannot seed a continuation. The replacement changes
+only the execution budget and log filtering. The optional junction overlay
+is excluded from the source diff because this target applies only the
+hash-checked state overlay.
+
 This is a stacked follow-up to VAL-10c3a (#87). It must not interrupt
-the original run 49313231296 or repeat its reduced preparation or
+the original run 49450674242 or repeat its reduced preparation or
 full-field convergence. The exact registered source head is
-6672ab1afbaa52ecab75a844056bb9ddf61f7052. If its solver, graph or
+b5368531d3f5cb5c5e1304f4eae9d7e8bdaa5e02. If its solver, graph or
 qualification must be changed, explicitly re-register the accepted
 source instead of substituting a different artifact automatically.
 

@@ -25,8 +25,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/49313231296")
-          jq -e '.head_sha == "6672ab1afbaa52ecab75a844056bb9ddf61f7052" and .name == "Native complex full-field periodic qualification"' <<< "$run" >/dev/null
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/49450674242")
+          jq -e '.head_sha == "b5368531d3f5cb5c5e1304f4eae9d7e8bdaa5e02" and .name == "Native complex full-field periodic qualification"' <<< "$run" >/dev/null
           if [ "$(jq -r .status <<< "$run")" != completed ]; then
             echo 'ready=false' >> "$GITHUB_OUTPUT"
             echo '::notice::Source periodic calculation still running. Compile and refusal controls only; no new native trajectory.'
@@ -34,7 +34,7 @@ jobs:
           fi
           jq -e '.conclusion == "success"' <<< "$run" >/dev/null || { echo '::error::Source periodic qualification did not pass'; exit 1; }
           pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/87")
-          jq -e '.head.sha == "6672ab1afbaa52ecab75a844056bb9ddf61f7052"' <<< "$pr" >/dev/null
+          jq -e '.head.sha == "b5368531d3f5cb5c5e1304f4eae9d7e8bdaa5e02"' <<< "$pr" >/dev/null
           if ! jq -e '.merged == true' <<< "$pr" >/dev/null; then
             echo 'ready=false' >> "$GITHUB_OUTPUT"
             echo '::notice::Source run passed but its exact PR is not merged; no continuation launched.'
@@ -85,14 +85,14 @@ jobs:
           persist-credentials: false
       - name: Refuse changed numerical source or overlay
         run: |
-          git diff --quiet 6672ab1afbaa52ecab75a844056bb9ddf61f7052 HEAD -- CMakeLists.txt src include patches tests/native_fixture.hpp
+          git diff --quiet b5368531d3f5cb5c5e1304f4eae9d7e8bdaa5e02 HEAD -- CMakeLists.txt src include patches tests/native_fixture.hpp ':(exclude)patches/cardio1d-fv-ledger-junction-2515d1f1.patch'
       - name: Authenticate and review the retained seed; no warmup calculation
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir evidence
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/49313231296/artifacts?per_page=100" > artifact-list.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/49450674242/artifacts?per_page=100" > artifact-list.json
           jq -e '[.artifacts[] | select(.name=="native-complex-full-field-periodic-evidence" and .expired==false)] | length==1' artifact-list.json >/dev/null
           id=$(jq -r '.artifacts[] | select(.name=="native-complex-full-field-periodic-evidence" and .expired==false) | .id' artifact-list.json)
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" > source-artifact.json
@@ -130,8 +130,11 @@ jobs:
       - name: Matched-grid whole beat and actual mid-beat restore
         run: |
           set +e
-          timeout --signal=TERM --kill-after=60s 120m build-continuation/test_native_complex_continuation seed/manifest.json seed/raw/full-converged.chk evidence/raw > evidence/solver.log 2>&1
-          rc=$?
+          timeout --signal=TERM --kill-after=60s 120m build-continuation/test_native_complex_continuation seed/manifest.json seed/raw/full-converged.chk evidence/raw 2>&1 |
+            LC_ALL=C awk '/^(construct .* (artery|vein)!|Arteries number is:|Every node num of arteries is:)/ {next} {print; fflush()}' > evidence/solver.log
+          status=("${PIPESTATUS[@]}")
+          rc=${status[0]}
+          test "$rc" -ne 0 || rc=${status[1]}
           printf '%s\n' "$rc" > evidence/solver.exit
           tail -n 100 evidence/solver.log
           test "$rc" -eq 0

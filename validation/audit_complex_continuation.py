@@ -17,8 +17,8 @@ import zipfile
 from itertools import groupby
 import audit_complex_periodic as base
 
-RUN=49313231296
-HEAD='6672ab1afbaa52ecab75a844056bb9ddf61f7052'
+RUN=49450674242
+HEAD='b5368531d3f5cb5c5e1304f4eae9d7e8bdaa5e02'
 MID=20
 MAX_DT=.00015
 WINDOW_LIMITS={'domain_m3':2e-15,'junction_m3':1e-15,'native_work_j':2e-12,
