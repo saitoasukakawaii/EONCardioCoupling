@@ -11,33 +11,66 @@
 #include <locale>
 using namespace eon::cardio::coupling;
 void require(bool b,const char* m){if(!b)throw std::runtime_error(m);}
+enum class Fault { none, reject, stale_clone, stale_step, changed_ports };
 class CollectiveResistor final:public Model {
-    MPI_Comm comm_;double reference_,time_=0.;bool fail_=false;
+    MPI_Comm comm_;double reference_,time_=0.;Fault fault_;
 public:
-    CollectiveResistor(MPI_Comm c,double p,bool fail=false):comm_(c),reference_(p),fail_(fail){}
-    std::size_t port_count()const noexcept override{return 1;}
-    std::unique_ptr<Model> clone()const override{return std::make_unique<CollectiveResistor>(*this);}
+    CollectiveResistor(MPI_Comm c,double p,Fault fault=Fault::none):comm_(c),reference_(p),fault_(fault){}
+    std::size_t port_count()const noexcept override{return fault_==Fault::changed_ports&&time_>0.?2:1;}
+    std::unique_ptr<Model> clone()const override{
+        auto copy=std::make_unique<CollectiveResistor>(*this);
+        if(fault_==Fault::stale_clone)copy->time_+=1.;
+        return copy;
+    }
     Vector advance(double t,double h,const Vector& p)override{
         double lo=0.,hi=0.;MPI_Allreduce(p.data(),&lo,1,MPI_DOUBLE,MPI_MIN,comm_);
         MPI_Allreduce(p.data(),&hi,1,MPI_DOUBLE,MPI_MAX,comm_);
         if(lo!=hi||t!=time_)throw TrialFailure("Collective model command disagreement");
-        if(fail_)throw TrialFailure("Injected collective team failure");
-        time_+=h;return {h*(p[0]-reference_)/1e8};
+        if(fault_==Fault::reject)throw TrialFailure("Injected collective team failure");
+        if(fault_!=Fault::stale_step)time_+=h;
+        return {h*(p[0]-reference_)/1e8};
     }
     Matrix volume_jacobian(double,double h,const PressureWaveform&)const override{return {{h/1e8}};}
     std::string checkpoint()const override{
         std::ostringstream out;out.imbue(std::locale::classic());
-        out<<std::setprecision(std::numeric_limits<double>::max_digits10)<<reference_<<' '<<time_<<' '<<fail_;
+        out<<std::setprecision(std::numeric_limits<double>::max_digits10)<<reference_<<' '<<time_<<' '<<(fault_==Fault::reject);
         return out.str();
     }
     void restore_checkpoint(const std::string& payload)override{
         std::istringstream in(payload);in.imbue(std::locale::classic());double p=0.,t=0.;bool fail=false;
-        if(!(in>>p>>t>>fail)||p!=reference_||fail!=fail_||!std::isfinite(t)||t<0.)
+        if(!(in>>p>>t>>fail)||p!=reference_||fail!=(fault_==Fault::reject)||!std::isfinite(t)||t<0.)
             throw std::invalid_argument("Wrong collective resistor checkpoint");
         in>>std::ws;if(!in.eof())throw std::invalid_argument("Trailing collective resistor checkpoint");time_=t;
     }
     void validate_checkpoint_time(double t)const override{if(t!=time_)throw std::invalid_argument("Wrong collective resistor clock");}
 };
+void transaction_guards(const DomainTeam& team,const std::filesystem::path& generation){
+    bool refused=false;
+    try{TeamCoupler wrong(team,std::make_unique<CollectiveResistor>(team.native(),7500.),1,{0},{7500.},.01);}
+    catch(const std::invalid_argument&){refused=true;}
+    require(refused,"Team initial clock disagreement");
+    // Inject on one rank only. The trial otherwise has exactly zero residual.
+    const bool inject=team.color()==1&&team.leader();
+    for(auto fault:{Fault::stale_clone,Fault::stale_step,Fault::changed_ports}){
+        auto model=std::make_unique<CollectiveResistor>(team.native(),7500.,inject?fault:Fault::none);
+        TeamCoupler trial(team,std::move(model),1,{0},{7500.});
+        const auto before=trial.model().checkpoint();
+        refused=false;
+        try{trial.step(.01);}
+        catch(const TrialFailure&){} // Contract violations must not be retried.
+        catch(const std::exception&){refused=true;}
+        require(refused&&trial.time_s()==0.&&trial.local_pressure_pa()[0]==7500.&&
+                trial.model().checkpoint()==before,"Team accepted a changed model clock or port count");
+    }
+    auto model=std::make_unique<CollectiveResistor>(team.native(),team.color()?6000.:10000.,
+                                                    inject?Fault::changed_ports:Fault::none);
+    TeamCoupler trial(team,std::move(model),1,{0},{7500.});
+    const auto before=trial.model().checkpoint();
+    refused=false;
+    try{trial.load_checkpoint(generation);}catch(const std::invalid_argument&){refused=true;}
+    require(refused&&trial.time_s()==0.&&trial.local_pressure_pa()[0]==7500.&&
+            trial.model().checkpoint()==before,"Team restored a changed port count");
+}
 int main(int argc,char** argv){
     if(PetscInitialize(&argc,&argv,nullptr,nullptr))return 2;
     int rank=0,size=0,bad=0;MPI_Comm_rank(PETSC_COMM_WORLD,&rank);MPI_Comm_size(PETSC_COMM_WORLD,&size);
@@ -59,6 +92,7 @@ int main(int argc,char** argv){
         const auto generation=fs::absolute("team-checkpoint-"+std::to_string(size));
         if(rank==0)fs::remove_all(generation);MPI_Barrier(PETSC_COMM_WORLD);
         c.step(.01,o);c.save_checkpoint(generation);
+        transaction_guards(team,generation);
         const auto saved_time=c.time_s();const auto saved_model=c.model().checkpoint();
         TeamCoupler resumed(team,std::make_unique<CollectiveResistor>(team.native(),color?6000.:10000.),1,{0},{7500.});
         resumed.load_checkpoint(generation);
@@ -88,7 +122,7 @@ int main(int argc,char** argv){
         auto invalid=o;invalid.max_iterations=rank==0?24:25;const auto t=c.time_s();
         bool refused=false;try{c.step(.01,invalid);}catch(const std::invalid_argument&){refused=true;}
         require(refused&&c.time_s()==t,"rank-disagreeing team options");
-        TeamCoupler broken(team,std::make_unique<CollectiveResistor>(team.native(),8000.,color==1),1,{0},{7500.});
+        TeamCoupler broken(team,std::make_unique<CollectiveResistor>(team.native(),8000.,color?Fault::reject:Fault::none),1,{0},{7500.});
         refused=false;try{broken.step(.01,o);}catch(const TrialFailure&){refused=true;}
         require(refused&&broken.time_s()==0.&&broken.local_pressure_pa()[0]==7500.,"cross-team trial rollback");
         refused=false;try{TeamCoupler wrong(team,std::make_unique<CollectiveResistor>(team.native(),8000.),1,{0},{7500.+color});}

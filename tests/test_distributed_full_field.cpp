@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 using namespace eon::cardio::coupling;
 using namespace eon::cardio::coupling::linearization;
 void require(bool x,const char* msg){if(!x)throw std::runtime_error(msg);}
@@ -82,7 +83,18 @@ void singular(MPI_Comm comm){
         if(rank==0)o.restart=51;bool refused=false;
         try{solve_distributed_full_field_petsc(comm,1,d,map,scales,o);}catch(const std::invalid_argument&){refused=true;}
         bad=!refused;MPI_Allreduce(&bad,&any,1,MPI_INT,MPI_MAX,comm);require(!any,"Rank option mismatch not refused");
+        o.restart=DistributedFullFieldOptions{}.restart;
     }
+    // A configuration error outranks a simultaneous recoverable trial failure.
+    // Ranks without domains participate in the same vote.
+    if(rank==0)map[0][0]=1;
+    if(rank==1)d[0].volume[0]=std::numeric_limits<double>::quiet_NaN();
+    bad=1;
+    try{solve_distributed_full_field_petsc(comm,1,d,map,scales,o);}
+    catch(const std::invalid_argument&){bad=0;}
+    catch(...){}
+    MPI_Allreduce(&bad,&any,1,MPI_INT,MPI_MAX,comm);
+    require(!any,"Configuration error must override a peer trial failure on every rank");
 }
 int main(int argc,char** argv){
     if(argc!=2)return 2;if(PetscInitialize(&argc,&argv,nullptr,nullptr))return 2;

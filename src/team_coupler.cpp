@@ -1,8 +1,8 @@
 #include <eoncardiocoupling/team_coupler.hpp>
+#include "mpi_phase.hpp"
 #include "petsc_solver.hpp"
 #include <algorithm>
 #include <cmath>
-#include <exception>
 #include <limits>
 #include <fstream>
 #include <iomanip>
@@ -18,20 +18,9 @@ using detail::petsc_index;
 namespace lin=linearization;
 void mpi(int code){if(code!=MPI_SUCCESS)throw std::runtime_error("Domain team MPI error");}
 bool positive(double v){return std::isfinite(v)&&v>0.;}
-// Each phase must itself be local or honor the collective contract of
-// its communicator. Errors are voted before the next collective phase.
 template<class F>void phase(MPI_Comm comm,F&& f){
-    std::exception_ptr error;int code=0,all=0;
-    try{f();}
-    catch(const TrialFailure&){error=std::current_exception();code=1;}
-    catch(const std::invalid_argument&){error=std::current_exception();code=2;}
-    catch(...){error=std::current_exception();code=3;}
-    mpi(MPI_Allreduce(&code,&all,1,MPI_INT,MPI_MAX,comm));
-    if(!all)return;
-    if(code==all&&error)std::rethrow_exception(error);
-    if(all==1)throw TrialFailure("Another domain team rejected the trial");
-    if(all==2)throw std::invalid_argument("Another domain team rejected configuration");
-    throw std::runtime_error("Another domain team failed");
+    detail::mpi_phase(comm,f,mpi,{"Another domain team rejected the trial",
+        "Another domain team rejected configuration","Another domain team failed"});
 }
 void agree(MPI_Comm comm,const Vector& v){
     phase(comm,[&]{if(v.size()>static_cast<std::size_t>(std::numeric_limits<int>::max()))
@@ -171,6 +160,7 @@ struct TeamCoupler::Impl {
         phase(team.world(),[&]{
             Vector ids;for(auto j:map)ids.push_back(double(j));
             agree(team.native(),ids);agree(team.native(),pressure);
+            model->validate_checkpoint_time(time);
         });
         on_leaders([&]{
             const auto comm=team.leaders();
@@ -229,7 +219,11 @@ struct TeamCoupler::Impl {
         std::string payload,encoded;
         agree(team.world(),{time});
         validate_pressures(pressure);
-        phase(team.world(),[&]{model->validate_checkpoint_time(time);payload=model->checkpoint();});
+        phase(team.world(),[&]{
+            model->validate_checkpoint_time(time);
+            payload=model->checkpoint();
+            if(model->port_count()!=map.size())throw std::logic_error("Team checkpoint port count changed");
+        });
         phase(team.world(),[&]{agree_string(team.native(),payload);});
         phase(team.world(),[&]{
             const auto id=identity();
@@ -265,6 +259,13 @@ struct TeamCoupler::Impl {
             }
         });
     }
+    std::unique_ptr<Model> clone_model()const{
+        auto candidate=model->clone();
+        if(!candidate||candidate->port_count()!=map.size())
+            throw std::logic_error("Team model clone shape");
+        candidate->validate_checkpoint_time(time);
+        return candidate;
+    }
     void load_checkpoint(const fs::path& requested){
         const auto path=directory(requested);const auto id=identity();
         Vector p;double t=0.;std::string payload;
@@ -297,13 +298,13 @@ struct TeamCoupler::Impl {
         // native checkpoint APIs can themselves enter team collectives.
         phase(team.world(),[&]{agree_string(team.native(),payload);});
         std::unique_ptr<Model> candidate;
-        phase(team.world(),[&]{
-            candidate=model->clone();
-            if(!candidate||candidate->port_count()!=map.size())
-                throw std::logic_error("Team checkpoint clone shape mismatch");
-        });
+        phase(team.world(),[&]{candidate=clone_model();});
         phase(team.world(),[&]{candidate->restore_checkpoint(payload);});
-        phase(team.world(),[&]{candidate->validate_checkpoint_time(t);});
+        phase(team.world(),[&]{
+            candidate->validate_checkpoint_time(t);
+            if(candidate->port_count()!=map.size())
+                throw std::invalid_argument("Team checkpoint changed port count");
+        });
         // This is the only mutation of the accepted physical state.
         model.swap(candidate);pressure.swap(p);time=t;
     }
@@ -345,11 +346,14 @@ struct TeamCoupler::Impl {
     // teams. The caller votes on world only after every team completes.
     Trial evaluate(const PressureWaveform& w,double h,std::size_t& count){
         Trial z;const auto comm=team.native();
-        phase(comm,[&]{z.candidate=model->clone();if(!z.candidate||z.candidate->port_count()!=map.size())
-            throw std::logic_error("Team model clone shape");});
-        phase(comm,[&]{++count;z.v=z.candidate->advance_waveform(time,h,w);
-            if(z.v.size()!=map.size())throw std::logic_error("Team trial volume shape");
-            lin::finite_vector(z.v,"Nonfinite team trial volume");});
+        phase(comm,[&]{z.candidate=clone_model();});
+        phase(comm,[&]{
+            ++count;z.v=z.candidate->advance_waveform(time,h,w);
+            z.candidate->validate_checkpoint_time(time+h);
+            if(z.candidate->port_count()!=map.size()||z.v.size()!=map.size())
+                throw std::logic_error("Team trial volume shape");
+            lin::finite_vector(z.v,"Nonfinite team trial volume");
+        });
         agree(comm,z.v);return z;
     }
     Matrix jacobian(const Trial& e,const PressureWaveform& w,double h,const TeamNewtonOptions& o,std::size_t& count){

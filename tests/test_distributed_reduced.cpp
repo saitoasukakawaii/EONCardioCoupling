@@ -83,11 +83,27 @@ int main(int argc,char** argv){
         bool refused=false;
         try{solve_distributed_reduced_petsc(comm,1,a,map);}catch(const TrialFailure&){refused=true;}
         require(refused,"rank-local failure not synchronized");
+        // Empty ranks must also treat a local callback error as terminal.
+        if(rank==0)a[0].solve_A=[](const Vector&)->Vector{throw std::runtime_error("fatal callback");};
+        int bad=1,any=0;
+        try{solve_distributed_reduced_petsc(comm,1,a,map);}
+        catch(const TrialFailure&){}
+        catch(const std::runtime_error&){bad=0;}
+        catch(...){}
+        MPI_Allreduce(&bad,&any,1,MPI_INT,MPI_MAX,comm);
+        require(!any,"Fatal callback failure was not terminal on every rank");
         if(size>1){
             DistributedReducedOptions o;o.restart=rank==0?30:31;refused=false;
             try{solve_distributed_reduced_petsc(comm,1,a,map,o);}catch(const std::invalid_argument&){refused=true;}
             require(refused,"mismatched collective options accepted");
         }
+        if(rank==0)map[0][0]=1;
+        bad=1;
+        try{solve_distributed_reduced_petsc(comm,1,a,map);}
+        catch(const std::invalid_argument&){bad=0;}
+        catch(...){}
+        MPI_Allreduce(&bad,&any,1,MPI_INT,MPI_MAX,comm);
+        require(!any,"Rank-local invalid map must reject configuration on every rank");
         if(rank==0){raw.close();require(bool(raw),"distributed performance evidence write");}
     }catch(const std::exception& e){std::cerr<<"rank "<<rank<<": "<<e.what()<<'\n';status=1;}
     int global=0;MPI_Allreduce(&status,&global,1,MPI_INT,MPI_MAX,comm);PetscFinalize();return global;

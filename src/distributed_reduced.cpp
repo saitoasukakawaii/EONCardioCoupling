@@ -1,4 +1,5 @@
 #include <eoncardiocoupling/distributed_reduced.hpp>
+#include "mpi_phase.hpp"
 #include "petsc_solver.hpp"
 #include <exception>
 #include <set>
@@ -11,15 +12,9 @@ using detail::petsc_index;
 
 void mpi_check(int code){if(code!=MPI_SUCCESS)throw TrialFailure("Distributed reduced MPI operation failed");}
 
-// Finish all rank-local validation/callbacks before the next collective.
-// Preserve the local exception; peers receive an explicit remote failure.
 template<class F>void local_stage(MPI_Comm comm,F&& f){
-    std::exception_ptr error;
-    try{f();}catch(...){error=std::current_exception();}
-    int bad=error?1:0,any=0;
-    mpi_check(MPI_Allreduce(&bad,&any,1,MPI_INT,MPI_MAX,comm));
-    if(error)std::rethrow_exception(error);
-    if(any)throw TrialFailure("Distributed reduced peer rejected a local stage");
+    detail::mpi_phase(comm,f,mpi_check,{"Distributed reduced peer rejected a local stage",
+        "Distributed reduced peer rejected configuration","Distributed reduced peer failed"});
 }
 void assemble(Vec v){
     petsc_check(VecAssemblyBegin(v),"VecAssemblyBegin");

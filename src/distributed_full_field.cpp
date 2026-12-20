@@ -1,4 +1,5 @@
 #include <eoncardiocoupling/distributed_full_field.hpp>
+#include "mpi_phase.hpp"
 #include "petsc_solver.hpp"
 #include <algorithm>
 #include <cmath>
@@ -11,10 +12,8 @@ namespace {
 using detail::petsc_check;using detail::petsc_index;
 void mpi(int err){if(err!=MPI_SUCCESS)throw TrialFailure("Distributed full-field MPI failure");}
 template<class F>void stage(MPI_Comm comm,F&& f){
-    std::exception_ptr error;try{f();}catch(...){error=std::current_exception();}
-    int bad=error?1:0,any=0;mpi(MPI_Allreduce(&bad,&any,1,MPI_INT,MPI_MAX,comm));
-    if(error)std::rethrow_exception(error);
-    if(any)throw TrialFailure("Distributed full-field peer rejected local stage");
+    detail::mpi_phase(comm,f,mpi,{"Distributed full-field peer rejected local stage",
+        "Distributed full-field peer rejected configuration","Distributed full-field peer failed"});
 }
 bool positive(double x){return std::isfinite(x)&&x>0.;}
 void assemble(Vec v){petsc_check(VecAssemblyBegin(v),"full VecAssemblyBegin");petsc_check(VecAssemblyEnd(v),"full VecAssemblyEnd");}
