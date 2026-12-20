@@ -1,4 +1,5 @@
 #include <eoncardiocoupling/full_field.hpp>
+#include <eoncardiocoupling/reference_models.hpp>
 #include <eoncardiocoupling/csr_field.hpp>
 #include <eoncardiocoupling/fsi_field_partition.hpp>
 #include <iostream>
@@ -67,9 +68,15 @@ FullFieldCoupler make(bool fail=false,double max_h=1.,bool swapped=false){
 class ReceiptModel final:public FullFieldModel{
     double time_=0.,volume_,bias_;
 public:
-    ReceiptModel(double volume,double bias=0.):volume_(volume),bias_(bias){}
-    std::size_t port_count()const noexcept override{return 1;}
-    std::unique_ptr<Model> clone()const override{return std::make_unique<ReceiptModel>(*this);}
+    enum class Fault { none, stale_clone, changed_ports, condensed_clone };
+    ReceiptModel(double volume,double bias=0.,Fault fault=Fault::none):volume_(volume),bias_(bias),fault_(fault){}
+    std::size_t port_count()const noexcept override{return fault_==Fault::changed_ports&&time_>0.?2:1;}
+    std::unique_ptr<Model> clone()const override{
+        if(fault_==Fault::condensed_clone)return std::make_unique<Resistor>(1.,0.);
+        auto copy=std::make_unique<ReceiptModel>(*this);
+        if(fault_==Fault::stale_clone)copy->time_+=1.;
+        return copy;
+    }
     Vector advance(double,double,const Vector&)override{throw std::logic_error("Condensed advance must not be used");}
     FullFieldInitial field_initial(double t,double)const override{
         validate_checkpoint_time(t);return {{0.},{1.},{1.}};
@@ -79,10 +86,41 @@ public:
         return li::make_dense_actions(li::DomainBlock{{x.at(0)},{volume_},{{1.}},{{0.}},{{0.}},{{0.}}});
     }
     Vector accept_field(double t,double h,const Vector&,const PressureWaveform&)override{
-        validate_checkpoint_time(t);time_=t+h;return {volume_+bias_};
+        // A faulty backend may overwrite a stale clone's clock on acceptance.
+        if(fault_!=Fault::stale_clone)validate_checkpoint_time(t);
+        time_=t+h;return {volume_+bias_};
     }
     void validate_checkpoint_time(double t)const override{if(t!=time_)throw std::invalid_argument("Receipt clock");}
+private:
+    Fault fault_;
 };
+void test_zero_residual_guards(){
+    using Fault=ReceiptModel::Fault;
+    auto reject=[](Fault fault,const FullFieldOptions& options){
+        std::vector<std::unique_ptr<Model>> models;
+        models.push_back(std::make_unique<ReceiptModel>(1e-6));
+        models.push_back(std::make_unique<ReceiptModel>(-1e-6,0.,fault));
+        FullFieldCoupler c(std::move(models),{{"balanced",{{0,0},{1,0}},100.}});
+        bool refused=false;
+        try{c.step_with_retry(1.,.25,options);}catch(const std::logic_error&){refused=true;}
+        require(refused&&c.time_s()==0.&&c.pressure_pa()==Vector{100.},
+                "An initially balanced trial must still validate options and accepted clones");
+        for(std::size_t i=0;i<2;++i){
+            c.model(i).validate_checkpoint_time(0.);
+            require(c.model(i).port_count()==1,"Rejected acceptance changed topology");
+        }
+    };
+    reject(Fault::changed_ports,{});
+    reject(Fault::stale_clone,{});
+    FullFieldOptions invalid;
+    invalid.linear.relative_tol=std::numeric_limits<double>::quiet_NaN();
+    reject(Fault::none,invalid);
+    invalid.linear={};invalid.linear.block_pc=true;
+    reject(Fault::none,invalid);
+    // This process does not initialize PETSc, even in PETSc-enabled builds.
+    invalid.linear={};invalid.linear.method=li::FullFieldLinearSolver::petsc_fgmres;
+    reject(Fault::none,invalid);
+}
 void test_committed_ledger(){
     const double volume=1e-6,bias=5e-17;
     std::vector<std::unique_ptr<Model>> models;
@@ -162,6 +200,21 @@ void test_restart_retry(){
     std::ostringstream sink;bool unavailable=false;
     try{no_checkpoint.save_checkpoint(sink);}catch(const std::logic_error&){unavailable=true;}
     require(unavailable&&sink.str().empty(),"Unsupported backend must not publish partial checkpoint");
+
+    // A one-port condensed clone can accept the payload and still lack the
+    // full-field interface required by the next simultaneous solve.
+    std::vector<std::unique_ptr<Model>> faulty;
+    for(int i=0;i<2;++i)
+        faulty.push_back(std::make_unique<ReceiptModel>(0.,0.,ReceiptModel::Fault::condensed_clone));
+    FullFieldCoupler target(std::move(faulty),{{"clone",{{0,0},{1,0}},100.}});
+    std::ostringstream payload;
+    payload<<"EONFULLFIELD 1 0 1 2\n\"clone\" 120 2 0 0 1 0\n";
+    for(int i=0;i<2;++i)payload<<std::quoted(Resistor(1.,0.).checkpoint())<<'\n';
+    bool wrong_type=false;
+    try{load(target,payload.str());}catch(const std::logic_error&){wrong_type=true;}
+    require(wrong_type&&target.pressure_pa()==Vector{100.}&&
+            dynamic_cast<const FullFieldModel*>(&target.model(0)),
+            "Checkpoint restore must reject clones without full-field equations");
 }
 void check_linear_receipts(const FullFieldReport& r,const FullFieldOptions& o){
     require(r.linear_rhs_norms.size()==r.newton_iterations&&
@@ -234,6 +287,27 @@ void test_fsi_field_partition(){
     require(refused,"unknown FSI field group");
     li::validate_fsi_field_partition(li::make_fsi_field_partition({Group::mesh}),1,false);
 }
+void test_mixed_domain_scaling(){
+    // The middle domain has no internal unknowns. The last one grows the
+    // state scratch again and shares the same pressure as both other ports.
+    const auto a=li::make_dense_full_field_actions(
+        {{0.},{0.},{{2.}},{{1.}},{{3.}},{{-1.}}});
+    const auto b=li::make_dense_full_field_actions(
+        {{},{0.},{},{},{{}},{{2.}}});
+    const auto c=li::make_dense_full_field_actions(
+        {{0.,0.},{0.},{{1.,2.},{3.,4.}},{{-1.},{2.}},{{2.,1.}},{{3.}}});
+    const li::FullFieldOperator op({a,b,c},{{0},{0},{0}},1,
+        {{{0.},{3.},{2.}},{{},{},{}},{{0.,0.},{2.,5.},{1.,4.}}},7.,2.);
+    const Vector z{2.,-3.,4.,5.};
+    const auto dx=op.correction(z);
+    require(dx.state==Matrix{{6.},{},{-6.,20.}}&&dx.pressure_pa==Vector{35.},
+            "Physical correction layout with a stateless domain");
+    require(op.apply(z)==Vector{23.5,-1.,33.,83.},"Scaled mixed-domain action mismatch");
+    const Vector overflow{2.,-3.,std::numeric_limits<double>::max(),5.};
+    bool refused=false;
+    try{(void)op.apply(overflow);}catch(const TrialFailure&){refused=true;}
+    require(refused,"Scaled state overflow must be rejected");
+}
 void test_csr_field_actions(){
     const li::CsrFieldMatrix a{{0,1,1,3},{1,0,2},{2.,3.,-4.}};
     auto x=li::make_csr_full_field_actions({1.,2.,3.},{4.},a,{{5.},{6.},{7.}},{{8.,9.,10.}},{{11.}});
@@ -260,6 +334,8 @@ void test_csr_field_actions(){
 int main()try{
     test_fsi_field_partition();
     test_csr_field_actions();
+    test_mixed_domain_scaling();
+    test_zero_residual_guards();
     test_committed_ledger();
     test_adaptive();
     test_restart_retry();

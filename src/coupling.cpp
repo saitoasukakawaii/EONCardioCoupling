@@ -1,18 +1,13 @@
 #include <eoncardiocoupling/coupling.hpp>
+#include "coupling_trials.hpp"
 #include "sparse.hpp"
 #include <eoncardiocoupling/reduced_petsc.hpp>
 #ifdef EON_COUPLING_HAS_PETSC
 #include "petsc_solver.hpp"
 #endif
 #include <algorithm>
-#include <future>
-#include <iomanip>
-#include <sstream>
-#include <locale>
 #include <cmath>
 #include <limits>
-#include <optional>
-#include <set>
 #include <utility>
 
 namespace eon::cardio::coupling {
@@ -47,11 +42,15 @@ void validate(const Options& o) {
         detail::require_petsc();
 #endif
 }
-struct Evaluation {
-    std::vector<std::unique_ptr<Model>> models;
-    std::vector<Vector> volumes;
-    Vector residual, magnitude;
+using detail::Evaluation;
+using detail::Models;
+using detail::PortMap;
+
+struct Candidate {
+    Models models;
+    StepReport report;
 };
+
 // Partial pivoting in scaled pressure/flow coordinates, no external dependency.
 Vector solve(Matrix a, Vector b) {
     const std::size_t n = b.size();
@@ -93,46 +92,45 @@ bool converged(const Evaluation& e, const Options& o) {
     }
     return true;
 }
-} // namespace
 
-Coupler::Coupler(std::vector<std::unique_ptr<Model>> models,
-                 std::vector<Junction> junctions, double initial_time_s)
-    : models_(std::move(models)), junctions_(std::move(junctions)), time_(initial_time_s) {
-    if (models_.empty() || junctions_.empty() || !finite(time_) || time_ < 0)
-        throw std::invalid_argument("Empty coupling topology or invalid start time");
-    const auto missing = std::numeric_limits<std::size_t>::max();
-    for (const auto& m : models_) {
-        if (!m || !m->port_count()) throw std::invalid_argument("Null or portless model");
-        port_to_junction_.emplace_back(m->port_count(), missing);
-    }
-    std::set<std::string> names;
-    for (std::size_t j = 0; j < junctions_.size(); ++j) {
-        const auto& node = junctions_[j];
-        if (node.name.empty() || !names.insert(node.name).second ||
-            node.ports.size() < 2 || !finite(node.initial_pressure_pa))
-            throw std::invalid_argument("Invalid junction name, degree or pressure");
-        pressure_.push_back(node.initial_pressure_pa);
-        for (auto p : node.ports) {
-            if (p.model >= models_.size() || p.port >= port_to_junction_[p.model].size())
-                throw std::invalid_argument("Junction endpoint out of range");
-            auto& v = port_to_junction_[p.model][p.port];
-            if (v != missing) throw std::invalid_argument("Port connected more than once");
-            v = j;
+// Recompute the ledger from exactly the volumes and endpoint order a caller
+// will see. This also catches cancellation across two adaptive half windows.
+Vector audit_volumes(const std::vector<Junction>& junctions, const Matrix& volumes,
+                     double h, const Options& o) {
+    Vector residual(junctions.size());
+    for (std::size_t j = 0; j < junctions.size(); ++j) {
+        double magnitude = 0;
+        for (auto port : junctions[j].ports) {
+            const double v = volumes[port.model][port.port];
+            residual[j] += v;
+            magnitude += std::abs(v);
         }
+        const double tol = h * o.abs_flow_tol + o.rel_flow_tol * magnitude;
+        if (!finite(tol) || !finite(residual[j]) || std::abs(residual[j]) > tol)
+            throw TrialFailure("Committed volume imbalance at junction " + junctions[j].name);
     }
-    for (const auto& ports : port_to_junction_)
-        for (auto j : ports) if (j == missing) throw std::invalid_argument("Unconnected coupling port");
+    return residual;
 }
 
-StepReport Coupler::step(double h, const Options& o) {
+struct WindowSolver {
+    const std::vector<Junction>& junctions;
+    const PortMap& map;
+    const Options& options;
+
+    Candidate solve_window(const Models& models, const Vector& pressure, double start, double h) const;
+};
+
+Candidate WindowSolver::solve_window(const Models& models, const Vector& pressure,
+                                     double start, double h) const {
+    const auto& o = options;
     validate(o);
-    if(o.parallel_models>1)for(const auto& m:models_)
+    if(o.parallel_models>1)for(const auto& m:models)
         if(!m->supports_parallel_trials())throw std::invalid_argument("Model requires serial trial dispatch");
-    const double end = time_ + h;
-    if (!positive(h) || !finite(end) || end <= time_)
+    const double end = start + h;
+    if (!positive(h) || !finite(end) || end <= start)
         throw std::invalid_argument("Unrepresentable coupling interval");
-    h = end - time_;
-    const std::size_t n = junctions_.size();
+    h = end - start;
+    const std::size_t n = junctions.size();
     const bool sparse_schur=o.sparse_preconditioner==SparsePreconditioner::interface_schur;
     const bool petsc_schur=o.petsc_preconditioner==PetscPreconditioner::interface_schur;
     const bool shell=o.linear_solver==LinearSolver::petsc_reduced;
@@ -143,114 +141,54 @@ StepReport Coupler::step(double h, const Options& o) {
     if(sparse_schur||petsc_schur)detail::InterfaceSchur::validate(n,o);
     else if(!o.schur_retained_junctions.empty())
         throw std::invalid_argument("Retained junctions require the interface Schur preconditioner");
-    std::size_t evaluations = 0, model_trials = 0, linear_iterations = 0, linear_retries=0;
+    std::size_t linear_iterations = 0, linear_retries=0;
     double previous_rhs_norm=0.;Vector forcing_targets,achieved_residuals;
     std::size_t matvecs=0,pc_calls=0,peak_pc_entries=0;
-    auto boundary = [&](std::size_t i,const Vector& p) {
-        PressureWaveform w;w.kind=o.waveform;
-        for(auto j:port_to_junction_[i]) {
-            if(!finite(p[j]))throw TrialFailure("Nonfinite trial pressure");
-            w.start_pa.push_back(o.waveform==Waveform::held?p[j]:pressure_[j]);w.end_pa.push_back(p[j]);
-        }
-        return w;
-    };
-    using Trial = std::pair<std::unique_ptr<Model>,Vector>;
-    auto trial = [&](std::size_t i,const PressureWaveform& w)->Trial {
-        auto copy=models_[i]->clone();
-        if(!copy||copy->port_count()!=port_to_junction_[i].size())throw std::logic_error("Model clone contract violated");
-        Vector v;
-        try{v=copy->advance_waveform(time_,h,w);}
-        catch(const TrialFailure& err){throw TrialFailure("Native trial failed at model "+std::to_string(i)+": "+err.what());}
-        if(v.size()!=w.end_pa.size())throw std::logic_error("Incorrect model flux vector size");
-        for(double q:v)if(!finite(q/h))throw TrialFailure("Nonfinite model interface flux");
-        return {std::move(copy),std::move(v)};
-    };
-    auto evaluate = [&](const Vector& p) {
-        ++evaluations;
-        Evaluation e;e.residual.assign(n,0);e.magnitude.assign(n,0);
-        e.models.resize(models_.size());e.volumes.resize(models_.size());
-        auto take=[&](std::size_t i,Trial z){
-            for(std::size_t k=0;k<z.second.size();++k){
-                auto j=port_to_junction_[i][k];const double q=z.second[k]/h;
-                e.residual[j]+=q;e.magnitude[j]+=std::abs(q);
-                if(!finite(e.residual[j])||!finite(e.magnitude[j]))throw TrialFailure("Nonfinite junction flux sum");
-            }
-            e.models[i]=std::move(z.first);e.volumes[i]=std::move(z.second);
-        };
-        for(std::size_t i=0;i<models_.size();){
-            const auto count=std::min(o.parallel_models,models_.size()-i);model_trials+=count;
-            if(count==1){take(i,trial(i,boundary(i,p)));++i;continue;}
-            std::vector<std::future<Trial>> jobs;
-            for(std::size_t k=0;k<count;++k){auto w=boundary(i+k,p);jobs.push_back(std::async(std::launch::async,[&,idx=i+k,w=std::move(w)]{return trial(idx,w);}));}
-            for(std::size_t k=0;k<count;++k)take(i+k,jobs[k].get());
-            i+=count;
-        }
-        return e;
-    };
+    detail::WindowTrials trials(models, map, pressure, start, end, o);
     auto worst_context=[&](const Evaluation& e){
         std::size_t worst=0;double value=-1.;
         for(std::size_t j=0;j<n;++j){const double tol=o.abs_flow_tol+o.rel_flow_tol*e.magnitude[j];const double ratio=std::abs(e.residual[j])/tol;if(ratio>value){worst=j;value=ratio;}}
-        return std::string("; worst residual junction ")+junctions_[worst].name;
+        return std::string("; worst residual junction ")+junctions[worst].name;
     };
-    Vector p = pressure_;
-    Evaluation e = evaluate(p);
+    Vector p = pressure;
+    Evaluation e = trials.evaluate(p);
     for (std::size_t iter = 0; ; ++iter) {
         if (converged(e, o)) {
-            Vector volume_residual(n, 0);
-            for (std::size_t j = 0; j < n; ++j) {
-                for (auto port : junctions_[j].ports)
-                    volume_residual[j] += e.volumes[port.model][port.port];
-                if (!finite(volume_residual[j])) throw TrialFailure("Nonfinite junction volume sum");
-            }
-            StepReport report{time_, end, p, std::move(e.volumes), std::move(volume_residual), iter, evaluations, 0};
-            report.model_trials=model_trials;report.linear_iterations=linear_iterations;
+            auto volume_residual = audit_volumes(junctions, e.volumes, h, o);
+            StepReport report{};
+            report.start_s = start;
+            report.end_s = end;
+            report.pressure_pa = std::move(p);
+            report.inward_volume_m3 = std::move(e.volumes);
+            report.junction_volume_residual_m3 = std::move(volume_residual);
+            report.newton_iterations = iter;
+            report.trial_evaluations = trials.evaluations();
+            report.model_trials = trials.model_trials();
+            report.linear_iterations = linear_iterations;
             report.forcing_targets=std::move(forcing_targets);report.achieved_linear_relative_residuals=std::move(achieved_residuals);
             report.inexact_linear_retries=linear_retries;
             report.reduced_matvecs=matvecs;report.reduced_pc_applications=pc_calls;
             report.peak_reduced_pc_entries=peak_pc_entries;
-            models_.swap(e.models); pressure_.swap(p); time_ = end;
-            return report;
+            return {std::move(e.models), std::move(report)};
         }
         if (iter >= o.max_iterations) throw TrialFailure("Interface Newton iteration limit reached"+worst_context(e));
-        detail::Sparse sparse(shell?0:n);
+        const bool dense = o.linear_solver == LinearSolver::dense;
+        Matrix matrix;
+        if (dense) matrix.assign(n, Vector(n));
+        detail::Sparse sparse(shell || dense ? 0 : n);
         lin::ReducedSparseMatrix approximate(shell?n:0);
         std::vector<lin::DomainActions> actions;
-        if(shell)actions.reserve(models_.size());
+        if(shell)actions.reserve(models.size());
         // Model-local derivatives: only rows/columns touched by a domain can
         // be nonzero. Multiple ports on the same junction accumulate by chain rule.
-        for(std::size_t i=0;i<models_.size();++i){
-            const auto w=boundary(i,p);const auto m=w.end_pa.size();
-            auto jac=o.analytic_jacobian?models_[i]->volume_jacobian(time_,h,w):Matrix{};
-            if(o.analytic_jacobian&&jac.empty())jac=e.models[i]->trial_volume_jacobian();
-            if(jac.empty()){
-                jac.assign(m,Vector(m));
-                for(std::size_t k=0;k<m;++k){
-                    const double dp=o.fd_relative_step*std::max(o.pressure_scale_pa,std::abs(w.end_pa[k]));
-                    bool ok=false;
-                    std::string reasons;
-                    for(double sign:{1.,-1.}){
-                        auto z=w;z.end_pa[k]+=sign*dp;
-                        if(z.kind==Waveform::held)z.start_pa[k]=z.end_pa[k];
-                        const double delta=z.end_pa[k]-w.end_pa[k];
-                        if(!finite(delta)||delta==0||!finite(z.end_pa[k])){
-                            reasons+=(sign>0?" +: ":" -: ");reasons+="unrepresentable perturbation";continue;
-                        }
-                        try{++model_trials;auto q=trial(i,z).second;
-                            for(std::size_t l=0;l<m;++l)jac[l][k]=(q[l]-e.volumes[i][l])/delta;
-                            ok=true;break;
-                        }catch(const TrialFailure& e){
-                            reasons+=(sign>0?" +: ":" -: ");reasons+=e.what();
-                        }
-                    }
-                    if(!ok)throw TrialFailure("Both local finite-difference perturbations failed at model "+
-                        std::to_string(i)+" port "+std::to_string(k)+":"+reasons);
-                }
-            }
+        for(std::size_t i=0;i<models.size();++i){
+            const auto m = map[i].size();
+            auto jac = trials.jacobian(i, p, e);
             if(jac.size()!=m)throw std::logic_error("Incorrect model Jacobian size");
             for(std::size_t l=0;l<m;++l){
                 if(jac[l].size()!=m)throw std::logic_error("Incorrect model Jacobian row size");
                 for(std::size_t k=0;k<m;++k){
-                    const auto row=port_to_junction_[i][l],col=port_to_junction_[i][k];
+                    const auto row=map[i][l],col=map[i][k];
                     if(!finite(jac[l][k]))throw TrialFailure("Nonfinite local Jacobian");
                     if(shell){
                         // MatShell keeps physical local dV/dp. The PC sees
@@ -263,7 +201,11 @@ StepReport Coupler::step(double h, const Options& o) {
                     }else{
                         const double v=(jac[l][k]/h)*(o.pressure_scale_pa/o.flow_scale_m3_s);
                         if(!finite(v))throw TrialFailure("Nonfinite local Jacobian");
-                        if(v!=0){auto& entry=sparse[row][col];entry+=v;if(!finite(entry))throw TrialFailure("Nonfinite assembled Jacobian");}
+                        if (v != 0) {
+                            auto& entry = dense ? matrix[row][col] : sparse[row][col];
+                            entry += v;
+                            if (!finite(entry)) throw TrialFailure("Nonfinite assembled Jacobian");
+                        }
                     }
                 }
             }
@@ -287,7 +229,7 @@ StepReport Coupler::step(double h, const Options& o) {
         }
         std::unique_ptr<lin::ReducedOperator> op;
         if(shell){
-            op=std::make_unique<lin::ReducedOperator>(std::move(actions),port_to_junction_,n);
+            op=std::make_unique<lin::ReducedOperator>(std::move(actions),map,n);
             std::size_t entries=0;for(const auto& row:approximate)entries+=row.size();
             peak_pc_entries=std::max(peak_pc_entries,entries);
         }
@@ -332,8 +274,9 @@ StepReport Coupler::step(double h, const Options& o) {
 #ifdef EON_COUPLING_HAS_PETSC
             if(o.linear_solver==LinearSolver::petsc_gmres)return detail::petsc_gmres(sparse,rhs,linear,linear_iterations);
 #endif
-            Matrix jac(n,Vector(n));for(std::size_t i=0;i<n;++i)for(auto [j,v]:sparse[i])jac[i][j]=v;
-            ++linear_iterations;return solve(std::move(jac),rhs);
+            // Dense solves never participate in the inexact retry branch.
+            ++linear_iterations;
+            return solve(std::move(matrix), std::move(rhs));
         };
         if(o.inexact_newton){
             // Forcing follows the last ACCEPTED nonlinear residual only.
@@ -376,7 +319,7 @@ StepReport Coupler::step(double h, const Options& o) {
             Vector trial = p;
             for (std::size_t j = 0; j < n; ++j) trial[j] += alpha*o.pressure_scale_pa*dx[j];
             try {
-                auto candidate = evaluate(trial);
+                auto candidate = trials.evaluate(trial);
                 if (converged(candidate, o) || norm(candidate, o.flow_scale_m3_s) < old_norm*(1-1e-4*alpha)) {
                     p.swap(trial); e = std::move(candidate); accepted = true; break;
                 }
@@ -384,6 +327,22 @@ StepReport Coupler::step(double h, const Options& o) {
         }
         if (!accepted) throw TrialFailure("Interface Newton line search failed"+worst_context(e));
     }
+}
+
+// All potentially throwing work precedes publication. Topology validation
+// fixes the pressure vector length for the lifetime of a coupler.
+StepReport publish(Candidate&& accepted, Models& models, Vector& pressure, double& time) {
+    auto& report = accepted.report;
+    std::copy(report.pressure_pa.begin(), report.pressure_pa.end(), pressure.begin());
+    models.swap(accepted.models);
+    time = report.end_s;
+    return std::move(report);
+}
+} // namespace
+
+StepReport Coupler::step(double h, const Options& o) {
+    const WindowSolver solver{junctions_, port_to_junction_, o};
+    return publish(solver.solve_window(models_, pressure_, time_, h), models_, pressure_, time_);
 }
 
 StepReport Coupler::step_with_retry(double h, double min_h, const Options& o, std::size_t retries) {
@@ -404,10 +363,6 @@ Vector Model::advance_waveform(double t,double h,const PressureWaveform& p){
 }
 std::string Model::checkpoint() const {throw std::logic_error("Model has no persistent checkpoint implementation");}
 void Model::restore_checkpoint(const std::string&){throw std::logic_error("Model has no persistent checkpoint implementation");}
-Coupler Coupler::clone() const {
-    std::vector<std::unique_ptr<Model>> m;for(const auto& model:models_)m.push_back(model->clone());
-    Coupler c(std::move(m),junctions_,time_);c.pressure_=pressure_;return c;
-}
 StepReport Coupler::step_adaptive(double h,double min_h,const Options& o,const AdaptiveOptions& a){
     if(!positive(h)||!positive(min_h)||min_h>h||!positive(a.pressure_abs_pa)||!positive(a.volume_abs_m3)||
        !finite(a.pressure_rel)||a.pressure_rel<0||!finite(a.volume_rel)||a.volume_rel<0)
@@ -417,10 +372,14 @@ StepReport Coupler::step_adaptive(double h,double min_h,const Options& o,const A
             const double end=time_+h,mid=time_+(end-time_)*.5;
             if(!finite(end)||mid<=time_||mid>=end)
                 throw TrialFailure("Unrepresentable adaptive half step");
-            auto full=clone(),half=clone();
-            const auto r=full.step(end-time_,o);
-            const auto f=half.step(mid-time_,o);
-            auto g=half.step(end-half.time_s(),o);
+            const WindowSolver solver{junctions_, port_to_junction_, o};
+            // Discard coarse model state immediately. Both initial solves
+            // read the same accepted models without cloning the network.
+            const auto r = solver.solve_window(models_, pressure_, time_, end-time_).report;
+            auto first = solver.solve_window(models_, pressure_, time_, mid-time_);
+            const auto& f = first.report;
+            auto second = solver.solve_window(first.models, f.pressure_pa, f.end_s, end-f.end_s);
+            auto& g = second.report;
             if(r.end_s!=end||f.end_s!=mid||g.end_s!=end)
                 throw TrialFailure("Adaptive clock mismatch");
             double err=0.;
@@ -435,20 +394,7 @@ StepReport Coupler::step_adaptive(double h,double min_h,const Options& o,const A
                 g.inward_volume_m3[i][j]+=f.inward_volume_m3[i][j];compare(r.inward_volume_m3[i][j],g.inward_volume_m3[i][j],a.volume_abs_m3,a.volume_rel);
             }
             if(err>1)throw TrialFailure("Adaptive interface error above tolerance");
-            // The relative scale contracts when flow reverses. Check the
-            // volumes we actually publish, in the ordinary junction order.
-            for(std::size_t j=0;j<junctions_.size();++j){
-                double balance=0.,magnitude=0.;
-                for(const auto& port:junctions_[j].ports){
-                    const double v=g.inward_volume_m3[port.model][port.port];
-                    balance+=v;
-                    magnitude+=std::abs(v);
-                }
-                const double tol=(end-time_)*o.abs_flow_tol+o.rel_flow_tol*magnitude;
-                if(!finite(tol)||!finite(balance)||std::abs(balance)>tol)
-                    throw TrialFailure("Adaptive committed volume imbalance at junction "+junctions_[j].name);
-                g.junction_volume_residual_m3[j]=balance;
-            }
+            g.junction_volume_residual_m3 = audit_volumes(junctions_, g.inward_volume_m3, end-time_, o);
             g.start_s=time_;g.estimated_interface_error=err;g.rejected_steps=k;
             g.newton_iterations+=r.newton_iterations+f.newton_iterations;g.trial_evaluations+=r.trial_evaluations+f.trial_evaluations;
             g.model_trials+=r.model_trials+f.model_trials;g.linear_iterations+=r.linear_iterations+f.linear_iterations;
@@ -461,27 +407,8 @@ StepReport Coupler::step_adaptive(double h,double min_h,const Options& o,const A
             };
             append(g.forcing_targets,r.forcing_targets,f.forcing_targets);
             append(g.achieved_linear_relative_residuals,r.achieved_linear_relative_residuals,f.achieved_linear_relative_residuals);
-            models_.swap(half.models_);pressure_.swap(half.pressure_);time_=half.time_;return g;
+            return publish(std::move(second), models_, pressure_, time_);
         }catch(const TrialFailure&){if(k>=a.max_retries||h<=min_h)throw;h=std::max(min_h,h/2);}
     }
-}
-void Coupler::save_checkpoint(std::ostream& out) const {
-    std::ostringstream s;s.imbue(std::locale::classic());s<<std::setprecision(std::numeric_limits<double>::max_digits10);
-    s<<"EONCOUPLE 1 "<<time_<<' '<<junctions_.size()<<' '<<models_.size()<<'\n';
-    for(std::size_t j=0;j<junctions_.size();++j){const auto& x=junctions_[j];s<<std::quoted(x.name)<<' '<<pressure_[j]<<' '<<x.ports.size();for(auto p:x.ports)s<<' '<<p.model<<' '<<p.port;s<<'\n';}
-    for(const auto& m:models_)s<<std::quoted(m->checkpoint())<<'\n';
-    out<<s.str();if(!out)throw std::runtime_error("Checkpoint write failed");
-}
-void Coupler::load_checkpoint(std::istream& in){
-    std::string magic;int version=0;double t=0;std::size_t nj=0,nm=0;
-    if(!(in>>magic>>version>>t>>nj>>nm)||magic!="EONCOUPLE"||version!=1||!finite(t)||t<0||nj!=junctions_.size()||nm!=models_.size())throw std::invalid_argument("Incompatible coupling checkpoint");
-    auto c=clone();c.time_=t;
-    for(std::size_t j=0;j<nj;++j){std::string name;std::size_t np;double p;
-        if(!(in>>std::quoted(name)>>p>>np)||name!=junctions_[j].name||!finite(p)||np!=junctions_[j].ports.size())throw std::invalid_argument("Checkpoint junction mismatch");
-        for(auto expected:junctions_[j].ports){Endpoint e{};if(!(in>>e.model>>e.port)||e.model!=expected.model||e.port!=expected.port)throw std::invalid_argument("Checkpoint topology mismatch");}c.pressure_[j]=p;
-    }
-    for(auto& m:c.models_){std::string payload;if(!(in>>std::quoted(payload)))throw std::invalid_argument("Truncated checkpoint");m->restore_checkpoint(payload);m->validate_checkpoint_time(t);}
-    in>>std::ws;if(!in.eof())throw std::invalid_argument("Trailing checkpoint data");
-    models_.swap(c.models_);pressure_.swap(c.pressure_);time_=c.time_;
 }
 } // namespace eon::cardio::coupling

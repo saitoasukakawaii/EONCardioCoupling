@@ -4,7 +4,8 @@ on:
     paths:
       - 'tests/test_impedance_reflection.cpp'
       - 'tools/verify_impedance_reflection.py'
-      - 'src/coupling.cpp'
+      - 'src/coupling*.cpp'
+      - 'src/coupling*.hpp'
       - 'src/reference_models.cpp'
       - 'src/cardio0d_adapter.cpp'
       - 'src/cardio1d_adapter.cpp'

@@ -4,7 +4,8 @@ on:
     paths:
       - 'CMakeLists.txt'
       - 'include/eoncardiocoupling/coupling.hpp'
-      - 'src/coupling.cpp'
+      - 'src/coupling*.cpp'
+      - 'src/coupling*.hpp'
       - 'src/cardio0d_adapter.cpp'
       - 'patches/eonsim-external-window-04eaf9c7.patch'
       - 'src/eonsim_fsi_adapter.cpp'

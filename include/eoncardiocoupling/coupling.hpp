@@ -49,7 +49,8 @@ public:
     // models fail closed, rather than silently writing incomplete checkpoints.
     virtual std::string checkpoint() const;
     virtual void restore_checkpoint(const std::string&);
-    // Clock-aware models reject a mismatched outer checkpoint clock.
+    // Clock-aware models reject mismatches at construction, trial boundaries
+    // and checkpoint save/restore. This check must be local and read-only.
     virtual void validate_checkpoint_time(double) const {}
 
 };

@@ -21,6 +21,12 @@ jobs:
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build --config Release --parallel
       - run: ctest --test-dir build -C Release --output-on-failure
+      - name: Build a standalone consumer of the installed package
+        run: |
+          cmake --install build --config Release --prefix package
+          cmake -S tests/installed -B consumer -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=${{ github.workspace }}/package"
+          cmake --build consumer --config Release
+          ctest --test-dir consumer -C Release --output-on-failure
       - name: MONO release gate logic tests
         if: matrix.os == 'ubuntu-latest'
         run: python3 tools/test_mono_release_gate.py
@@ -122,6 +128,12 @@ jobs:
       - run: cmake -S . -B build-petsc -DEON_COUPLING_PETSC=ON -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build-petsc --target test_petsc test_distributed_reduced test_distributed_full_field test_team_coupler --parallel 2
       - run: ctest --test-dir build-petsc -R 'coupling_petsc|coupling_distributed_reduced|coupling_distributed_full_field|coupling_team_coupler' --output-on-failure -V
+      - name: Verify installed distributed headers and transitive MPI dependency
+        run: |
+          cmake --install build-petsc --prefix package
+          cmake -S tests/installed -B consumer -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PWD/package" -DTEST_DISTRIBUTED=ON
+          cmake --build consumer
+          ctest --test-dir consumer --output-on-failure
       - name: Audit distributed interface evidence
         run: python3 tools/audit_distributed_reduced.py build-petsc/distributed-rank1.csv build-petsc/distributed-rank2.csv build-petsc/distributed_audit.json
       - uses: actions/upload-artifact@v4

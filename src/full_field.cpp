@@ -1,12 +1,8 @@
 #include <eoncardiocoupling/full_field.hpp>
 #include <exception>
-#include <set>
 #include <algorithm>
 #include <cmath>
-#include <iomanip>
 #include <limits>
-#include <locale>
-#include <sstream>
 #ifdef EON_COUPLING_HAS_PETSC
 #include "petsc_solver.hpp"
 #endif
@@ -18,10 +14,35 @@ void check_scale(const Vector& x,std::size_t n){
     if(x.size()!=n)throw std::invalid_argument("Full-field scale shape");
     for(double v:x)if(!positive(v))throw std::invalid_argument("Invalid full-field scale");
 }
+void validate_linear_controls(const linearization::FullFieldLinearOptions& o){
+    using Solver=linearization::FullFieldLinearSolver;
+    if(!positive(o.relative_tol)||o.relative_tol>=1.||!std::isfinite(o.absolute_tol)||o.absolute_tol<0.||
+       !o.restart||!o.max_iterations||(o.method!=Solver::dense_reference&&o.method!=Solver::petsc_fgmres))
+        throw std::invalid_argument("Invalid full-field linear controls");
+    if(o.method==Solver::dense_reference){
+        if(o.block_pc||!o.dense_limit||o.dense_limit>4096)
+            throw std::invalid_argument("Full-field dense reference limit or PC");
+        return;
+    }
+    if(o.block_pc&&(!o.pc_junction_limit||o.pc_junction_limit>1024))
+        throw std::invalid_argument("Full-field dense Schur PC bound exceeded");
+#ifdef EON_COUPLING_HAS_PETSC
+    detail::require_petsc();
+#else
+    throw std::invalid_argument("Full-field PETSc requires PETSc build");
+#endif
+}
+void physical_slice(const Vector& z,const Vector& columns,std::size_t begin,std::size_t end,Vector& out){
+    out.resize(end-begin);
+    for(std::size_t i=begin;i<end;++i)out[i-begin]=z[i]*columns[i];
+    linearization::finite_vector(out,"Nonfinite physical full-field correction");
+}
 }
 namespace linearization {
 Vector FullFieldOperator::gather(std::size_t k,const Vector& p)const{
-    Vector x;for(auto j:map_[k])x.push_back(p[j]);return x;
+    Vector x;x.reserve(map_[k].size());
+    for(auto j:map_[k])x.push_back(p[j]);
+    return x;
 }
 void FullFieldOperator::scatter(std::size_t k,const Vector& x,Vector& p)const{
     for(std::size_t i=0;i<x.size();++i)p[map_[k][i]]+=x[i];
@@ -64,24 +85,27 @@ FullFieldOperator::FullFieldOperator(std::vector<DomainActions> domains,
     finite_vector(residual_,"Nonfinite scaled full-field residual");
 }
 NewtonCorrection FullFieldOperator::correction(const Vector& z)const{
-    check(z);Vector x=z;
-    for(std::size_t i=0;i<size();++i)x[i]*=columns_[i];
-    finite_vector(x,"Nonfinite physical full-field correction");
-    NewtonCorrection out;
+    check(z);
+    NewtonCorrection out;out.state.resize(domains_.size());
     for(std::size_t k=0;k<domains_.size();++k)
-        out.state.emplace_back(x.begin()+offsets_[k],x.begin()+offsets_[k+1]);
-    out.pressure_pa.assign(x.begin()+state_size(),x.end());return out;
+        physical_slice(z,columns_,offsets_[k],offsets_[k+1],out.state[k]);
+    physical_slice(z,columns_,state_size(),size(),out.pressure_pa);
+    return out;
 }
 Vector FullFieldOperator::apply(const Vector& z)const{
-    const auto x=correction(z);
-    Vector y(size()),junction(junctions_);
+    check(z);
+    // A matrix-free product needs only one domain's physical state at a time.
+    // Keep scratch local so simultaneous applications never share storage.
+    Vector y(size()),junction(junctions_),pressure,state;
+    physical_slice(z,columns_,state_size(),size(),pressure);
     for(std::size_t k=0;k<domains_.size();++k){
         const auto& d=domains_[k];const auto n=d.residual.size(),m=d.volume.size();
-        const auto p=gather(k,x.pressure_pa);
-        auto a=checked_action(d.A,x.state[k],n,"Invalid F_x action");
+        physical_slice(z,columns_,offsets_[k],offsets_[k+1],state);
+        const auto p=gather(k,pressure);
+        auto a=checked_action(d.A,state,n,"Invalid F_x action");
         const auto b=checked_action(d.B,p,n,"Invalid F_p action");
         for(std::size_t i=0;i<n;++i)y[offsets_[k]+i]=a[i]+b[i];
-        auto c=checked_action(d.C,x.state[k],m,"Invalid V_x action");
+        auto c=checked_action(d.C,state,m,"Invalid V_x action");
         const auto e=checked_action(d.D,p,m,"Invalid V_p action");
         for(std::size_t i=0;i<m;++i)c[i]+=e[i];
         scatter(k,c,junction);
@@ -119,13 +143,15 @@ LinearAction FullFieldOperator::block_preconditioner(std::size_t max_junctions)c
             const Vector x(b.begin()+offsets_[k],b.begin()+offsets_[k+1]);
             offset.push_back(checked_action(d.solve_A,x,x.size(),"Invalid PC state response"));
             auto c=checked_action(d.C,offset.back(),d.volume.size(),"Invalid PC exchange");
-            for(auto& v:c)v=-v;scatter(k,c,p);
+            for(auto& v:c)v=-v;
+            scatter(k,c,p);
         }
         p=factor->solve(std::move(p));Vector out;
+        out.reserve(size());
         for(std::size_t k=0;k<domains_.size();++k){
             const auto& d=domains_[k];
-            const auto b=checked_action(d.B,gather(k,p),d.residual.size(),"Invalid PC B action");
-            const auto x=checked_action(d.solve_A,b,b.size(),"Invalid PC state inverse");
+            const auto bp=checked_action(d.B,gather(k,p),d.residual.size(),"Invalid PC B action");
+            const auto x=checked_action(d.solve_A,bp,bp.size(),"Invalid PC state inverse");
             for(std::size_t i=0;i<x.size();++i)out.push_back(offset[k][i]-x[i]);
         }
         out.insert(out.end(),p.begin(),p.end());
@@ -163,24 +189,23 @@ PetscErrorCode pc_apply(PC pc,Vec in,Vec out)noexcept{
 }
 #endif
 FullFieldLinearResult solve_full_field(const FullFieldOperator& op,const FullFieldLinearOptions& o){
-    if(!positive(o.relative_tol)||o.relative_tol>=1.||!std::isfinite(o.absolute_tol)||o.absolute_tol<0.||
-       !o.restart||!o.max_iterations||(o.method!=FullFieldLinearSolver::dense_reference&&
-       o.method!=FullFieldLinearSolver::petsc_fgmres))
-        throw std::invalid_argument("Invalid full-field linear controls");
+    validate_linear_controls(o);
     Vector b=op.residual();for(auto& v:b)v=-v;
     FullFieldLinearResult r;const auto n=op.size();
     if(o.method==FullFieldLinearSolver::dense_reference){
-        if(o.block_pc||!o.dense_limit||o.dense_limit>4096||n>o.dense_limit)
+        if(n>o.dense_limit)
             throw std::invalid_argument("Full-field dense reference limit or PC");
         Matrix a(n,Vector(n));
+        Vector e(n);
         for(std::size_t j=0;j<n;++j){
-            Vector e(n);e[j]=1.;const auto y=op.apply(e);++r.matvecs;
+            e[j]=1.;const auto y=op.apply(e);e[j]=0.;++r.matvecs;
             for(std::size_t i=0;i<n;++i)a[i][j]=y[i];
         }
         r.direction=DenseFactor(std::move(a)).solve(b);r.iterations=1;
-    }else{
+    }
 #ifdef EON_COUPLING_HAS_PETSC
-        detail::require_petsc();const auto count=detail::petsc_index(n);
+    else{
+        const auto count=detail::petsc_index(n);
         Shell mat{[&](const Vector& x){return op.apply(x);},n,0,{}},pcctx{{},n,0,{}};
         if(o.block_pc)pcctx.action=op.block_preconditioner(o.pc_junction_limit);
         detail::PetscSolveObjects z;
@@ -217,10 +242,8 @@ FullFieldLinearResult solve_full_field(const FullFieldOperator& op,const FullFie
         petsc_check(VecGetArrayRead(z.x,&x),"VecGetArrayRead full");
         std::copy_n(x,n,r.direction.begin());petsc_check(VecRestoreArrayRead(z.x,&x),"VecRestoreArrayRead full");
         r.iterations=static_cast<std::size_t>(it);r.matvecs=mat.calls;r.pc_applications=pcctx.calls;
-#else
-        throw std::invalid_argument("Full-field PETSc requires PETSc build");
-#endif
     }
+#endif
     auto residual=op.apply(r.direction);++r.matvecs;
     for(std::size_t i=0;i<n;++i)residual[i]-=b[i];
     r.true_residual=action_norm(residual);
@@ -228,31 +251,6 @@ FullFieldLinearResult solve_full_field(const FullFieldOperator& op,const FullFie
     if(!std::isfinite(limit)||r.true_residual>limit)throw TrialFailure("Full-field true linear residual above tolerance");
     return r;
 }
-}
-FullFieldCoupler::FullFieldCoupler(std::vector<std::unique_ptr<Model>> models,
-    std::vector<Junction> junctions,double time):models_(std::move(models)),junctions_(junctions),time_(time){
-    if(models_.empty()||junctions.empty()||!std::isfinite(time_)||time_<0.)
-        throw std::invalid_argument("Invalid full-field coupling topology/clock");
-    for(const auto& m:models_){
-        if(!m||!dynamic_cast<const FullFieldModel*>(m.get())||!m->port_count())
-            throw std::invalid_argument("Backend does not expose full-field equations");
-        m->validate_checkpoint_time(time_);
-        map_.emplace_back(m->port_count(),junctions.size());
-    }
-    std::set<std::string> names;
-    for(std::size_t j=0;j<junctions.size();++j){
-        const auto& x=junctions[j];
-        if(x.name.empty()||!names.insert(x.name).second||x.ports.size()<2||!std::isfinite(x.initial_pressure_pa))
-            throw std::invalid_argument("Invalid full-field junction");
-        pressure_.push_back(x.initial_pressure_pa);
-        for(const auto& p:x.ports){
-            if(p.model>=map_.size()||p.port>=map_[p.model].size()||map_[p.model][p.port]!=junctions.size())
-                throw std::invalid_argument("Invalid or repeated full-field port");
-            map_[p.model][p.port]=j;
-        }
-    }
-    for(const auto& m:map_)for(auto j:m)if(j==junctions.size())
-        throw std::invalid_argument("Unmapped full-field port");
 }
 FullFieldReport FullFieldCoupler::step(double h,const FullFieldOptions& o){
     namespace li=linearization;
@@ -262,6 +260,8 @@ FullFieldReport FullFieldCoupler::step(double h,const FullFieldOptions& o){
        !positive(o.flow_scale_m3_s)||!o.max_iterations||!o.max_backtracks||
        (o.waveform!=Waveform::held&&o.waveform!=Waveform::linear))
         throw std::invalid_argument("Invalid full-field Newton controls");
+    // Even an initially converged window must reject malformed solver controls.
+    validate_linear_controls(o.linear);
     h=end-time_;const double vs=h*o.flow_scale_m3_s,atol=h*o.abs_flow_tol;
     if(!positive(vs)||!positive(atol))throw std::invalid_argument("Invalid full-field volume scale");
     std::vector<FullFieldInitial> scales;std::vector<Vector> state;
@@ -317,8 +317,10 @@ FullFieldReport FullFieldCoupler::step(double h,const FullFieldOptions& o){
             for(std::size_t k=0;k<models_.size();++k){
                 auto copy=models_[k]->clone();auto* full=dynamic_cast<FullFieldModel*>(copy.get());
                 if(!full||full->port_count()!=map_[k].size())throw std::logic_error("Full-field clone contract");
-                const auto v=full->accept_field(time_,h,state[k],wave(k,p));
-                if(v.size()!=e.v[k].size())throw std::logic_error("Full-field accepted exchange shape");
+                full->validate_checkpoint_time(time_);
+                auto v=full->accept_field(time_,h,state[k],wave(k,p));
+                if(full->port_count()!=map_[k].size()||v.size()!=e.v[k].size())
+                    throw std::logic_error("Full-field accepted exchange shape");
                 for(std::size_t j=0;j<v.size();++j){
                     if(!std::isfinite(v[j])||std::abs(v[j]-e.v[k][j])>1e-16+1e-10*std::abs(e.v[k][j]))
                         throw TrialFailure("Full-field accepted exchange differs from residual");
@@ -327,7 +329,7 @@ FullFieldReport FullFieldCoupler::step(double h,const FullFieldOptions& o){
                     committed_magnitude[junction]+=std::abs(v[j]);
                 }
                 full->validate_checkpoint_time(end);
-                committed_volume.push_back(v);accepted.push_back(std::move(copy));
+                committed_volume.push_back(std::move(v));accepted.push_back(std::move(copy));
             }
             // Per-port agreement with the trial residual alone does not imply
             // conservation at the requested junction tolerance. Audit the
@@ -338,7 +340,7 @@ FullFieldReport FullFieldCoupler::step(double h,const FullFieldOptions& o){
                    !std::isfinite(committed_balance[j])||std::abs(committed_balance[j])>tol)
                     throw TrialFailure("Full-field committed junction balance above tolerance");
             }
-            report.pressure_pa=p;report.field_state=state;
+            report.pressure_pa=p;report.field_state=std::move(state);
             report.inward_volume_m3=std::move(committed_volume);
             report.junction_volume_residual_m3=std::move(committed_balance);
             report.max_scaled_internal_residual=e.internal;
@@ -411,7 +413,7 @@ FullFieldReport FullFieldCoupler::step_adaptive(double h,double min_h,
                 throw TrialFailure("Unrepresentable full-field adaptive half step");
             auto coarse=clone(),fine=clone();
             const auto r=coarse.step(end-time_,o);
-            const auto f=fine.step(mid-time_,o);
+            auto f=fine.step(mid-time_,o);
             auto g=fine.step(end-fine.time_s(),o);
             if(r.end_s!=end||f.end_s!=mid||g.end_s!=end)
                 throw TrialFailure("Full-field adaptive clock mismatch");
@@ -443,7 +445,7 @@ FullFieldReport FullFieldCoupler::step_adaptive(double h,double min_h,
             }
             g.junction_volume_residual_m3=std::move(balance);
             g.start_s=time_;g.midpoint_s=mid;g.adaptive=true;g.rejected_steps=k;
-            g.first_half_field_state=f.field_state;
+            g.first_half_field_state=std::move(f.field_state);
             g.max_scaled_internal_residual=std::max(f.max_scaled_internal_residual,g.max_scaled_internal_residual);
             g.newton_iterations+=r.newton_iterations+f.newton_iterations;
             g.evaluations+=r.evaluations+f.evaluations;
@@ -465,72 +467,4 @@ FullFieldReport FullFieldCoupler::step_adaptive(double h,double min_h,
         }
     }
 }
-FullFieldCoupler FullFieldCoupler::clone()const{
-    std::vector<std::unique_ptr<Model>> models;models.reserve(models_.size());
-    for(std::size_t k=0;k<models_.size();++k){
-        auto m=models_[k]->clone();
-        if(!m||!dynamic_cast<const FullFieldModel*>(m.get())||m->port_count()!=map_[k].size())
-            throw std::logic_error("Full-field clone contract");
-        models.push_back(std::move(m));
-    }
-    auto junctions=junctions_;
-    for(std::size_t j=0;j<junctions.size();++j)junctions[j].initial_pressure_pa=pressure_[j];
-    return FullFieldCoupler(std::move(models),std::move(junctions),time_);
-}
-void FullFieldCoupler::save_checkpoint(std::ostream& out)const{
-    std::ostringstream s;s.imbue(std::locale::classic());
-    s<<std::setprecision(std::numeric_limits<double>::max_digits10);
-    s<<"EONFULLFIELD 1 "<<time_<<' '<<junctions_.size()<<' '<<models_.size()<<'\n';
-    for(std::size_t j=0;j<junctions_.size();++j){
-        const auto& x=junctions_[j];
-        s<<std::quoted(x.name)<<' '<<pressure_[j]<<' '<<x.ports.size();
-        for(const auto& p:x.ports)s<<' '<<p.model<<' '<<p.port;
-        s<<'\n';
-    }
-    for(const auto& m:models_){
-        m->validate_checkpoint_time(time_);
-        s<<std::quoted(m->checkpoint())<<'\n';
-    }
-    const auto data=s.str();
-    out.write(data.data(),static_cast<std::streamsize>(data.size()));
-    if(!out)throw std::runtime_error("Full-field checkpoint write failed");
-}
-void FullFieldCoupler::load_checkpoint(std::istream& in){
-    struct LocaleGuard{
-        std::istream& stream;std::locale previous;
-        ~LocaleGuard()noexcept{try{stream.imbue(previous);}catch(...){}}
-    } guard{in,in.getloc()};
-    in.imbue(std::locale::classic());
-    std::string magic;int version=0;double t=0.;std::size_t nj=0,nm=0;
-    if(!(in>>magic>>version>>t>>nj>>nm)||magic!="EONFULLFIELD"||version!=1||
-       !std::isfinite(t)||t<0.||nj!=junctions_.size()||nm!=models_.size())
-        throw std::invalid_argument("Incompatible full-field checkpoint");
-    Vector pressure(nj);
-    for(std::size_t j=0;j<nj;++j){
-        std::string name;std::size_t np=0;const auto& x=junctions_[j];
-        in>>std::ws;
-        if(in.peek()!='"'||!(in>>std::quoted(name)>>pressure[j]>>np)||
-           name!=x.name||!std::isfinite(pressure[j])||np!=x.ports.size())
-            throw std::invalid_argument("Full-field checkpoint junction mismatch");
-        for(const auto& expected:x.ports){
-            Endpoint e{};
-            if(!(in>>e.model>>e.port)||e.model!=expected.model||e.port!=expected.port)
-                throw std::invalid_argument("Full-field checkpoint topology mismatch");
-        }
-    }
-    auto candidate=clone();
-    for(std::size_t k=0;k<nm;++k){
-        std::string payload;in>>std::ws;
-        if(in.peek()!='"'||!(in>>std::quoted(payload)))
-            throw std::invalid_argument("Truncated full-field checkpoint");
-        auto& m=candidate.models_[k];
-        m->restore_checkpoint(payload);
-        if(m->port_count()!=map_[k].size())
-            throw std::invalid_argument("Full-field checkpoint changed port count");
-        m->validate_checkpoint_time(t);
-    }
-    in>>std::ws;
-    if(in.bad()||!in.eof())throw std::invalid_argument("Trailing or unreadable full-field checkpoint data");
-    models_.swap(candidate.models_);pressure_.swap(pressure);time_=t;
-}
-}
+} // namespace eon::cardio::coupling

@@ -5,7 +5,9 @@ include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 find_package(Threads REQUIRED)
 
-add_library(eoncardiocoupling STATIC src/coupling.cpp src/reference_models.cpp src/reduced_petsc.cpp src/full_field.cpp)
+add_library(eoncardiocoupling STATIC
+  src/coupling.cpp src/coupling_state.cpp src/coupling_trials.cpp src/reference_models.cpp
+  src/reduced_petsc.cpp src/full_field.cpp)
 add_library(EON::CardioCoupling ALIAS eoncardiocoupling)
 set_target_properties(eoncardiocoupling PROPERTIES EXPORT_NAME CardioCoupling)
 target_compile_features(eoncardiocoupling PUBLIC cxx_std_17)
@@ -28,7 +30,8 @@ if(EON_COUPLING_PETSC)
   target_compile_definitions(eoncardiocoupling PRIVATE EON_COUPLING_HAS_PETSC=1)
   target_sources(eoncardiocoupling PRIVATE src/distributed_reduced.cpp src/team_coupler.cpp src/distributed_full_field.cpp)
   install(FILES include/eoncardiocoupling/distributed_reduced.hpp include/eoncardiocoupling/team_coupler.hpp include/eoncardiocoupling/distributed_full_field.hpp DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/eoncardiocoupling)
-  target_link_libraries(eoncardiocoupling PRIVATE PkgConfig::PETSC MPI::MPI_CXX)
+  # Installed distributed headers expose MPI_Comm. PETSc stays implementation-only.
+  target_link_libraries(eoncardiocoupling PUBLIC MPI::MPI_CXX PRIVATE PkgConfig::PETSC)
   set(petsc_package_dependencies "find_dependency(PkgConfig)\npkg_search_module(PETSC REQUIRED IMPORTED_TARGET PETSc petsc)\nfind_dependency(MPI COMPONENTS CXX)\n")
   if(BUILD_TESTING)
     add_executable(test_petsc tests/test_petsc.cpp)
@@ -253,6 +256,8 @@ if(BUILD_TESTING)
   set_tests_properties(coupling_linear_impedance_reflection PROPERTIES TIMEOUT 120 FIXTURES_SETUP linear_impedance_raw)
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)
+    add_test(NAME coupling_multiscale_graph COMMAND "${Python3_EXECUTABLE}" -B
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_multiscale_graph.py")
     add_test(NAME coupling_impedance_audit_self_test COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tools/verify_impedance_reflection.py" --self-test)
     add_test(NAME coupling_linear_impedance_audit COMMAND "${Python3_EXECUTABLE}"
@@ -278,12 +283,30 @@ if(BUILD_TESTING)
   add_executable(test_coupling tests/test_coupling.cpp)
   target_link_libraries(test_coupling PRIVATE EON::CardioCoupling)
   add_test(NAME coupling_core COMMAND test_coupling)
+  add_executable(test_window_transactions tests/test_window_transactions.cpp)
+  target_link_libraries(test_window_transactions PRIVATE EON::CardioCoupling)
+  add_test(NAME coupling_window_transactions COMMAND test_window_transactions)
   add_test(NAME coupling_example COMMAND eon-coupled-tube)
 endif()
 
 install(TARGETS eoncardiocoupling EXPORT EONCardioCouplingTargets
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-install(FILES include/eoncardiocoupling/coupling.hpp include/eoncardiocoupling/reference_models.hpp include/eoncardiocoupling/domain_adapter.hpp include/eoncardiocoupling/periodic.hpp include/eoncardiocoupling/ale_face.hpp include/eoncardiocoupling/time_exchange.hpp include/eoncardiocoupling/linearization.hpp include/eoncardiocoupling/reduced_operator.hpp include/eoncardiocoupling/reduced_petsc.hpp include/eoncardiocoupling/substep_sensitivity.hpp include/eoncardiocoupling/full_field.hpp include/eoncardiocoupling/full_field_periodic.hpp
+install(FILES
+  include/eoncardiocoupling/coupling.hpp
+  include/eoncardiocoupling/reference_models.hpp
+  include/eoncardiocoupling/domain_adapter.hpp
+  include/eoncardiocoupling/periodic.hpp
+  include/eoncardiocoupling/ale_face.hpp
+  include/eoncardiocoupling/time_exchange.hpp
+  include/eoncardiocoupling/linearization.hpp
+  include/eoncardiocoupling/reduced_operator.hpp
+  include/eoncardiocoupling/reduced_petsc.hpp
+  include/eoncardiocoupling/substep_sensitivity.hpp
+  include/eoncardiocoupling/full_field.hpp
+  include/eoncardiocoupling/full_field_periodic.hpp
+  include/eoncardiocoupling/csr_field.hpp
+  include/eoncardiocoupling/fsi_field_partition.hpp
+  include/eoncardiocoupling/storage_port.hpp
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/eoncardiocoupling)
 set(config_dir "${CMAKE_INSTALL_LIBDIR}/cmake/EONCardioCoupling")
 write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/EONCardioCouplingConfigVersion.cmake"
