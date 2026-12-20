@@ -33,6 +33,17 @@ std::string config_identity(const eon::cardio::Config& c,const std::vector<std::
     s<<c.coronary.size()<<' ';for(const auto& l:c.coronary){str(l.name);str(l.from);str(l.to);str(l.heart);str(l.wall);nums({l.depth,l.alpha,l.c1,l.c2,l.v1,l.v2,l.ptm1,l.ptm2,l.r1,l.rm,l.r2});}
     return s.str();
 }
+// Check finite values before held equality. NaN also compares unequal to
+// itself, but a nonfinite trial remains eligible for a smaller step.
+void validate_waveform(const PressureWaveform& w,std::size_t ports){
+    if((w.kind!=Waveform::held&&w.kind!=Waveform::linear)||
+       w.start_pa.size()!=ports||w.end_pa.size()!=ports)
+        throw std::invalid_argument("Invalid 0D waveform kind or port count");
+    linearization::finite_vector(w.start_pa,"Nonfinite 0D start pressure");
+    linearization::finite_vector(w.end_pa,"Nonfinite 0D end pressure");
+    if(w.kind==Waveform::held&&w.start_pa!=w.end_pa)
+        throw std::invalid_argument("Held 0D pressure requires equal endpoints");
+}
 // Shared primal/tangent grid, including long-clock rounding. No difference
 // in substep scheduling may be introduced by the analytic derivative path.
 struct SubstepGrid {
@@ -182,12 +193,6 @@ struct BeFieldWindow{
         cfg(c),old(o),ports(p),port_index(c.nodes.size(),p.size()),crossings(cr),other(ex),
         supplied(q),steps(g),wave(w),edges(links(c)),n(c.nodes.size()),m(edges.size()),
         width(be_window_width(c,g)),total(width*g.count){
-        if(w.start_pa.size()!=p.size()||w.end_pa.size()!=p.size()||
-           (w.kind!=Waveform::held&&w.kind!=Waveform::linear)||
-           (w.kind==Waveform::held&&w.start_pa!=w.end_pa))
-            throw std::invalid_argument("Expanded BE waveform shape");
-        linearization::finite_vector(w.start_pa,"Nonfinite BE start pressure");
-        linearization::finite_vector(w.end_pa,"Nonfinite BE endpoint pressure");
         for(std::size_t j=0;j<ports.size();++j)port_index[ports[j]]=j;
         check(point,total);
         elastance.reserve(steps.count*n);
@@ -411,23 +416,18 @@ Cardio0DAdapter::Cardio0DAdapter(eon::cardio::Config cfg,
 }
 Vector Cardio0DAdapter::advance(double t,double h,const Vector& p) {return advance_waveform(t,h,{p,p,Waveform::held});}
 Vector Cardio0DAdapter::advance_waveform(double t,double h,const PressureWaveform& wave) {
+    validate_waveform(wave,ports_.size());
     const auto& p=wave.end_pa;
     const bool linear=wave.kind==Waveform::linear&&wave.start_pa!=p;
-    if(wave.start_pa.size()!=p.size())throw std::invalid_argument("0D waveform size mismatch");
-    for(double v:wave.start_pa)if(!std::isfinite(v))throw TrialFailure("Nonfinite 0D start pressure");
 #ifndef EON_CARDIO0D_STAGE_WAVEFORM
     if(linear&&cfg_.rk4)throw std::invalid_argument("Variable-pressure RK4 requires upstream stage-aware boundary evaluation");
 #endif
-    const double end=t+h;
-    if(!std::isfinite(t)||t!=time_||!std::isfinite(h)||h<=0||!std::isfinite(end)||end<=t||p.size()!=ports_.size())
-        throw std::invalid_argument("Invalid 0D adapter interval or port count; start time must match state");
+    if(t!=time_)throw std::invalid_argument("0D adapter start time must match state");
     const auto steps=grid(t,h,max_h_);const auto n=steps.count;
     // Local copies also protect the adapter when advanced outside Coupler.
     auto cfg=cfg_;auto next_state=state_;double external=external_;
-    for(std::size_t i=0;i<p.size();++i) {
-        if(!std::isfinite(p[i])) throw TrialFailure("Nonfinite 0D interface pressure");
+    for(std::size_t i=0;i<p.size();++i)
         cfg.nodes[ports_[i]].pext=p[i]/pa_per_mmhg;
-    }
     Vector vol(p.size(),0);
     try {
         std::optional<eon::cardio::Network> net;
@@ -482,7 +482,7 @@ Vector Cardio0DAdapter::advance_waveform(double t,double h,const PressureWavefor
         }
     } catch(const TrialFailure&) {throw;}
       catch(const std::runtime_error& e) {throw TrialFailure(std::string("0D integration failed: ")+e.what());}
-    state_=std::move(next_state);cfg_=std::move(cfg);external_=external;time_=end;last_substeps_=steps.count;
+    state_=std::move(next_state);cfg_=std::move(cfg);external_=external;time_=steps.end;last_substeps_=steps.count;
     return vol;
 }
 bool Cardio0DAdapter::supports_full_field_be() const noexcept {
@@ -559,10 +559,7 @@ FullFieldInitial Cardio0DAdapter::field_initial(double t,double h)const{
 }
 linearization::DomainActions Cardio0DAdapter::field_linearization(double t,double h,
     const Vector& x,const PressureWaveform& w)const{
-    if(w.start_pa.size()!=ports_.size()||(w.kind!=Waveform::held&&w.kind!=Waveform::linear)||
-       (w.kind==Waveform::held&&w.start_pa!=w.end_pa))
-        throw std::invalid_argument("Invalid native 0D full-field waveform");
-    linearization::finite_vector(w.start_pa,"Nonfinite native 0D start pressure");
+    validate_waveform(w,ports_.size());
     if(!supports_full_field_be()||t!=time_)throw std::invalid_argument("Expanded BE physics or clock");
     const auto steps=grid(t,h,max_h_);
     // Preserve the explicit one-substep nodal-only API for existing callers.
@@ -582,6 +579,7 @@ Vector Cardio0DAdapter::accept_field(double t,double h,const Vector& x,const Pre
     if(!supports_full_field_be()||t!=time_)throw std::invalid_argument("Expanded BE acceptance physics or clock");
     const auto window=grid(t,h,max_h_);
     if(window.count!=1||x.size()!=state_.p.size()){
+        validate_waveform(w,ports_.size());
         const BeFieldWindow b(cfg_,state_,ports_,crossings_,other_crossings_,supplied_,window,w,x);
         auto canonical=x;
         auto next=b.accepted(canonical);const auto v=b.exchange(canonical);
@@ -624,11 +622,8 @@ Vector Cardio0DAdapter::accept_field(double t,double h,const Vector& x,const Pre
 }
 Matrix Cardio0DAdapter::volume_jacobian(double t,double h,const PressureWaveform& w) const {
     if(!supports_linear_be())return {};
-    if(t!=time_||w.start_pa.size()!=ports_.size()||w.end_pa.size()!=ports_.size()||
-       (w.kind!=Waveform::held&&w.kind!=Waveform::linear))
-        throw std::invalid_argument("Invalid native BE sensitivity interval or waveform");
-    linearization::finite_vector(w.start_pa,"Nonfinite start pressure");
-    linearization::finite_vector(w.end_pa,"Nonfinite end pressure");
+    validate_waveform(w,ports_.size());
+    if(t!=time_)throw std::invalid_argument("Invalid native BE sensitivity interval");
     const auto steps=grid(t,h,max_h_);const auto n=cfg_.nodes.size(),m=ports_.size();
     const auto edges=links(cfg_);
     Matrix old_v(n,Vector(m)),old_q(edges.size(),Vector(m)),J(m,Vector(m));

@@ -3,9 +3,44 @@
 #include <eoncardiocoupling/reference_models.hpp>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <sstream>
 using namespace eon::cardio::coupling;
 using namespace eon::cardio;
+template<class Error,class Call>
+void expect_waveform_error(Call call,const char* path){
+    try{call();}catch(const Error&){return;}
+    throw std::runtime_error(std::string("Malformed 0D waveform accepted by ")+path);
+}
+template<class Error>
+void reject_waveform(Cardio0DAdapter& model,const PressureWaveform& w){
+    constexpr double h=.001;
+    expect_waveform_error<Error>([&]{model.advance_waveform(0.,h,w);},"advance_waveform");
+    if(!model.supports_linear_be())return;
+    expect_waveform_error<Error>([&]{model.volume_jacobian(0.,h,w);},"volume_jacobian");
+    // Exercise both the single-step nodal API and an expanded BE window.
+    for(double dt:{h,2*h}){
+        const auto x=dt==h?model.state().p:model.field_initial(0.,dt).state;
+        expect_waveform_error<Error>([&]{model.field_linearization(0.,dt,x,w);},"field_linearization");
+        expect_waveform_error<Error>([&]{model.accept_field(0.,dt,x,w);},"accept_field");
+    }
+}
+void waveform_contract_regression(const Config& cfg){
+    Cardio0DAdapter model(cfg,{"port"},.001);
+    const auto before=model.checkpoint();
+    const double p=80*pa_per_mmhg;
+    reject_waveform<std::invalid_argument>(model,{{p},{p},static_cast<Waveform>(99)});
+    reject_waveform<std::invalid_argument>(model,{{p},{p+1.},Waveform::held});
+    reject_waveform<std::invalid_argument>(model,{{},{p},Waveform::linear});
+    reject_waveform<std::invalid_argument>(model,{{p},{},Waveform::linear});
+    reject_waveform<std::invalid_argument>(model,{{p,p},{p,p},Waveform::held});
+    reject_waveform<TrialFailure>(model,{{std::numeric_limits<double>::quiet_NaN()},{p},Waveform::held});
+    reject_waveform<TrialFailure>(model,{{p},{std::numeric_limits<double>::infinity()},Waveform::linear});
+    if(cfg.rk4&&!model.volume_jacobian(0.,.001,{{p},{p},Waveform::held}).empty())
+        throw std::runtime_error("RK4 lost finite-difference fallback");
+    if(model.checkpoint()!=before||model.last_native_substeps()!=0)
+        throw std::runtime_error("Rejected waveform changed accepted 0D state");
+}
 void indexed_substep_regression(){
     Config cfg;
     Node port;port.name="port";port.activation=Activation::pressure;port.pext=80;
@@ -113,6 +148,7 @@ int main(){try{
         Branch a;a.name="proximal";a.from="port";a.to="storage";a.r=1;
         Branch b;b.name="distal";b.from="storage";b.to="reservoir";b.r=4;
         cfg.branches={a,b};
+        waveform_contract_regression(cfg);
         std::vector<std::unique_ptr<Model>> m;
         m.push_back(std::make_unique<Resistor>(1e7,10000));
         m.push_back(std::make_unique<Cardio0DAdapter>(cfg,std::vector<std::string>{"port"},0.0002));

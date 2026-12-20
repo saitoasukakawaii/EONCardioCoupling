@@ -48,7 +48,7 @@ class Union:
         a,b = self.find(a),self.find(b)
         if a!=b: self.p[max(a,b)] = min(a,b)
 
-def expand_networks(doc):
+def expand_networks(doc, settings=None):
     """Expand an explicitly encapsulated native tree into ordinary vessel
     modules before domain partition. No unsupported native field is dropped."""
     if not isinstance(doc,dict) or not isinstance(doc.get("nodes"),list):
@@ -57,7 +57,9 @@ def expand_networks(doc):
         return doc
     require(len(doc["nodes"])<=MAX_NODES,"too many graph nodes")
     result={**doc,"nodes":[],"edges":[]};aliases={};internal=[]
-    settings={**{"rho":1060.,"mu":.004,"hr":75.,"cfl":.5},**doc.get("settings",{})}
+    if settings is None:
+        settings=validate_settings(doc.get("settings",{}))
+    period=60/settings["hr"]
     outer_ids=set()
     for n in doc["nodes"]:
         require(isinstance(n,dict),"invalid network module")
@@ -78,7 +80,7 @@ def expand_networks(doc):
         for key in ("rho","mu"):
             require(math.isclose(number(blood.get(key,settings[key]),key,True),settings[key],rel_tol=1e-12),"imported "+key+" differs from graph settings")
         require(number(blood.get("sigma",.5),"sigma")==.5,"import supports sigma=.5")
-        require(math.isclose(number(solver.get("Period",60/settings["hr"]),"Period",True),60/settings["hr"],rel_tol=1e-12),"imported Period differs from graph")
+        require(math.isclose(number(solver.get("Period",period),"Period",True),period,rel_tol=1e-12),"imported Period differs from graph")
         require(math.isclose(number(solver.get("Ccfl",settings["cfl"]),"Ccfl",True),settings["cfl"],rel_tol=1e-12),"imported CFL differs from graph")
         vessels=c.get("network")
         require(isinstance(vessels,list) and 1<=len(vessels)<=MAX_NODES,"invalid imported vessel list")
@@ -148,22 +150,45 @@ def validate_coupling(raw):
         if k in raw:require(type(raw[k]) is int and lo<=raw[k]<=hi,"invalid coupling "+k)
     return dict(raw)
 
-def compile_graph(doc):
-    doc=expand_networks(doc)
-    require(isinstance(doc,dict) and doc.get("version")==2 and type(doc.get("version")) is int, "expected .eon version 2")
-    require(set(doc)<= {"version","nodes","edges","settings"}, "unknown graph field")
-    nodes, edges, settings = doc.get("nodes"),doc.get("edges"),doc.get("settings",{})
-    require(isinstance(nodes,list) and 1<=len(nodes)<=MAX_NODES and isinstance(edges,list) and len(edges)<=1024, "graph size")
-    require(isinstance(settings,dict) and set(settings)<= {"hr","duration_s","macro_dt_s","max_0d_dt_s","rho","mu","cfl","initial_pressure_pa","integrator","field_stride","periodic","coupling"}, "unknown settings")
-    settings = {"hr":75.,"duration_s":.02,"macro_dt_s":.0004,"max_0d_dt_s":.0002,"rho":1060.,"mu":.004,"cfl":.5,"initial_pressure_pa":10000.,"integrator":"backward_euler","field_stride":10,**settings}
+def validate_settings(settings):
+    """Check global inputs before a native tree reads them as import defaults."""
+    defaults={"hr":75.,"duration_s":.02,"macro_dt_s":.0004,"max_0d_dt_s":.0002,
+              "rho":1060.,"mu":.004,"cfl":.5,"initial_pressure_pa":10000.,
+              "integrator":"backward_euler","field_stride":10}
+    require(isinstance(settings,dict) and set(settings)<=set(defaults)|{"periodic","coupling"}, "unknown settings")
+    settings={**defaults,**settings}
     for k,v in settings.items():
         if k in ("periodic","coupling"): continue
         if k=="integrator": require(v in ("backward_euler","rk4"),"unsupported integrator")
         elif k=="field_stride": require(type(v) is int and 1<=v<=100000,"invalid field_stride")
         else: number(v,k,k!="initial_pressure_pa")
     if "coupling" in settings:settings["coupling"]=validate_coupling(settings["coupling"])
-    require(settings["cfl"]<=1 and settings["duration_s"]/settings["macro_dt_s"]<=100000, "step/CFL budget")
+    number(60/settings["hr"],"period",True)
+    require(settings["cfl"]<=1 and 0<settings["duration_s"]/settings["macro_dt_s"]<=100000, "step/CFL budget")
+    return settings
+
+def initial_chamber_elastance(params,hr):
+    """Both native 0D chambers and direct pressure ports use Liang timing."""
+    T=60/hr
+    tv=.714*(-.33*T*T+.69*T+.029); ta=.6*tv
+    require(tv>0 and tv<T and 2*ta<T and ta+.05<T,"invalid Liang activation timing")
+    if params["activation"]=="liang_atrium":
+        age=ta+.05
+        activation=.5*(1-math.cos(math.pi*age/ta)) if age<2*ta else 0.
+    else:
+        tau=(30.2*math.exp(-hr/81.2)+31.4)*.001
+        activation=math.exp(-(T-tv)/tau)
+    return number(params["Ep"]+params["Ea"]*activation,"initial chamber elastance",True)
+
+def compile_graph(doc):
+    require(isinstance(doc,dict) and doc.get("version")==2 and type(doc.get("version")) is int, "expected .eon version 2")
+    require(set(doc)<= {"version","nodes","edges","settings"}, "unknown graph field")
+    settings=validate_settings(doc.get("settings",{}))
+    doc=expand_networks(doc,settings)
+    nodes,edges=doc.get("nodes"),doc.get("edges")
+    require(isinstance(nodes,list) and 1<=len(nodes)<=MAX_NODES and isinstance(edges,list) and len(edges)<=1024, "graph size")
     nd, endpoints, total_cells = {},[],0
+    chamber_elastance={}
     for n in nodes:
         require(isinstance(n,dict) and set(n)<= {"id","type","params","x","y"}, "unknown module field")
         i,t=n.get("id"),n.get("type")
@@ -179,6 +204,7 @@ def compile_graph(doc):
             else:
                 number(v,i+"."+k,k not in ("P","P_pa","Pd","V0"))
                 if k=="M": require(type(v) is int and 2<=v<=4000,"invalid cell count")
+        if t=="Chamber": chamber_elastance[i]=initial_chamber_elastance(p,settings["hr"])
         if d=="1d": total_cells+=p["M"]
         for k in ("x","y"):
             if k in n: number(n[k],k)
@@ -216,20 +242,8 @@ def compile_graph(doc):
             if s:
                 require(nd[s[0][0]][0] in ("C","Chamber"),"prescribed pressure directly on 1D interface unsupported; connect a physical branch")
                 direct[j]=s[0][0]
-                kind,_,_,params=nd[s[0][0]]
-                if kind=="C":
-                    ep=1/params["C"]
-                else:
-                    hr=settings["hr"]; T=60/hr
-                    tv=.714*(-.33*T*T+.69*T+.029); ta=.6*tv
-                    require(tv>0 and tv<T and 2*ta<T and ta+.05<T,"invalid Liang activation timing")
-                    tau=(30.2*math.exp(-hr/81.2)+31.4)*.001
-                    if params["activation"]=="liang_atrium":
-                        age=ta+.05
-                        activation=.5*(1-math.cos(math.pi*age/ta)) if age<2*ta else 0.
-                    else:
-                        activation=math.exp(-(T-tv)/tau)
-                    ep=params["Ep"]+params["Ea"]*activation
+                kind,_,_,params=nd[direct[j]]
+                ep=1/params["C"] if kind=="C" else chamber_elastance[direct[j]]
                 physical_pressure=PA_PER_MMHG*ep*(params["Vinit"]-params["V0"])
                 require(math.isfinite(physical_pressure),"invalid initial storage pressure")
                 if j in explicit_initial:
@@ -320,12 +334,19 @@ def compile_graph(doc):
         for k in ("pressure_abs_pa","flow_abs_m3_s","volume_abs_m3","area_abs_m2"):number(p[k],k,True)
         number(p["relative"],"periodic.relative")
         require(0<=p["relative"]<=.1,"invalid periodic relative tolerance")
-        windows=math.ceil((60/settings["hr"])/p["phases"]/settings["macro_dt_s"])
+        # run_periodic also limits each phase independently of the total.
+        phase_steps=(60/settings["hr"])/p["phases"]/settings["macro_dt_s"]
+        require(0<phase_steps<=10000,"periodic phase step budget")
+        windows=math.ceil(phase_steps)
         require(windows*p["phases"]*p["max_cycles"]<=200000,"periodic step budget")
         require((4*total_cells+10*len(nodes)+len(endpoints))*p["phases"]<=2000000,"periodic sample budget")
         settings["periodic"]=p
     else:
-        require(total_cells * math.ceil(settings["duration_s"]/settings["macro_dt_s"]/settings["field_stride"])<=2000000,"field output budget")
+        # The native runner samples t=0, every full stride and the final window.
+        windows=math.ceil(settings["duration_s"]/settings["macro_dt_s"])
+        stride=settings["field_stride"]
+        samples=1+(windows+stride-1)//stride
+        require(total_cells*samples<=2000000,"field output budget")
     storage_index={}
     for j,i in sorted(direct.items()):
         k=len(compiled);storage_index[j]=k;t,_,_,p=nd[i]

@@ -82,6 +82,45 @@ class GraphTests(unittest.TestCase):
         graph["nodes"][2]["params"]["config"]["solver"]["couplingParallel"]=True
         with self.assertRaisesRegex(ValueError,"unsupported native solver or blood field"):
             compile_graph(graph)
+    def test_import_validates_settings_before_period_comparison(self):
+        path=Path(__file__).resolve().parents[1]/"examples/multiscale/imported_tree.eon"
+        graph=json.loads(path.read_text())
+        for bad in (None, {"hr":0}, {"hr":"75"}, {"rho":None}, {"cfl":False}):
+            with self.subTest(settings=bad), self.assertRaises(ValueError):
+                compile_graph({**graph,"settings":bad})
+    def test_time_grid_must_be_representable(self):
+        # Positive inputs can still produce an infinite period or zero windows.
+        for settings in ({"hr":1e-308}, {"duration_s":1e-300,"macro_dt_s":1e100}):
+            with self.subTest(settings=settings), self.assertRaises(ValueError):
+                compile_graph({**self.g,"settings":settings})
+    def test_chamber_timing_also_checked_behind_resistance(self):
+        # Only the Liang law constrains timing, not the passive artery.
+        self.g["settings"]["hr"]=10
+        compile_graph(self.g)
+        self.g["nodes"][0]={"id":"source","type":"Chamber"}
+        with self.assertRaisesRegex(ValueError,"Liang activation timing"):
+            compile_graph(self.g)
+        self.g["settings"]["hr"]=75
+        compile_graph(self.g)
+    def test_field_budget_counts_initial_and_final_sample(self):
+        self.g["nodes"][2]["params"]["M"]=4000
+        settings=self.g["settings"]
+        # 499 stride samples plus t=0 exactly reach the two million rows.
+        settings.update(duration_s=998,macro_dt_s=1,field_stride=2)
+        compile_graph(self.g)
+        # An extra partial stride still emits a final sample in the runner.
+        settings["duration_s"]=999
+        with self.assertRaisesRegex(ValueError,"field output budget"):
+            compile_graph(self.g)
+    def test_periodic_phase_budget(self):
+        # The total is within 200000 windows in both cases. Each phase
+        # must also fit PeriodicOptions::max_steps_per_phase.
+        settings=self.g["settings"]
+        settings.update(hr=60,macro_dt_s=.00005,periodic={"phases":2,"max_cycles":2})
+        compile_graph(self.g)
+        settings["macro_dt_s"]=.00004
+        with self.assertRaisesRegex(ValueError,"periodic phase"):
+            compile_graph(self.g)
     def test_direct_storage(self):
         root=Path(__file__).resolve().parents[1]/"examples/multiscale"
         g=json.loads((root/"direct_storage.eon").read_text())
