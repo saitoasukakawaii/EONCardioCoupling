@@ -3,6 +3,10 @@ on:
   pull_request:
     paths:
       - 'tests/native_multiscale/**'
+      - 'src/mpi_phase.hpp'
+      - 'src/team_coupler.cpp'
+      - 'patches/eonsim-external-window-04eaf9c7.patch'
+      - 'patches/eonsim-restore-04eaf9c7.patch'
       - 'src/fsi_sparse_inverse.hpp'
       - 'src/eonsim_fsi_adapter.cpp'
       - 'include/eoncardiocoupling/eonsim_fsi_adapter.hpp'
@@ -48,8 +52,9 @@ jobs:
           path: upstream-cardio1d
           persist-credentials: false
       - run: |
-          git -C upstream-eonsim apply --check "$PWD/patches/eonsim-external-window-04eaf9c7.patch"
-          git -C upstream-eonsim apply "$PWD/patches/eonsim-external-window-04eaf9c7.patch"
+          overlays=("$PWD/patches/eonsim-external-window-04eaf9c7.patch" "$PWD/patches/eonsim-restore-04eaf9c7.patch")
+          git -C upstream-eonsim apply --check "${overlays[@]}"
+          git -C upstream-eonsim apply "${overlays[@]}"
           git -C upstream-cardio1d apply --check "$PWD/patches/cardio1d-state-2515d1f1.patch"
           git -C upstream-cardio1d apply "$PWD/patches/cardio1d-state-2515d1f1.patch"
       - uses: actions/cache@v4

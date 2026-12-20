@@ -8,6 +8,7 @@ on:
       - 'src/coupling*.hpp'
       - 'src/cardio0d_adapter.cpp'
       - 'patches/eonsim-external-window-04eaf9c7.patch'
+      - 'patches/eonsim-restore-04eaf9c7.patch'
       - 'src/eonsim_fsi_adapter.cpp'
       - 'include/eoncardiocoupling/eonsim_fsi_adapter.hpp'
       - 'include/eoncardiocoupling/csr_field.hpp'
@@ -62,8 +63,9 @@ jobs:
           path: upstream-cardio0d
           persist-credentials: false
       - run: |
-          git -C upstream-eonsim apply --check "$PWD/patches/eonsim-external-window-04eaf9c7.patch"
-          git -C upstream-eonsim apply "$PWD/patches/eonsim-external-window-04eaf9c7.patch"
+          overlays=("$PWD/patches/eonsim-external-window-04eaf9c7.patch" "$PWD/patches/eonsim-restore-04eaf9c7.patch")
+          git -C upstream-eonsim apply --check "${overlays[@]}"
+          git -C upstream-eonsim apply "${overlays[@]}"
       - uses: actions/cache@v4
         with:
           path: upstream-eonsim/.cloud/mamba/pkgs

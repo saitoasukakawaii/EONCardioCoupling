@@ -1,0 +1,25 @@
+diff --git a/scripts/cloud/restore.sh b/scripts/cloud/restore.sh
+index 11abde9..ba3021b 100755
+--- a/scripts/cloud/restore.sh
++++ b/scripts/cloud/restore.sh
+@@ -19,9 +19,17 @@ lock="$root/environments/petsc-$version-linux-64.lock"
+ sha=701f39c06f8e6a670a0e186c8479b9e5c0502a2f0cda6cef65d83bdd2875e8bd
+ mamba="$state/micromamba"
+ if [[ ! -f "$mamba" ]]; then
+-    curl --fail --location --retry 3 --connect-timeout 30 --max-time 300 https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-0/micromamba-linux-64 -o "$mamba.download"
+-    printf '%s  %s\n' "$sha" "$mamba.download" | sha256sum --check
+-    mv "$mamba.download" "$mamba"
++    # The standalone GitHub release asset was replaced under the same tag.
++    # The original conda-forge package contains the exact pinned executable.
++    archive_sha=9a97976244929bbae28fb1fae504e74a3e7e6d1932870e3a03321f01b7fbd07b
++    staging=$(mktemp -d "$state/micromamba.XXXXXXXX")
++    trap 'rm -f "$staging/package.tar.bz2" "$staging/binary"; rmdir "$staging"' EXIT
++    curl --fail --location --retry 3 --connect-timeout 30 --max-time 300 \
++        https://conda.anaconda.org/conda-forge/linux-64/micromamba-2.10.0-0.tar.bz2 -o "$staging/package.tar.bz2"
++    printf '%s  %s\n' "$archive_sha" "$staging/package.tar.bz2" | sha256sum --check
++    tar -xOjf "$staging/package.tar.bz2" bin/micromamba > "$staging/binary"
++    printf '%s  %s\n' "$sha" "$staging/binary" | sha256sum --check
++    mv "$staging/binary" "$mamba"
+ fi
+ printf '%s  %s\n' "$sha" "$mamba" | sha256sum --check
+ chmod +x "$mamba"

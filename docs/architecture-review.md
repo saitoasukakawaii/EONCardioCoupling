@@ -1,6 +1,6 @@
 # Coupling architecture review
 
-The review compares the integration paths at `c223b89` with the revised code. The main correctness risk was disagreement between coordinators about which candidate could become the next accepted state. The changes keep C++17 for the core, preserve both version 1 checkpoint formats and leave upstream kernels, overlays and numerical tolerances intact.
+The review compares the integration paths at `c223b89` with the revised code. The main correctness risk was disagreement between coordinators about which candidate could become the next accepted state. The changes keep C++17 for the core, preserve both version 1 checkpoint formats and leave upstream kernels, numerical overlays and tolerances intact.
 
 ## Ownership and execution
 
@@ -38,6 +38,10 @@ Library entry points for models, junctions, accepted clock and pressures
 | Medium | The pressure-only reader depended on caller locale and accepted unquoted tokens. Cloning rebuilt the topology before a checkpoint header and endpoints were fully checked. | Parse the header and ordered topology first, require quoted names and payloads, validate clones and publish only after checking the end of the stream. Preserve the distinct `EONCOUPLE` and `EONFULLFIELD` tags. |
 | Medium | Native 0D advancement could silently interpret a malformed held waveform as the endpoint pressure. A tree import could divide by zero before heart-rate validation. Output budgeting omitted the initial sample. | [0D waveform tests](../tests/test_cardio0d_adapter.cpp) cover the primal, tangent and field paths. [Graph tests](../tests/test_multiscale_graph.py) cover derived time scales, chamber timing, phase limits and the initial and final samples. |
 | Medium | Distributed headers include `mpi.h` while CMake linked MPI privately. Three standalone helpers were absent from the install tree. | Export the MPI dependency only in PETSc builds. [External consumer](../tests/installed) builds through `find_package` with just `EON::CardioCoupling`, including the CSR, FSI partition and storage headers. |
+
+## Reproducing the pinned native runtime
+
+The [first three-domain run](https://github.com/saitoasukakawaii/EONCardioCoupling/actions/runs/50570697956) stopped before compilation when the standalone micromamba download failed the pinned SHA-256 check. Both native workflows now apply the [environment-only patch](../patches/eonsim-restore-04eaf9c7.patch) alongside the external-window overlay on EONSim-new `04eaf9c7`. This backports only `scripts/cloud/restore.sh` from [EONSim-new d9318053](https://github.com/saitoasukakawaii/EONSim-new/commit/d93180531a5bfbf67a5b3b1bc3c6ee877808dd41). The script verifies the conda-forge archive before extraction and verifies the executable against the original digest before use. The PETSc 3.23.7 lock and MPI ABI remain fixed.
 
 ## Measurements and reproduction
 
