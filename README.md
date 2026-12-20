@@ -54,16 +54,16 @@ Optional stage-resolved 0D RK4 ramps: apply `patches/cardio0d-rk4-pressure-01d28
 ```
 EONCardio0D  <-- adapter -->  EONCardioCoupling  <-- adapter -->  EONCardio1D
                                    |
-                         future 3D CFD/FSI adapter
+                    optional EONSim FSI adapter
 ```
 
-- Each domain implements `Model::clone`, `port_count`, and `advance`. A port receives a held static pressure and returns signed time-integrated inward volume in SI.
+- Each domain implements `Model::clone`, `port_count`, and `advance`. A port receives a pressure waveform and returns signed time-integrated inward volume in SI. Held pressure is the default.
 - Every exposed port belongs to exactly one massless junction. A junction may contain multiple ports from multiple domains.
-- The driver solves simultaneous pressure unknowns with scaled finite-difference Newton and backtracking. Repeated trials start from identical committed states. No trial commits until all junctions meet the flow residual tolerance.
+- `Coupler` solves for junction pressures with Newton and backtracking. Each model supplies an analytic derivative, a trial derivative or local finite differences. `FullFieldCoupler` also solves for internal states. Both validate model clocks, port counts and volume balance before publishing the next state.
 - A recoverable failure leaves the common clock, junction pressures, and owned model states unchanged. `step_with_retry` may halve the macro step; it returns one accepted step, not an entire time interval.
 - The test models include a resistor, backward-Euler RCR and a first-order conservative linear acoustic 1D tube (not the production EONCardio1D solver).
 
-See [interface contract and mathematics](docs/contract.md), [validation](docs/validation.md) and [roadmap](docs/roadmap.md).
+See the [architecture review and benchmarks](docs/architecture-review.md), [interface contract](docs/contract.md), [validation](docs/validation.md) and [roadmap](docs/roadmap.md).
 
 ## Historical v0.1 baseline status and limitations
 
@@ -74,7 +74,7 @@ The core and example were compiled and executed locally on Linux with GCC 14.2 i
 - `Options::waveform`: held (default, compatible with the 0D adapter) or linear pressure ramp. R/RCR have analytical ramp integration and interface derivatives. The linear tube evaluates the ramp at each CFL substep midpoint; its interior scheme remains first-order. Unsupported models reject linear mode explicitly.
 - `Options::linear_solver`: dense (default) or sparse GMRES with diagonal preconditioning; model-local derivatives assemble only incident junction rows/columns. `parallel_models` opt-in independent concurrent model trials (callbacks must be thread safe).
 - `step_adaptive`: transactional full versus two half-step comparison of interface pressures and integrated volumes; not a field-wide error estimator. Two half-step state is committed when accepted.
-- `DomainAdapter`: generic backend with explicit native flux orientation, optional pressure-work diagnostics and pressure traction helper. The native EONCardio1D source adapter is runtime-qualified for the tested cases. Real EONSim-new integration is not claimed.
+- `DomainAdapter` bridges generic backends with explicit native flux orientation, optional pressure-work diagnostics and a pressure traction helper. The separate [EONSim FSI integration](docs/eonsim-native-integration.md) requires a compatible native checkout and MPI.
 - `save_checkpoint` / `load_checkpoint`: versioned model-specific reference states, strict configuration/topology checks, transactional restore. Production adapters without complete state serialization reject persistence. Checkpoints are text streams; callers should use temporary-file/rename for durable atomic publication.
 
 ```sh

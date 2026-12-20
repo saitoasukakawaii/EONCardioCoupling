@@ -23,13 +23,15 @@ F_j(p) = (1/h) sum_{(i,k) in J_j} V_i,k(p).
 
 The accepted state satisfies `|F_j| <= abs_flow_tol + rel_flow_tol * sum |V_i,k|/h` at every junction. The same temporal quadrature must be used for storage evolution and boundary volume accounting inside each model. Using end-step flow for an RK4 volume update in general violates this requirement.
 
-The driver scales the unknown by `pressure_scale_pa`, the residual by `flow_scale_m3_s`, constructs a finite-difference Jacobian from complete model trials, solves the dense Newton system by partial pivoting, and backtracks against the infinity norm of the scaled residual. A failed positive perturbation tries a negative one. Degenerate or ill-conditioned Jacobians are rejected; a pressure reference or a pressure-sensitive storage mechanism is necessary for a well-posed junction solve. Rank deficiency at an already-zero residual is not detected: a stationary unreferenced network may admit multiple equilibria. This is a prototype for small numbers of interface unknowns, not a scalable distributed nonlinear solver.
+The default driver scales pressure by `pressure_scale_pa` and flow by `flow_scale_m3_s`. It assembles model-local derivatives directly into the dense Newton system, uses scaled partial pivoting and backtracks against the infinity norm of the scaled residual. A model can supply a derivative from its committed state or its current candidate. The fallback perturbs only that model, trying the negative direction if the positive perturbation fails. Each connected component needs a pressure reference or a pressure-sensitive storage mechanism for a well-posed solve. A zero residual can still hide a nonunique equilibrium. The [architecture review](architecture-review.md) describes the separate sparse and distributed paths.
 
 ## Transaction contract
 
 - `clone()` must deep-copy all mutable physical and numerical state, including history, internal clocks, adaptive integrator state and caches that influence results. No shared mutable resources, external writes, or uncontrolled randomness in trial steps.
 - `advance(t,h,p)` operates on the clone only; it returns one volume per port, in the exact registered order. Domain substeps must cover the common interval exactly and enforce their own stability constraints.
 - Numerical errors are reported as `TrialFailure`; invalid topology, wrong vector lengths or programmer errors are not treated as recoverable steps.
+- A clock-aware model implements `validate_checkpoint_time` as a local, read-only check. Construction, clone, advancement and persistence must agree with the common clock. The registered port count must survive each operation.
+- Accepted volumes are summed in declared endpoint order and checked against `h * abs_flow_tol + rel_flow_tol * sum(abs(V))`. Adaptive step doubling repeats that audit on the combined half-step volumes.
 - The accepted trial instances replace the old instances atomically at the coordinator level. References from `model()` must not be kept across accepted steps; re-acquire them. A caller cannot rely on identity of the replaced instances.
 - `step_with_retry(h,min_h,...)` halves h upon `TrialFailure`. It does not invent data, reinitialize any domain, or advance beyond the accepted interval. No step-size accuracy estimator is provided.
 
